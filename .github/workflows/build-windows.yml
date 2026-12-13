@@ -73,6 +73,35 @@ jobs:
           path: dist-windows/*
           if-no-files-found: error
 
+      - name: Package portable exe & checksum
+        shell: pwsh
+        run: |
+          $ver = (node -p "require('./package.json').version").Trim()
+          $rawExe = "windows/src-tauri/target/release/muse-switcher.exe"
+          if (-not (Test-Path $rawExe)) {
+            $found = Get-ChildItem -Path "windows/src-tauri/target/release" -Filter "*.exe" -File |
+              Where-Object { $_.Name -notlike "*-setup.exe" } | Select-Object -First 1
+            if (-not $found) {
+              throw "Portable app exe not found in windows/src-tauri/target/release"
+            }
+            $rawExe = $found.FullName
+          }
+          New-Item -ItemType Directory -Force -Path "dist-portable" | Out-Null
+          $outName = "Muse-Switcher-$ver-Windows-x64-portable.exe"
+          $outPath = Join-Path "dist-portable" $outName
+          Copy-Item -Path $rawExe -Destination $outPath -Force
+          $hash = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  $outName" | Out-File -FilePath "$outPath.sha256" -Encoding ascii -NoNewline
+          Write-Host "Portable: $outPath"
+          Write-Host "SHA256: $hash"
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-windows-x64-portable
+          path: dist-portable/*
+          if-no-files-found: error
+
       - name: Upload to GitHub Release (if release exists)
         shell: pwsh
         env:
