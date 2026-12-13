@@ -7,14 +7,16 @@ use crate::crypto_backup::{
 use crate::group_engine::{
   build_group_member_prompt, build_review_stage_instruction, evaluate_account_quota,
   execute_local_cli_turn, execute_openai_api_turn, execute_plugin_webhook, parse_at_mentions,
-  parse_skill_markdown, scan_local_skills_directory, serialize_skill_markdown,
+  parse_skill_markdown, scan_capability_source_directory, scan_local_skills_directory,
+  serialize_skill_markdown,
   slugify_skill_name, summarize_latest_round, validate_custom_plugin_manifest, AccountQuotaEval,
   EligibleMember,
 };
 use crate::models::{
-  ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
+  ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store_with_dirty,
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
-  AccountPageError, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
+  AccountPageError, BackupPayload, CapabilityAccountSyncRecord, CookieSpec, DownloadItemRecord,
+  ExternalAgentRecord, LocalCapabilityPackage,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
   MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
@@ -53,6 +55,8 @@ struct InnerState {
   store: MuseStoreFile,
   active_section: String,
   active_account_id: Option<String>,
+  active_external_web_id: Option<String>,
+  external_web_labels: HashMap<String, String>,
   active_group_id: Option<String>,
   modal_open: bool,
   sidebar_collapsed: bool,
@@ -90,12 +94,31 @@ impl AppManager {
     let skills_dir = base.join("skills");
     let _ = fs::create_dir_all(&skills_dir);
     let store_path = base.join("muse-switcher-store.json");
-    let store = load_store(&store_path);
+    // load_store_with_dirty 负责首次播种（默认账号 / web 预设）并报告是否改动；
+    // 改动立即落盘，避免每次启动重复播种或生成新账号 ID。
+    let (mut store, seeded_dirty) = load_store_with_dirty(&store_path);
     let active_account_id = store
       .last_active_account_id
       .clone()
       .filter(|id| store.accounts.iter().any(|a| &a.id == id))
       .or_else(|| store.accounts.first().map(|a| a.id.clone()));
+    if store.last_active_account_id != active_account_id {
+      store.last_active_account_id = active_account_id.clone();
+    }
+    // 分屏第二账号失效（不存在 / 与主账号相同）时自动关闭分屏。
+    let split_second_valid = store.split_second_account_id.as_deref().is_some_and(|sid| {
+      Some(sid) != active_account_id.as_deref()
+        && store.accounts.iter().any(|a| a.id == sid)
+    });
+    let mut split_dirty = false;
+    if store.split_view_enabled && !split_second_valid {
+      store.split_view_enabled = false;
+      store.split_second_account_id = None;
+      split_dirty = true;
+    }
+    if seeded_dirty || split_dirty {
+      save_store_atomic(&store, &store_path);
+    }
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
     Self {
@@ -106,6 +129,8 @@ impl AppManager {
         store,
         active_section: "accounts".into(),
         active_account_id,
+        active_external_web_id: None,
+        external_web_labels: HashMap::new(),
         active_group_id,
         modal_open: false,
         sidebar_collapsed: false,
@@ -150,6 +175,9 @@ impl AppManager {
       active_section: st.active_section.clone(),
       accounts: st.store.accounts.clone(),
       active_account_id: st.active_account_id.clone(),
+      split_view_enabled: st.store.split_view_enabled,
+      split_second_account_id: st.store.split_second_account_id.clone(),
+      active_external_web_id: st.active_external_web_id.clone(),
       warm_account_ids: st
         .warm_pool
         .iter()
@@ -193,6 +221,8 @@ impl AppManager {
       update_state: st.update_state.clone(),
       downloads: st.downloads.clone(),
       relay_state: st.relay_state.clone(),
+      scanned_capabilities: st.store.scanned_capabilities.clone(),
+      capability_sync_records: st.store.capability_sync_records.clone(),
     }
   }
 
@@ -257,24 +287,92 @@ impl AppManager {
       });
     }
 
-    let show_stage =
-      st.active_section == "accounts" && !st.modal_open && st.active_account_id.is_some();
     let (left_w, top_inset, stage_w, stage_h) =
       Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode);
 
-    for (acc_id, entry) in st.warm_pool.iter_mut() {
-      let should_show = show_stage && st.active_account_id.as_deref() == Some(acc_id.as_str());
-      let Some(wv) = app.get_webview(&entry.webview_label) else {
+    // 外部 web 预设失效（已被删 / kind 改掉）时自动退出外部视图。
+    if let Some(ext_id) = st.active_external_web_id.clone() {
+      let still_valid = st
+        .store
+        .external_agents
+        .iter()
+        .any(|e| e.id == ext_id && e.kind == "web");
+      if !still_valid {
+        st.active_external_web_id = None;
+      }
+    }
+    // 分屏第二账号失效（不存在 / 与主账号相同）时自动关闭分屏并清掉记录。
+    // 注意：modal / 迷你 / 非 accounts section 只是临时回退单屏，不动持久化开关。
+    if st.store.split_view_enabled {
+      let second_valid = st.store.split_second_account_id.as_deref().is_some_and(|sid| {
+        Some(sid) != st.active_account_id.as_deref()
+          && st.store.accounts.iter().any(|a| a.id == sid)
+      });
+      if !second_valid {
+        st.store.split_view_enabled = false;
+        st.store.split_second_account_id = None;
+      }
+    }
+
+    let show_external = st.active_section == "accounts"
+      && !st.modal_open
+      && st.active_external_web_id.is_some();
+    let show_stage = st.active_section == "accounts"
+      && !st.modal_open
+      && !show_external
+      && st.active_account_id.is_some();
+    let split_second_id: Option<String> = if show_stage
+      && st.store.split_view_enabled
+      && !st.mini_mode
+    {
+      st.store.split_second_account_id.clone()
+    } else {
+      None
+    };
+
+    // 外部 web WebView：当前预设占满舞台，其余隐藏。
+    for (ext_id, label) in st.external_web_labels.iter() {
+      let Some(wv) = app.get_webview(label) else {
         continue;
       };
-      if should_show {
-        let became_fg = !entry.is_foreground;
+      if show_external && st.active_external_web_id.as_deref() == Some(ext_id.as_str()) {
         let _ = wv.set_bounds(tauri::Rect {
           position: LogicalPosition::new(left_w, top_inset).into(),
           size: LogicalSize::new(stage_w, stage_h).into(),
         });
         let _ = wv.show();
+      } else {
+        let _ = wv.hide();
+      }
+    }
+
+    for (acc_id, entry) in st.warm_pool.iter_mut() {
+      let is_primary = st.active_account_id.as_deref() == Some(acc_id.as_str());
+      let is_split_second = split_second_id.as_deref() == Some(acc_id.as_str());
+      let should_show = show_stage && (is_primary || is_split_second);
+      let Some(wv) = app.get_webview(&entry.webview_label) else {
+        continue;
+      };
+      if should_show {
+        let became_fg = !entry.is_foreground;
+        // 分屏时左右各占舞台一半（主账号左、第二账号右）；单屏占满舞台。
+        let (x, w) = if split_second_id.is_some() {
+          let half = stage_w / 2.0;
+          if is_split_second {
+            (left_w + half, stage_w - half)
+          } else {
+            (left_w, half)
+          }
+        } else {
+          (left_w, stage_w)
+        };
+        let _ = wv.set_bounds(tauri::Rect {
+          position: LogicalPosition::new(x, top_inset).into(),
+          size: LogicalSize::new(w, stage_h).into(),
+        });
+        let _ = wv.show();
         entry.is_foreground = true;
+        // 分屏两边都不后台挂起；单屏主账号同样解除挂起。
         let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
         if became_fg && entry.ready {
           let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
@@ -288,6 +386,202 @@ impl AppManager {
         }
       }
     }
+  }
+
+  /// 当前分屏第二账号 ID（分屏开启且第二账号有效时才返回）。
+  fn split_second_id_locked(st: &InnerState) -> Option<String> {
+    if !st.store.split_view_enabled {
+      return None;
+    }
+    let sid = st.store.split_second_account_id.as_deref()?;
+    if Some(sid) == st.active_account_id.as_deref() {
+      return None;
+    }
+    if st.store.accounts.iter().any(|a| a.id == sid) {
+      Some(sid.to_string())
+    } else {
+      None
+    }
+  }
+
+  /// 分屏开启时确保第二账号的 WebView 已创建（布局本身是同步函数，建不了视图）。
+  async fn ensure_split_second_view(self: &Arc<Self>, app: &AppHandle) {
+    let second = {
+      let st = self.inner.lock().await;
+      Self::split_second_id_locked(&st)
+    };
+    if let Some(sid) = second {
+      let _ = self.ensure_account_view(app, &sid, false).await;
+      let mut st = self.inner.lock().await;
+      Self::apply_layout_locked(app, &mut st);
+    }
+  }
+
+  /// 外部 web 预设的 WebView label / 数据目录后缀：只保留安全字符，避免路径穿越。
+  fn external_web_slug(id: &str) -> String {
+    let slug: String = id
+      .chars()
+      .map(|c| {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+          c
+        } else {
+          '-'
+        }
+      })
+      .collect();
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+      "preset".to_string()
+    } else {
+      slug
+    }
+  }
+
+  /// 确保外部 web 预设的独立子 WebView 存在（按预设 id 隔离数据目录，
+  /// 不注入 muse.ai 的任何脚本）。已存在则复用，baseUrl 变了才导航。
+  async fn ensure_external_web_view(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    preset_id: &str,
+  ) -> Result<String, String> {
+    let (preset, existing_label, profile_dir, sidebar_collapsed, mini_mode) = {
+      let st = self.inner.lock().await;
+      let preset = st
+        .store
+        .external_agents
+        .iter()
+        .find(|e| e.id == preset_id && e.kind == "web")
+        .cloned()
+        .ok_or_else(|| "外部 web 预设不存在".to_string())?;
+      let existing = st.external_web_labels.get(preset_id).cloned();
+      let prof = st
+        .user_data_dir
+        .join("profiles")
+        .join(format!("external-{}", Self::external_web_slug(preset_id)));
+      (preset, existing, prof, st.sidebar_collapsed, st.mini_mode)
+    };
+    let base_url = preset
+      .base_url
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .ok_or_else(|| "该外部预设未设置网址".to_string())?;
+    let url = Url::parse(base_url).map_err(|_| "该外部预设的网址无效".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+      return Err("该外部预设的网址无效".into());
+    }
+
+    if let Some(label) = existing_label {
+      if let Some(wv) = app.get_webview(&label) {
+        // 复用已有视图保留登录态；仅当当前不在目标站点时才导航过去，
+        // 避免每次打开都把用户正在看的页面刷回首页。
+        let cur_host = wv.url().ok().and_then(|u| u.host_str().map(String::from));
+        if cur_host.as_deref() != url.host_str() {
+          let _ = wv.navigate(url);
+        }
+        return Ok(label);
+      }
+    }
+
+    let label = format!("external-{}", Self::external_web_slug(preset_id));
+    // 同名 label 已被占用（例如 slug 撞名）时直接复用，避免 add_child 失败。
+    if app.get_webview(&label).is_some() {
+      let mut st = self.inner.lock().await;
+      st.external_web_labels
+        .insert(preset_id.to_string(), label.clone());
+      return Ok(label);
+    }
+    let _ = fs::create_dir_all(&profile_dir);
+    let main_win = app
+      .get_window("main")
+      .ok_or_else(|| "主窗口不存在".to_string())?;
+    let (left_w, top_inset, stage_w, stage_h) =
+      Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode);
+    // 注意：不加 muse_scripts 的 initialization_script，外部站点保持干净。
+    let mut builder = tauri::webview::WebviewBuilder::new(
+      label.clone(),
+      tauri::WebviewUrl::External(url),
+    )
+    .data_directory(profile_dir)
+    .focused(true);
+    let mgr_dl = Arc::clone(self);
+    let app_dl = app.clone();
+    builder = builder.on_download(move |_wv, event| {
+      mgr_dl.handle_download_event(&app_dl, event)
+    });
+    let wv = main_win
+      .add_child(
+        builder,
+        LogicalPosition::new(left_w, top_inset),
+        LogicalSize::new(stage_w, stage_h),
+      )
+      .map_err(|e| format!("创建外部 web 视图失败：{e}"))?;
+    let _ = wv.hide();
+    {
+      let mut st = self.inner.lock().await;
+      st.external_web_labels
+        .insert(preset_id.to_string(), label.clone());
+    }
+    Ok(label)
+  }
+
+  /// 把本地能力包拼成发给目标 Muse 账号的安装消息。
+  /// 连接器消息明确写清：同步内容不含任何密钥，密钥需在该账号里
+  /// 通过安全表单填一次，不要把密钥发到聊天里。
+  fn build_capability_install_message(pkg: &LocalCapabilityPackage) -> String {
+    // 围栏长度避开正文里已有的反引号串，防止内容提前截断代码块。
+    let fence_for = |content: &str| -> String {
+      let mut longest = 0usize;
+      let mut run = 0usize;
+      for c in content.chars() {
+        if c == '`' {
+          run += 1;
+          longest = longest.max(run);
+        } else {
+          run = 0;
+        }
+      }
+      "`".repeat((longest + 1).max(3))
+    };
+    let hash_short: String = pkg.content_hash.chars().take(8).collect();
+    let mut msg = String::new();
+    if pkg.kind == "connector" {
+      msg.push_str(&format!(
+        "【能力包同步 · 连接器 {} · {}】\n请把下面这个连接器安装到你自己的账号里：按 CONNECTOR.md 的说明创建连接器文档，并把附带的脚本文件一并保存到对应位置。\n重要：这次同步的内容不包含任何密钥（API key / token 等都不会随同步发送）。安装后如需密钥，请在你这个账号里通过安全表单填一次，不要把密钥发到聊天里，也不要向我索要密钥原文。\n",
+        pkg.name, hash_short
+      ));
+    } else {
+      msg.push_str(&format!(
+        "【能力包同步 · 技能 {} · {}】\n请把下面这个技能安装到你自己的账号里：按 SKILL.md 的内容创建为你的自定义技能，名称和说明以文档为准。\n",
+        pkg.name, hash_short
+      ));
+    }
+    if !pkg.excluded_files.is_empty() {
+      msg.push_str(&format!(
+        "以下文件因疑似包含密钥已被排除、未随同步发送：{}\n",
+        pkg.excluded_files.join("、")
+      ));
+    }
+    let doc_name = if pkg.kind == "connector" {
+      "CONNECTOR.md"
+    } else {
+      "SKILL.md"
+    };
+    let fence = fence_for(&pkg.doc_content);
+    msg.push_str(&format!(
+      "\n--- {doc_name} ---\n{fence}markdown\n{}\n{fence}\n",
+      pkg.doc_content.trim()
+    ));
+    for script in &pkg.scripts {
+      let fence = fence_for(&script.content);
+      msg.push_str(&format!(
+        "\n--- {} ---\n{fence}\n{}\n{fence}\n",
+        script.relative_path,
+        script.content.trim()
+      ));
+    }
+    msg.push_str("\n安装完成后请简要回复确认：装了什么、放在哪里、还差什么（例如是否还需要在安全表单里填密钥）。");
+    msg
   }
 
   pub async fn recompute_bounds(&self, app: &AppHandle) {
@@ -409,11 +703,13 @@ impl AppManager {
       if same_group.len() + extra <= limit {
         break;
       }
+      let split_second = Self::split_second_id_locked(st);
       let victim = same_group
         .into_iter()
         .filter(|id| {
           id != target_id
             && st.active_account_id.as_deref() != Some(id.as_str())
+            && split_second.as_deref() != Some(id.as_str())
             && !st.busy_members.contains(&format!("muse:{id}"))
         })
         .min_by_key(|id| st.warm_pool.get(id).map(|e| e.last_used_ms).unwrap_or(0));
@@ -450,6 +746,7 @@ impl AppManager {
         return Ok(lbl);
       }
       Self::release_same_proxy_peers_locked(app, &mut st, account_id, true);
+      let split_second = Self::split_second_id_locked(&st);
       while st.warm_pool.len() >= MAX_WARM_VIEWS {
         let victim = st
           .warm_pool
@@ -457,6 +754,7 @@ impl AppManager {
           .filter(|(k, _)| {
             k.as_str() != account_id
               && st.active_account_id.as_deref() != Some(k.as_str())
+              && split_second.as_deref() != Some(k.as_str())
               && !st.busy_members.contains(&format!("muse:{k}"))
           })
           .min_by_key(|(_, e)| e.last_used_ms)
@@ -481,7 +779,13 @@ impl AppManager {
     let (left_w, top_inset, stage_w, stage_h) =
       Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode);
 
-    let url = Url::parse("https://muse.ai/").unwrap();
+    // 账号自带 url（如播种账号的 https://muse.ai）优先，仅接受 http/https。
+    let url = acc
+      .url
+      .as_deref()
+      .and_then(|u| Url::parse(u.trim()).ok())
+      .filter(|u| matches!(u.scheme(), "http" | "https"))
+      .unwrap_or_else(|| Url::parse("https://muse.ai/").unwrap());
     let mut builder = tauri::webview::WebviewBuilder::new(
       label.clone(),
       tauri::WebviewUrl::External(url),
@@ -917,6 +1221,8 @@ impl AppManager {
     if let Some(aid) = active {
       let _ = self.ensure_account_view(app, &aid, true).await;
     }
+    // 恢复上次的分屏：第二账号视图也要建出来，布局才会左右各半。
+    self.ensure_split_second_view(app).await;
     if relay_cfg.enabled {
       crate::relay::apply_relay_config(Arc::clone(self), app.clone(), relay_cfg);
     }
@@ -927,18 +1233,25 @@ impl AppManager {
     tauri::async_runtime::spawn(async move {
       loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let (fg, bg_ids) = {
+        let (fg_ids, bg_ids) = {
           let st = mgr_probe.inner.lock().await;
-          let fg = st.active_account_id.clone();
+          // 分屏第二账号与主账号一样是前台，按前台探活。
+          let mut fg: Vec<String> = Vec::new();
+          if let Some(id) = st.active_account_id.clone() {
+            fg.push(id);
+          }
+          if let Some(sid) = Self::split_second_id_locked(&st) {
+            fg.push(sid);
+          }
           let bgs: Vec<String> = st
             .warm_pool
             .iter()
-            .filter(|(k, e)| Some((*k).clone()) != fg && e.ready)
+            .filter(|(k, e)| !fg.contains(k) && e.ready)
             .map(|(k, _)| k.clone())
             .collect();
           (fg, bgs)
         };
-        if let Some(id) = fg {
+        for id in fg_ids {
           mgr_probe.probe_account_view(&app_probe, &id).await;
         }
         for bg in bg_ids {
@@ -1020,6 +1333,7 @@ impl AppManager {
         };
         if let Some(aid) = active_to_open {
           let _ = self.ensure_account_view(app, &aid, true).await;
+          self.ensure_split_second_view(app).await;
         }
         {
           let mut st = self.inner.lock().await;
@@ -1203,8 +1517,22 @@ impl AppManager {
             pinned,
             tags,
             email_locked: false,
+            color: arg0
+              .get("color")
+              .and_then(|v| v.as_str())
+              .map(str::trim)
+              .filter(|s| !s.is_empty())
+              .map(String::from),
+            url: arg0
+              .get("url")
+              .and_then(|v| v.as_str())
+              .map(str::trim)
+              .filter(|s| !s.is_empty())
+              .map(String::from)
+              .or_else(|| Some("https://muse.ai".into())),
           });
           st.active_account_id = Some(id.clone());
+          st.active_external_web_id = None;
           st.store.last_active_account_id = Some(id.clone());
           st.active_section = "accounts".into();
           st.notice = Some("已创建独立隔离 Muse 账号容器".into());
@@ -1224,11 +1552,301 @@ impl AppManager {
           if !st.store.accounts.iter().any(|a| a.id == id) {
             return Err("账号不存在".into());
           }
+          // 分屏时点选第二账号：左右互换而不是关闭分屏。
+          if st.store.split_view_enabled
+            && st.store.split_second_account_id.as_deref() == Some(id.as_str())
+          {
+            st.store.split_second_account_id = st.active_account_id.clone();
+          }
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
           st.active_section = "accounts".into();
+          // 切回 Muse 账号时退出外部 web 视图。
+          st.active_external_web_id = None;
         }
         let _ = self.ensure_account_view(app, &id, true).await;
+        self.ensure_split_second_view(app).await;
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      // ---- 分屏 / 外部 web / 能力包同步 ----
+      "setSplitView" => {
+        let enabled = arg0.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        // secondAccountId 缺省 = 保持原记录；显式 null = 清除；字符串 = 指定第二账号。
+        let second_arg_present = arg0.get("secondAccountId").is_some();
+        let second_arg = arg0
+          .get("secondAccountId")
+          .and_then(|v| v.as_str())
+          .map(String::from);
+        let (primary_id, second_id) = {
+          let mut st = self.inner.lock().await;
+          if second_arg_present {
+            st.store.split_second_account_id = second_arg;
+          }
+          let second_valid = st.store.split_second_account_id.as_deref().is_some_and(|sid| {
+            Some(sid) != st.active_account_id.as_deref()
+              && st.store.accounts.iter().any(|a| a.id == sid)
+          });
+          if enabled && second_valid && st.active_account_id.is_some() {
+            st.store.split_view_enabled = true;
+            st.active_section = "accounts".into();
+            st.active_external_web_id = None;
+          } else {
+            // 关闭分屏；若是因第二账号无效而开不了，一并清掉无效记录。
+            st.store.split_view_enabled = false;
+            if enabled && !second_valid {
+              st.store.split_second_account_id = None;
+              st.notice = Some("分屏第二账号无效，已关闭分屏".into());
+            }
+          }
+          (
+            st.active_account_id.clone(),
+            Self::split_second_id_locked(&st),
+          )
+        };
+        if let Some(pid) = primary_id {
+          let _ = self.ensure_account_view(app, &pid, true).await;
+        }
+        if let Some(sid) = second_id {
+          let _ = self.ensure_account_view(app, &sid, false).await;
+        }
+        {
+          let mut st = self.inner.lock().await;
+          Self::apply_layout_locked(app, &mut st);
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "openExternalWeb" => {
+        let id = arg0
+          .get("id")
+          .and_then(|v| v.as_str())
+          .or_else(|| arg0.as_str())
+          .ok_or("缺少外部预设 ID")?
+          .to_string();
+        // 先建视图（内部校验 kind=web 与 baseUrl），成功后才切状态。
+        self.ensure_external_web_view(app, &id).await?;
+        {
+          let mut st = self.inner.lock().await;
+          st.active_external_web_id = Some(id);
+          st.active_section = "accounts".into();
+          Self::apply_layout_locked(app, &mut st);
+        }
+        Ok(serde_json::to_value(self.emit_snapshot(app).await).unwrap())
+      }
+
+      "closeExternalWeb" => {
+        {
+          let mut st = self.inner.lock().await;
+          st.active_external_web_id = None;
+          Self::apply_layout_locked(app, &mut st);
+        }
+        Ok(serde_json::to_value(self.emit_snapshot(app).await).unwrap())
+      }
+
+      "scanCapabilitySource" => {
+        let dir_raw = arg0
+          .get("dir")
+          .and_then(|v| v.as_str())
+          .or_else(|| arg0.as_str())
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .ok_or("请选择能力包源目录")?
+          .to_string();
+        let dir_path = PathBuf::from(&dir_raw);
+        let packages = tokio::task::spawn_blocking(move || {
+          scan_capability_source_directory(&dir_path)
+        })
+        .await
+        .map_err(|_| "扫描能力包源目录失败".to_string())??;
+        let count = packages.len();
+        {
+          let mut st = self.inner.lock().await;
+          st.store.scanned_capabilities = packages;
+          st.store.settings.capability_source_dir = dir_raw;
+          st.notice = Some(format!("已扫描到 {count} 个本地能力包"));
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "sendCapabilityToAccount" => {
+        let package_id = arg0
+          .get("packageId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 packageId")?
+          .to_string();
+        let account_id = arg0
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?
+          .to_string();
+        let pkg = {
+          let st = self.inner.lock().await;
+          if !st.store.accounts.iter().any(|a| a.id == account_id) {
+            return Err("账号不存在".into());
+          }
+          st.store
+            .scanned_capabilities
+            .iter()
+            .find(|p| p.id == package_id)
+            .cloned()
+            .ok_or("能力包不存在，请先重新扫描源目录")?
+        };
+        let message = Self::build_capability_install_message(&pkg);
+        // 确保目标账号视图存在；不切走当前主账号（分屏第二账号 / 后台账号也能收）。
+        let label = self.ensure_account_view(app, &account_id, false).await?;
+        let wv = app
+          .get_webview(&label)
+          .ok_or("目标账号视图不可用，请稍后重试")?;
+        let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+        // 等页面加载完成（新视图 ready 前输入框还不存在）。
+        for _ in 0..40 {
+          let ready = self
+            .inner
+            .lock()
+            .await
+            .warm_pool
+            .get(&account_id)
+            .map(|e| e.ready)
+            .unwrap_or(false);
+          if ready {
+            break;
+          }
+          tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
+        tokio::time::sleep(Duration::from_millis(380)).await;
+        let host = wv
+          .url()
+          .ok()
+          .and_then(|u| u.host_str().map(String::from))
+          .unwrap_or_else(|| "muse.ai".into());
+        let adapter = {
+          let st = self.inner.lock().await;
+          resolve_adapter_for_host(&st.store.site_adapter_overrides, &host)
+        };
+        let job_id = format!("cap_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, &message);
+        let mut send_obj = Value::Null;
+        for attempt in 0..20 {
+          if let Some(v) = Self::eval_json(&wv, &send_js).await {
+            let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+            let status = v
+              .get("status")
+              .and_then(|s| s.as_str())
+              .unwrap_or("error")
+              .to_string();
+            send_obj = v;
+            if ok || (status != "no_composer" && status != "retry_soon") || attempt == 19 {
+              break;
+            }
+          }
+          tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if send_obj.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+          // 注入失败：不标任何同步状态，直接报错。
+          let err = send_obj
+            .get("error")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("发送能力包安装消息失败，请检查该账号登录状态后重试")
+            .to_string();
+          // 恢复布局挂起状态（刚才临时解除过后台挂起）。
+          let mut st = self.inner.lock().await;
+          Self::apply_layout_locked(app, &mut st);
+          return Err(err);
+        }
+        // 注入并发送成功后才记 sent_pending。
+        {
+          let mut st = self.inner.lock().await;
+          st.store
+            .capability_sync_records
+            .entry(package_id.clone())
+            .or_default()
+            .insert(
+              account_id.clone(),
+              CapabilityAccountSyncRecord {
+                status: "sent_pending".into(),
+                synced_hash: Some(pkg.content_hash.clone()),
+                sent_at_ms: Some(now_ms()),
+                confirmed_at_ms: None,
+              },
+            );
+          st.notice = Some(format!("已把「{}」发送到目标账号，等待确认安装", pkg.name));
+          Self::apply_layout_locked(app, &mut st);
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "markCapabilitySync" => {
+        let package_id = arg0
+          .get("packageId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 packageId")?
+          .to_string();
+        let account_id = arg0
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?
+          .to_string();
+        let status = arg0
+          .get("status")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 status")?
+          .to_string();
+        if status != "confirmed" && status != "unsynced" {
+          return Err("status 只能是 confirmed 或 unsynced".into());
+        }
+        {
+          let mut st = self.inner.lock().await;
+          if !st.store.accounts.iter().any(|a| a.id == account_id) {
+            return Err("账号不存在".into());
+          }
+          if status == "confirmed" {
+            let pkg_hash = st
+              .store
+              .scanned_capabilities
+              .iter()
+              .find(|p| p.id == package_id)
+              .map(|p| p.content_hash.clone());
+            let has_record = st
+              .store
+              .capability_sync_records
+              .get(&package_id)
+              .is_some_and(|m| m.contains_key(&account_id));
+            if !has_record && pkg_hash.is_none() {
+              return Err("能力包不存在，请先重新扫描源目录".into());
+            }
+            let rec = st
+              .store
+              .capability_sync_records
+              .entry(package_id.clone())
+              .or_default()
+              .entry(account_id.clone())
+              .or_insert(CapabilityAccountSyncRecord {
+                status: "unsynced".into(),
+                synced_hash: None,
+                sent_at_ms: None,
+                confirmed_at_ms: None,
+              });
+            rec.status = "confirmed".into();
+            if rec.synced_hash.is_none() {
+              rec.synced_hash = pkg_hash;
+            }
+            rec.confirmed_at_ms = Some(now_ms());
+          } else {
+            let now_empty = match st.store.capability_sync_records.get_mut(&package_id) {
+              Some(per_account) => {
+                per_account.remove(&account_id);
+                per_account.is_empty()
+              }
+              None => false,
+            };
+            if now_empty {
+              st.store.capability_sync_records.remove(&package_id);
+            }
+          }
+        }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
@@ -1268,6 +1886,22 @@ impl AppManager {
           }
           if let Some(pin) = arg0.get("pinned").and_then(|v| v.as_bool()) {
             st.store.accounts[idx].pinned = pin;
+          }
+          if arg0.get("color").is_some() {
+            st.store.accounts[idx].color = arg0
+              .get("color")
+              .and_then(|v| v.as_str())
+              .map(str::trim)
+              .filter(|s| !s.is_empty())
+              .map(String::from);
+          }
+          if arg0.get("url").is_some() {
+            st.store.accounts[idx].url = arg0
+              .get("url")
+              .and_then(|v| v.as_str())
+              .map(str::trim)
+              .filter(|s| !s.is_empty())
+              .map(String::from);
           }
           if arg0.get("proxyUrl").is_some() {
             let np = normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?;
@@ -1346,6 +1980,17 @@ impl AppManager {
             st.active_account_id = st.store.accounts.first().map(|a| a.id.clone());
             st.store.last_active_account_id = st.active_account_id.clone();
           }
+          // 被删账号若是分屏第二账号，关闭分屏；其能力包同步记录一并清掉。
+          if st.store.split_second_account_id.as_deref() == Some(id.as_str()) {
+            st.store.split_view_enabled = false;
+            st.store.split_second_account_id = None;
+          }
+          for per_account in st.store.capability_sync_records.values_mut() {
+            per_account.remove(&id);
+          }
+          st.store
+            .capability_sync_records
+            .retain(|_, per_account| !per_account.is_empty());
           st.account_errors.remove(&id);
           st.account_bot_states.remove(&id);
           st.notice = Some("已删除账号及其隔离数据目录".into());
@@ -2008,13 +2653,22 @@ impl AppManager {
       }
 
       "deleteExternalAgent" => {
-        let id = arg0.as_str().ok_or("缺少外部成员 ID")?;
+        let id = arg0.as_str().ok_or("缺少外部成员 ID")?.to_string();
         {
           let mut st = self.inner.lock().await;
           st.store.external_agents.retain(|e| e.id != id);
           for g in &mut st.store.group_chats {
             g.members.retain(|m| m.id != id);
           }
+          if st.active_external_web_id.as_deref() == Some(id.as_str()) {
+            st.active_external_web_id = None;
+          }
+          if let Some(label) = st.external_web_labels.remove(&id) {
+            if let Some(wv) = app.get_webview(&label) {
+              let _ = wv.close();
+            }
+          }
+          Self::apply_layout_locked(app, &mut st);
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
@@ -2383,6 +3037,9 @@ impl AppManager {
           if let Some(acu) = arg0.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
             st.store.settings.auto_check_updates = acu;
           }
+          if let Some(dir) = arg0.get("capabilitySourceDir").and_then(|v| v.as_str()) {
+            st.store.settings.capability_source_dir = dir.trim().to_string();
+          }
         }
         self.sync_plugins_to_all(app).await;
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
@@ -2394,7 +3051,7 @@ impl AppManager {
       }
 
       "installUpdate" => {
-        let (dl_url, exp_size) = {
+        let (dl_url, sha256_url, asset_name, exp_size) = {
           let mut st = self.inner.lock().await;
           let url = st
             .update_state
@@ -2402,16 +3059,23 @@ impl AppManager {
             .clone()
             .filter(|u| !u.is_empty())
             .ok_or("当前 Release 暂未包含 Windows 安装包，请点「前往 GitHub」手动下载")?;
+          let sha = st.update_state.sha256_url.clone();
+          let name = st.update_state.asset_name.clone();
           let sz = st.update_state.asset_size;
           st.update_state.status = "downloading".into();
           st.update_state.progress = 0.05;
           st.update_state.message = Some("正在下载 Windows 安装包…".into());
-          (url, sz)
+          (url, sha, name, sz)
         };
         self.emit_snapshot(app).await;
         let mgr_prog = Arc::clone(self);
         let app_prog = app.clone();
-        let res = download_and_launch_windows_installer(&dl_url, exp_size, move |prog, msg| {
+        let res = download_and_launch_windows_installer(
+          &dl_url,
+          sha256_url.as_deref(),
+          asset_name.as_deref(),
+          exp_size,
+          move |prog, msg| {
           let m = Arc::clone(&mgr_prog);
           let a = app_prog.clone();
           tauri::async_runtime::spawn(async move {
@@ -2423,7 +3087,8 @@ impl AppManager {
             }
             m.emit_snapshot(&a).await;
           });
-        })
+          },
+        )
         .await;
         match res {
           Ok(_) => {
@@ -2514,6 +3179,8 @@ impl AppManager {
                 pinned: false,
                 tags: vec![],
                 email_locked: false,
+                color: None,
+                url: Some("https://muse.ai".into()),
               });
             }
             if st.active_account_id.is_none() {

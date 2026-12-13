@@ -44,6 +44,40 @@ export interface QuotaDetail {
   extraUsedPercent: number | null;
 }
 
+export interface CapabilityScriptFile {
+  relativePath: string;
+  content: string;
+}
+
+export type LocalCapabilityKind = "skill" | "connector";
+
+export interface LocalCapabilityPackage {
+  id: string;
+  kind: LocalCapabilityKind;
+  folderName: string;
+  name: string;
+  description: string;
+  docContent: string;
+  scripts: CapabilityScriptFile[];
+  excludedFiles: string[];
+  contentHash: string;
+  sourceDir: string;
+  scannedAtMs: number;
+}
+
+export type CapabilitySyncEffectiveStatus =
+  | "unsynced"
+  | "sent_pending"
+  | "confirmed"
+  | "update_available";
+
+export interface CapabilityAccountSyncRecord {
+  status: "unsynced" | "sent_pending" | "confirmed";
+  syncedHash: string | null;
+  sentAtMs: number | null;
+  confirmedAtMs: number | null;
+}
+
 export interface MuseAccountRecord {
   id: string;
   alias: string;
@@ -64,6 +98,8 @@ export interface MuseAccountRecord {
   lastSyncedAtMs: number | null;
   pinned?: boolean;
   tags?: string[];
+  color?: string | null;
+  url?: string | null;
 }
 
 export interface QuickPromptRecord {
@@ -93,7 +129,7 @@ export interface DownloadItemRecord {
   updatedAtMs: number;
 }
 
-export type ExternalAgentKind = "openai_api" | "local_cli";
+export type ExternalAgentKind = "openai_api" | "local_cli" | "web";
 
 export interface ExternalAgentRecord {
   id: string;
@@ -289,6 +325,7 @@ export interface AppSettings {
   desktopNotifications?: boolean;
   silentSyncIntervalMins: number;
   skillsWatchDir: string;
+  capabilitySourceDir?: string;
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;
@@ -312,6 +349,7 @@ export interface UpdateState {
   releaseNotes: string | null;
   releaseUrl: string | null;
   downloadUrl: string | null;
+  sha256Url?: string | null;
   assetName: string | null;
   assetSize: number | null;
   publishedAt: string | null;
@@ -375,11 +413,17 @@ export interface MuseStoreFile {
   version: number;
   accounts: MuseAccountRecord[];
   lastActiveAccountId: string | null;
+  splitViewEnabled?: boolean;
+  splitSecondAccountId?: string | null;
+  accountsSeeded?: boolean;
+  webPresetsSeeded?: boolean;
   groupChats: GroupChatRecord[];
   externalAgents: ExternalAgentRecord[];
   skills: SkillRecord[];
   plugins: PluginRecord[];
   siteAdapterOverrides: SiteAdapterConfig[];
+  scannedCapabilities?: LocalCapabilityPackage[];
+  capabilitySyncRecords?: Record<string, Record<string, CapabilityAccountSyncRecord>>;
   settings: AppSettings;
 }
 
@@ -389,6 +433,9 @@ export interface ManagerSnapshot {
   activeSection: AppSection;
   accounts: MuseAccountRecord[];
   activeAccountId: string | null;
+  splitViewEnabled?: boolean;
+  splitSecondAccountId?: string | null;
+  activeExternalWebId?: string | null;
   warmAccountIds: string[];
   accountErrors: AccountPageError[];
   accountBotStates?: AccountBotState[];
@@ -409,4 +456,6 @@ export interface ManagerSnapshot {
   updateState?: UpdateState;
   downloads?: DownloadItemRecord[];
   relayState?: RelayState;
+  scannedCapabilities?: LocalCapabilityPackage[];
+  capabilitySyncRecords?: Record<string, Record<string, CapabilityAccountSyncRecord>>;
 }

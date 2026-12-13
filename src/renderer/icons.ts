@@ -194,6 +194,14 @@ export const ICO = {
     `<rect x="3" y="3" width="18" height="18" rx="2.5"/><rect x="11" y="11" width="7" height="7" rx="1.2"/>`,
     15
   ),
+  splitView: svg(
+    `<rect width="18" height="18" x="3" y="3" rx="3"/><line x1="12" y1="3" x2="12" y2="21"/>`,
+    15
+  ),
+  globe: svg(
+    `<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>`,
+    14
+  ),
   shield: svg(
     `<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`,
     14

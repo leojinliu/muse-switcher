@@ -55,6 +55,10 @@ pub struct MuseAccountRecord {
   pub tags: Vec<String>,
   #[serde(default)]
   pub email_locked: bool,
+  #[serde(default)]
+  pub color: Option<String>,
+  #[serde(default)]
+  pub url: Option<String>,
 }
 
 fn default_unknown() -> String {
@@ -434,7 +438,7 @@ impl RelayState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-  #[serde(default = "default_system")]
+  #[serde(default = "default_dark")]
   pub theme: String,
   #[serde(default = "default_true")]
   pub minimize_to_tray: bool,
@@ -455,6 +459,8 @@ pub struct AppSettings {
   #[serde(default)]
   pub skills_watch_dir: String,
   #[serde(default)]
+  pub capability_source_dir: String,
+  #[serde(default)]
   pub webdav: WebDavConfig,
   #[serde(default = "default_true")]
   pub auto_check_updates: bool,
@@ -462,8 +468,8 @@ pub struct AppSettings {
   pub relay: RelayConfig,
 }
 
-fn default_system() -> String {
-  "system".to_string()
+fn default_dark() -> String {
+  "dark".to_string()
 }
 fn default_shortcut() -> String {
   "CommandOrControl+Shift+M".to_string()
@@ -478,7 +484,7 @@ fn default_sync_mins() -> i32 {
 impl Default for AppSettings {
   fn default() -> Self {
     Self {
-      theme: default_system(),
+      theme: default_dark(),
       minimize_to_tray: true,
       global_shortcut: default_shortcut(),
       auto_approve: false,
@@ -488,6 +494,7 @@ impl Default for AppSettings {
       desktop_notifications: true,
       silent_sync_interval_mins: 15,
       skills_watch_dir: String::new(),
+      capability_source_dir: String::new(),
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
       relay: RelayConfig::default(),
@@ -506,6 +513,8 @@ pub struct UpdateState {
   pub release_notes: Option<String>,
   pub release_url: Option<String>,
   pub download_url: Option<String>,
+  #[serde(default)]
+  pub sha256_url: Option<String>,
   pub asset_name: Option<String>,
   pub asset_size: Option<i64>,
   pub published_at: Option<String>,
@@ -525,6 +534,7 @@ impl UpdateState {
       release_notes: None,
       release_url: None,
       download_url: None,
+      sha256_url: None,
       asset_name: None,
       asset_size: None,
       published_at: None,
@@ -577,6 +587,52 @@ pub struct DownloadItemRecord {
   pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityScriptFile {
+  pub relative_path: String,
+  pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCapabilityPackage {
+  pub id: String,
+  pub kind: String,
+  pub folder_name: String,
+  pub name: String,
+  #[serde(default)]
+  pub description: String,
+  #[serde(default)]
+  pub doc_content: String,
+  #[serde(default)]
+  pub scripts: Vec<CapabilityScriptFile>,
+  #[serde(default)]
+  pub excluded_files: Vec<String>,
+  pub content_hash: String,
+  #[serde(default)]
+  pub source_dir: String,
+  #[serde(default = "now_ms")]
+  pub scanned_at_ms: i64,
+}
+
+fn default_unsynced() -> String {
+  "unsynced".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityAccountSyncRecord {
+  #[serde(default = "default_unsynced")]
+  pub status: String,
+  #[serde(default)]
+  pub synced_hash: Option<String>,
+  #[serde(default)]
+  pub sent_at_ms: Option<i64>,
+  #[serde(default)]
+  pub confirmed_at_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MuseStoreFile {
@@ -585,6 +641,14 @@ pub struct MuseStoreFile {
   #[serde(default)]
   pub accounts: Vec<MuseAccountRecord>,
   pub last_active_account_id: Option<String>,
+  #[serde(default)]
+  pub split_view_enabled: bool,
+  #[serde(default)]
+  pub split_second_account_id: Option<String>,
+  #[serde(default)]
+  pub accounts_seeded: bool,
+  #[serde(default)]
+  pub web_presets_seeded: bool,
   #[serde(default)]
   pub group_chats: Vec<GroupChatRecord>,
   #[serde(default)]
@@ -597,6 +661,10 @@ pub struct MuseStoreFile {
   pub quick_prompts: Vec<QuickPromptRecord>,
   #[serde(default)]
   pub site_adapter_overrides: Vec<SiteAdapterConfig>,
+  #[serde(default)]
+  pub scanned_capabilities: Vec<LocalCapabilityPackage>,
+  #[serde(default)]
+  pub capability_sync_records: HashMap<String, HashMap<String, CapabilityAccountSyncRecord>>,
   #[serde(default)]
   pub settings: AppSettings,
 }
@@ -613,6 +681,9 @@ pub struct ManagerSnapshot {
   pub active_section: String,
   pub accounts: Vec<MuseAccountRecord>,
   pub active_account_id: Option<String>,
+  pub split_view_enabled: bool,
+  pub split_second_account_id: Option<String>,
+  pub active_external_web_id: Option<String>,
   pub warm_account_ids: Vec<String>,
   pub account_errors: Vec<AccountPageError>,
   pub account_bot_states: Vec<AccountBotState>,
@@ -633,6 +704,8 @@ pub struct ManagerSnapshot {
   pub update_state: UpdateState,
   pub downloads: Vec<DownloadItemRecord>,
   pub relay_state: RelayState,
+  pub scanned_capabilities: Vec<LocalCapabilityPackage>,
+  pub capability_sync_records: HashMap<String, HashMap<String, CapabilityAccountSyncRecord>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1011,29 +1084,126 @@ pub fn resolve_adapter_for_host(overrides: &[SiteAdapterConfig], host: &str) -> 
     .unwrap_or_else(|| builtin_site_adapters().remove(1))
 }
 
+pub fn default_seeded_muse_accounts(ts: i64) -> Vec<MuseAccountRecord> {
+  let slots = [
+    ("小咪头", "#c96f4a"),
+    ("小小咪头", "#7d8c5c"),
+    ("咪头子", "#5b7fa6"),
+    ("阿哒哒", "#b56576"),
+    ("阿哒", "#7d6ba8"),
+  ];
+  slots
+    .iter()
+    .enumerate()
+    .map(|(idx, (alias, color))| MuseAccountRecord {
+      id: uuid::Uuid::new_v4().to_string(),
+      alias: (*alias).to_string(),
+      email: None,
+      display_name: None,
+      note: String::new(),
+      created_at_ms: ts + (idx as i64),
+      auto_alias: false,
+      proxy_url: None,
+      timezone: None,
+      avatar_url: None,
+      quota_text: None,
+      quota_percent: None,
+      quota_detail: None,
+      auth_state: "unknown".into(),
+      cookie_expires_at_ms: None,
+      cookie_session_only: false,
+      last_synced_at_ms: None,
+      pinned: false,
+      tags: vec![],
+      email_locked: false,
+      color: Some((*color).to_string()),
+      url: Some("https://muse.ai".into()),
+    })
+    .collect()
+}
+
+pub fn default_web_external_presets(ts: i64) -> Vec<ExternalAgentRecord> {
+  let presets = [
+    ("preset-web-chatgpt", "ChatGPT", "https://chatgpt.com"),
+    ("preset-web-gemini", "Gemini", "https://gemini.google.com"),
+    ("preset-web-manus", "Manus", "https://manus.im"),
+    ("preset-web-pickle", "Pickle", "https://www.pickle.com"),
+  ];
+  presets
+    .iter()
+    .enumerate()
+    .map(|(idx, (id, name, url))| ExternalAgentRecord {
+      id: (*id).to_string(),
+      kind: "web".into(),
+      name: (*name).to_string(),
+      created_at_ms: ts + (idx as i64),
+      base_url: Some((*url).to_string()),
+      api_key: None,
+      model: None,
+      command: None,
+      args: vec![],
+      workdir: None,
+    })
+    .collect()
+}
+
 pub fn create_default_store() -> MuseStoreFile {
   let ts = now_ms();
+  let accounts = default_seeded_muse_accounts(ts);
+  let last_active_account_id = accounts.first().map(|a| a.id.clone());
   MuseStoreFile {
     version: 3,
-    accounts: vec![],
-    last_active_account_id: None,
+    accounts,
+    last_active_account_id,
+    split_view_enabled: false,
+    split_second_account_id: None,
+    accounts_seeded: true,
+    web_presets_seeded: true,
     group_chats: vec![],
-    external_agents: vec![],
+    external_agents: default_web_external_presets(ts),
     skills: default_skills(ts),
     plugins: default_builtin_plugins(ts),
     quick_prompts: default_quick_prompts(),
     site_adapter_overrides: vec![],
+    scanned_capabilities: vec![],
+    capability_sync_records: HashMap::new(),
     settings: AppSettings::default(),
   }
 }
 
-pub fn load_store(path: &Path) -> MuseStoreFile {
+pub fn load_store_with_dirty(path: &Path) -> (MuseStoreFile, bool) {
+  if !path.exists() {
+    return (create_default_store(), true);
+  }
   let Ok(raw) = fs::read_to_string(path) else {
-    return create_default_store();
+    return (create_default_store(), false);
   };
   let Ok(mut parsed) = serde_json::from_str::<MuseStoreFile>(&raw) else {
-    return create_default_store();
+    return (create_default_store(), false);
   };
+  let mut dirty = false;
+  if !parsed.accounts.is_empty() {
+    if !parsed.accounts_seeded {
+      parsed.accounts_seeded = true;
+      dirty = true;
+    }
+  } else if !parsed.accounts_seeded {
+    let seeded = default_seeded_muse_accounts(now_ms());
+    parsed.last_active_account_id = seeded.first().map(|a| a.id.clone());
+    parsed.accounts = seeded;
+    parsed.accounts_seeded = true;
+    dirty = true;
+  }
+  if !parsed.web_presets_seeded {
+    // 按 id 去重补齐缺失预设，已有的绝不重复添加或覆盖。
+    for preset in default_web_external_presets(now_ms()) {
+      if !parsed.external_agents.iter().any(|e| e.id == preset.id) {
+        parsed.external_agents.push(preset);
+      }
+    }
+    parsed.web_presets_seeded = true;
+    dirty = true;
+  }
   parsed.plugins = ensure_builtin_plugins(parsed.plugins);
   if parsed.skills.is_empty() {
     parsed.skills = default_skills(now_ms());
@@ -1044,7 +1214,7 @@ pub fn load_store(path: &Path) -> MuseStoreFile {
   if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
     pl.enabled = parsed.settings.auto_approve;
   }
-  parsed
+  (parsed, dirty)
 }
 
 pub fn save_store_atomic(store: &MuseStoreFile, path: &Path) {

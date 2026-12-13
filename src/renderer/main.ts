@@ -12,6 +12,8 @@ import type {
   ManagerSnapshot,
   MemberKey,
   MemberKind,
+  CapabilitySyncEffectiveStatus,
+  LocalCapabilityPackage,
   MuseAccountRecord,
   ScheduledTaskItem,
   SharedCapabilityItem,
@@ -22,7 +24,9 @@ import { createNativeMuseApi } from "./bridge";
 import {
   buildAuditCapabilitiesPrompt,
   buildBatchImportCapabilitiesPrompt,
+  effectiveCapabilitySyncStatus,
   parseCapabilitiesReply,
+  sanitizeAccountColor,
   wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
@@ -56,6 +60,8 @@ let sharedCapabilities: SharedCapabilityItem[] = (() => {
 })();
 let capSourceAccountId = "";
 let capTargetAccountId = "";
+let capabilitySourceDirInput: string | null = null;
+let localCapBusyKey: string | null = null;
 let capPasteOpen = false;
 let capPasteText = "";
 let miniMode = false;
@@ -174,6 +180,24 @@ function avatarGradientFor(seed: string): string {
     hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
   }
   return AVATAR_GRADIENTS[hash % AVATAR_GRADIENTS.length];
+}
+
+/** Preset account color (e.g. seeded Muse accounts); null keeps legacy look. */
+function accountColor(acc: MuseAccountRecord): string | null {
+  return sanitizeAccountColor(acc.color);
+}
+
+function avatarStyleFor(acc: MuseAccountRecord): string {
+  const color = accountColor(acc);
+  if (acc.avatarUrl) return color ? `box-shadow:0 0 0 2px ${color}` : "";
+  return `background:${color || avatarGradientFor(acc.id || acc.alias)}`;
+}
+
+function accountColorDotHtml(acc: MuseAccountRecord): string {
+  const color = accountColor(acc);
+  return color
+    ? `<span class="acc-color-dot" style="background:${color}" title="${esc(color)}"></span>`
+    : "";
 }
 
 type ModalState =
@@ -458,7 +482,7 @@ function applyTheme(): void {
   if (snapshot?.platform) {
     document.documentElement.dataset.platform = snapshot.platform;
   }
-  const mode = snapshot?.settings.theme ?? "system";
+  const mode = snapshot?.settings.theme ?? "dark";
   const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
   const resolved = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
   document.documentElement.dataset.theme = resolved;
@@ -593,7 +617,7 @@ function renderTopBar(): string {
           : esc((acc.alias || "M").slice(0, 1).toUpperCase());
         return `
           <button class="mini-acc-chip ${active ? "active" : ""}" data-mini-select-acc="${esc(acc.id)}" data-no-drag="1" title="${esc(acc.alias)}">
-            <span class="mini-acc-av" style="${acc.avatarUrl ? "" : `background:${avatarGradientFor(acc.id)}`}">${avHtml}</span>
+            <span class="mini-acc-av" style="${avatarStyleFor(acc)}">${avHtml}</span>
             <span>${esc(acc.alias.slice(0, 10))}</span>
           </button>
         `;
@@ -719,7 +743,12 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             : "warn";
   const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
-  const grad = avatarGradientFor(acc.id || acc.alias);
+  const isSplitSecond = Boolean(
+    snapshot.splitViewEnabled && snapshot.splitSecondAccountId === acc.id && !isActive
+  );
+  const splitBadge = isSplitSecond
+    ? `<span class="badge split-second-badge">${ICO.splitView} ${t("splitSecondBadge", languagePref)}</span>`
+    : "";
 
   let quotaHtml = "";
   if (acc.quotaDetail) {
@@ -821,10 +850,10 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         : "";
 
     return `
-      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
+      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""} ${isSplitSecond ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
           <div class="acc-avatar-wrap">
-            <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
+            <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
               ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
             </div>
             <span class="acc-status-ring ${statusCls}"></span>
@@ -832,7 +861,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           <div class="acc-main">
             <div class="acc-name-row">
               ${pinBadge}
+              ${accountColorDotHtml(acc)}
               <span class="acc-name">${esc(acc.alias)}</span>
+              ${splitBadge}
               ${warmPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
               ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
@@ -864,10 +895,10 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   }
 
   return `
-    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
+    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""} ${isSplitSecond ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
       <div class="acc-head">
         <div class="acc-avatar-wrap">
-          <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
+          <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
           <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? "Muse Bot 工作中" : botState === "needs_auth" ? "等待授权确认" : acc.authState))}"></span>
@@ -875,7 +906,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         <div class="acc-main">
           <div class="acc-name-row">
             ${acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : ""}
+            ${accountColorDotHtml(acc)}
             <span class="acc-name">${esc(acc.alias)}</span>
+            ${splitBadge}
             ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
           </div>
           <div class="acc-sub">${esc(subText)}</div>
@@ -935,6 +968,71 @@ function modKeyLabel(): string {
 
 function revealInFolderLabel(): string {
   return isWinPlatform() ? "在资源管理器中显示" : "在访达中显示";
+}
+
+function renderSplitViewPanel(): string {
+  if (!snapshot) return "";
+  const enabled = Boolean(snapshot.splitViewEnabled);
+  const candidates = snapshot.accounts.filter((a) => a.id !== snapshot!.activeAccountId);
+  const secondId =
+    snapshot.splitSecondAccountId && candidates.some((a) => a.id === snapshot!.splitSecondAccountId)
+      ? snapshot.splitSecondAccountId
+      : candidates[0]?.id || "";
+  const opts = candidates
+    .map(
+      (a) =>
+        `<option value="${esc(a.id)}" ${a.id === secondId ? "selected" : ""}>${esc(a.alias)}</option>`
+    )
+    .join("");
+  return `
+    <div class="side-panel split-panel">
+      <div class="side-panel-head">
+        <span class="side-panel-title">${ICO.splitView} ${t("splitView", languagePref)} <span class="badge muted">50/50</span></span>
+        <input type="checkbox" class="switch" id="split-view-toggle" ${enabled ? "checked" : ""} ${candidates.length === 0 ? "disabled" : ""} title="${t("splitHint", languagePref)}" />
+      </div>
+      ${
+        candidates.length === 0
+          ? `<div class="hint-text">${t("splitNeedTwo", languagePref)}</div>`
+          : `<label class="side-panel-label" for="split-second-select">${t("splitSecondAccount", languagePref)}</label>
+             <select class="select side-panel-select" id="split-second-select">${opts}</select>`
+      }
+    </div>
+  `;
+}
+
+function renderExternalWebPanel(): string {
+  if (!snapshot) return "";
+  const webAgents = snapshot.externalAgents.filter((e) => e.kind === "web");
+  const activeId = snapshot.activeExternalWebId || null;
+  const chips = webAgents
+    .map((e) => {
+      const active = e.id === activeId;
+      return `
+        <button class="external-web-chip ${active ? "active" : ""}" data-open-external-web="${esc(e.id)}" title="${esc(e.baseUrl || e.name)}">
+          ${ICO.globe}<span>${esc(e.name)}</span>
+        </button>`;
+    })
+    .join("");
+  return `
+    <div class="side-panel external-web-panel">
+      <div class="side-panel-head">
+        <span class="side-panel-title">${ICO.globe} ${t("externalWebTitle", languagePref)}</span>
+        <span class="side-panel-head-ops">
+          ${
+            activeId
+              ? `<button class="btn xs" data-close-external-web="1">${t("externalWebBack", languagePref)}</button>`
+              : ""
+          }
+          <button class="icon-op" data-manage-ext-web="1" title="${bi("管理外援 / 编辑网址", "Manage helpers / edit URL")}">${ICO.sliders}</button>
+        </span>
+      </div>
+      ${
+        webAgents.length === 0
+          ? `<div class="hint-text">${t("externalWebEmpty", languagePref)}</div>`
+          : `<div class="external-web-grid">${chips}</div>`
+      }
+    </div>
+  `;
 }
 
 function renderSidebar(): string {
@@ -1022,6 +1120,8 @@ function renderSidebar(): string {
         ${tagBarHtml}
         ${pendingAuthBanner}
         ${noticeHtml}
+        ${renderSplitViewPanel()}
+        ${renderExternalWebPanel()}
         <div class="sidebar-body">${cards}</div>
         ${renderSidebarDownloadPill()}
         ${renderSidebarCommunityBanner()}
@@ -1068,10 +1168,11 @@ function renderSidebar(): string {
       <aside class="sidebar ${collapsedCls}">
         <div class="sidebar-section-head">
           <span class="sidebar-section-title">群聊列表</span>
-          <button class="btn xs" id="btn-manage-ext">${ICO.terminal} API/CLI (${snapshot.externalAgents.length})</button>
+          <button class="btn xs" id="btn-manage-ext">${ICO.terminal} ${bi("外部 Agent", "External Agents")} (${snapshot.externalAgents.length})</button>
         </div>
         ${noticeHtml}
         <div class="sidebar-body">${groupCards}</div>
+        ${renderExternalWebPanel()}
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
           <span>${snapshot.groupChats.length} 群聊 · ${snapshot.externalAgents.length} 外部成员</span>
@@ -1096,7 +1197,7 @@ function renderSidebar(): string {
         </button>
         <button class="sidebar-nav-item ${skillsTab === "sync_hub" ? "active" : ""}" data-sp-tab="sync_hub">
           <span class="sidebar-nav-left">${ICO.sync}<span>${bi("跨号能力同步", "Skill & MCP Sync")}</span></span>
-          <span class="badge muted">${sharedCapabilities.length}</span>
+          <span class="badge muted">${sharedCapabilities.length + (snapshot.scannedCapabilities?.length || 0)}</span>
         </button>
         <button class="sidebar-nav-item ${skillsTab === "plugins" ? "active" : ""}" data-sp-tab="plugins">
           <span class="sidebar-nav-left">${ICO.puzzle}<span>${bi("Muse 插件管理", "Plugins")}</span></span>
@@ -1191,9 +1292,15 @@ function renderAccountsStage(): string {
   const skillOptions = enabledSkills
     .map((s) => `<option value="${esc(s.id)}">/${esc(s.slug)} · ${esc(s.name)}</option>`)
     .join("");
-  const grad = avatarGradientFor(acc.id || acc.alias);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const hasMultipleAccounts = snapshot.accounts.length > 1;
+  const splitSecondAcc =
+    snapshot.splitViewEnabled && snapshot.splitSecondAccountId
+      ? snapshot.accounts.find((a) => a.id === snapshot!.splitSecondAccountId && a.id !== acc.id)
+      : null;
+  const activeWebAgent = snapshot.activeExternalWebId
+    ? snapshot.externalAgents.find((e) => e.id === snapshot!.activeExternalWebId && e.kind === "web")
+    : null;
   const planPct = acc.quotaDetail?.planUsedPercent ?? null;
   const isQuotaTight = planPct !== null && planPct >= 90;
   const quickPrompts = snapshot.quickPrompts || [];
@@ -1206,10 +1313,21 @@ function renderAccountsStage(): string {
           <button class="icon-op" id="btn-muse-forward" title="前进">${ICO.arrowRight}</button>
           <button class="icon-op" id="btn-muse-home" title="新建对话 / 回到 Muse 首页">${ICO.home}</button>
         </div>
-        <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${acc.avatarUrl ? "" : `background:${grad}`}">
+        <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${avatarStyleFor(acc)}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
-        <span class="subbar-title">${esc(acc.alias)}</span>
+        <span class="subbar-title">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
+        ${
+          splitSecondAcc
+            ? `<span class="badge split-second-badge">${ICO.splitView} ${t("splitView", languagePref)} · ${esc(acc.alias)} | ${accountColorDotHtml(splitSecondAcc)}${esc(splitSecondAcc.alias)}</span>`
+            : ""
+        }
+        ${
+          activeWebAgent
+            ? `<span class="badge warn">${ICO.globe} ${esc(activeWebAgent.name)}</span>
+               <button class="btn sm" data-close-external-web="1">${t("externalWebBack", languagePref)}</button>`
+            : ""
+        }
         ${acc.proxyUrl ? `<span class="badge muted">${esc(acc.proxyUrl)}</span>` : ""}
         <div class="spacer"></div>
         ${
@@ -1384,6 +1502,100 @@ function renderGroupStage(): string {
   `;
 }
 
+function localCapStatusBadge(status: CapabilitySyncEffectiveStatus): string {
+  const map: Record<CapabilitySyncEffectiveStatus, { cls: string; label: string }> = {
+    unsynced: { cls: "muted", label: t("capStatusUnsynced", languagePref) },
+    sent_pending: { cls: "warn", label: t("capStatusSentPending", languagePref) },
+    confirmed: { cls: "ok", label: t("capStatusConfirmed", languagePref) },
+    update_available: { cls: "danger", label: t("capStatusUpdate", languagePref) },
+  };
+  const item = map[status];
+  return `<span class="badge ${item.cls}">${item.label}</span>`;
+}
+
+function renderLocalCapabilityCard(pkg: LocalCapabilityPackage): string {
+  if (!snapshot) return "";
+  const records = snapshot.capabilitySyncRecords?.[pkg.id] || {};
+  const excludedCount = pkg.excludedFiles?.length || 0;
+  const accountRows = snapshot.accounts
+    .map((acc) => {
+      const record = records[acc.id];
+      const status = effectiveCapabilitySyncStatus(pkg, record);
+      const busy = localCapBusyKey === `${pkg.id}:${acc.id}`;
+      const anyBusy = localCapBusyKey !== null;
+      return `
+        <div class="local-cap-account-row">
+          <span class="local-cap-account-name">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
+          ${localCapStatusBadge(status)}
+          <span class="spacer"></span>
+          <button class="btn xs primary" data-local-cap-send="1" data-pkg-id="${esc(pkg.id)}" data-acc-id="${esc(acc.id)}" ${anyBusy ? "disabled" : ""}>
+            ${ICO.send} ${status === "unsynced" ? t("capSendToAccount", languagePref) : t("capResendToAccount", languagePref)}
+          </button>
+          <button class="btn xs" data-local-cap-confirm="1" data-pkg-id="${esc(pkg.id)}" data-acc-id="${esc(acc.id)}" ${anyBusy || record?.status !== "sent_pending" ? "disabled" : ""} title="${bi("在该 Muse 里确认装好后再标记", "Mark only after confirming inside that Muse")}">
+            ${t("capMarkConfirmed", languagePref)}
+          </button>
+          <button class="btn xs ghost" data-local-cap-reset="1" data-pkg-id="${esc(pkg.id)}" data-acc-id="${esc(acc.id)}" ${anyBusy || status === "unsynced" ? "disabled" : ""}>
+            ${busy ? "…" : t("capResetSync", languagePref)}
+          </button>
+        </div>`;
+    })
+    .join("");
+  return `
+    <div class="panel-card local-cap-card">
+      <div class="panel-card-head">
+        <div>
+          <div class="panel-card-title">
+            <span class="badge ${pkg.kind === "connector" ? "ok" : ""}">${pkg.kind === "connector" ? t("capKindConnector", languagePref) : t("capKindSkill", languagePref)}</span>
+            <span>${esc(pkg.name || pkg.folderName)}</span>
+            <span class="badge muted">${esc(pkg.folderName)}</span>
+            ${
+              excludedCount > 0
+                ? `<span class="badge warn" title="${esc((pkg.excludedFiles || []).join("\n"))}">${t("capExcludedSecrets", languagePref)} ${excludedCount}</span>`
+                : ""
+            }
+            ${pkg.scripts?.length ? `<span class="badge muted">${bi(`脚本 ${pkg.scripts.length}`, `${pkg.scripts.length} scripts`)}</span>` : ""}
+          </div>
+          <div class="panel-card-desc">${esc(pkg.description || bi("无说明", "No description"))}</div>
+        </div>
+      </div>
+      <div class="local-cap-account-list">
+        ${accountRows || `<div class="hint-text">${bi("暂无账号", "No accounts")}</div>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderLocalCapabilityPanel(): string {
+  if (!snapshot) return "";
+  const dirValue = capabilitySourceDirInput ?? snapshot.settings.capabilitySourceDir ?? "";
+  const packages = snapshot.scannedCapabilities || [];
+  const scanning = localCapBusyKey === "scan";
+  return `
+    <div class="panel-card local-cap-panel" style="margin-bottom:14px;padding:14px 16px">
+      <div class="panel-card-title">${ICO.folder} ${t("localCapTitle", languagePref)}
+        <span class="badge muted">${packages.length}</span>
+      </div>
+      <div class="panel-card-desc">
+        ${bi(
+          "从本地目录扫描技能 / 连接器包并发送到各 Muse 账号。注入成功只是「已发送待确认」，需在该 Muse 里确认装好后手动标「已确认」；连接器密钥不进同步内容，需在该账号填一次安全表单。",
+          "Scan skill / connector packages from a local folder and send them to each Muse account. A successful injection only means 'sent, awaiting confirmation' — confirm inside that Muse, then mark it confirmed manually. Connector secrets are never included; fill the secure form once in that account."
+        )}
+      </div>
+      <div class="field-row" style="flex-wrap:wrap;gap:8px">
+        <input class="input mono" id="local-cap-dir" style="flex:1;min-width:260px;padding:6px 10px;font-size:12px" placeholder="${t("localCapSourcePlaceholder", languagePref)}" value="${esc(dirValue)}" />
+        <button class="btn sm primary" id="btn-local-cap-scan" ${localCapBusyKey !== null ? "disabled" : ""}>
+          ${ICO.search} ${scanning ? bi("扫描中…", "Scanning…") : t("localCapScan", languagePref)}
+        </button>
+      </div>
+      ${
+        packages.length === 0
+          ? `<div class="hint-text">${t("localCapEmpty", languagePref)}</div>`
+          : `<div class="section-grid local-cap-grid">${packages.map((pkg) => renderLocalCapabilityCard(pkg)).join("")}</div>`
+      }
+    </div>
+  `;
+}
+
 function renderSkillsPluginsStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
 
@@ -1537,6 +1749,7 @@ function renderSkillsPluginsStage(): string {
           }
         </div>
         <div class="stage-body">
+          ${renderLocalCapabilityPanel()}
           <div class="panel-card" style="margin-bottom:14px;padding:14px 16px">
             <div class="panel-card-desc" style="margin-bottom:10px">${t("capHubDesc", languagePref)}</div>
             <div class="field-row" style="flex-wrap:wrap;gap:8px">
@@ -2368,11 +2581,13 @@ function renderModal(): string {
         label: a.alias,
         tag: "Muse",
       })),
-      ...snapshot.externalAgents.map((e) => ({
-        key: { kind: (e.kind === "openai_api" ? "api" : "cli") as MemberKind, id: e.id },
-        label: e.name,
-        tag: e.kind === "openai_api" ? "API" : "CLI",
-      })),
+      ...snapshot.externalAgents
+        .filter((e) => e.kind !== "web")
+        .map((e) => ({
+          key: { kind: (e.kind === "openai_api" ? "api" : "cli") as MemberKind, id: e.id },
+          label: e.name,
+          tag: e.kind === "openai_api" ? "API" : "CLI",
+        })),
     ];
 
     return `
@@ -2422,14 +2637,15 @@ function renderModal(): string {
   if (modal.kind === "external_agents") {
     const existingHtml =
       snapshot.externalAgents.length === 0
-        ? `<div class="hint-text">尚未添加外部 API 或 CLI Agent。</div>`
+        ? `<div class="hint-text">${bi("尚未添加外部 Agent 或网页外援。", "No external agents or web helpers yet.")}</div>`
         : snapshot.externalAgents
             .map(
               (e) => `
             <div class="field-row" style="padding:7px 10px;border:1px solid var(--border);border-radius:9px;background:var(--panel-subtle)">
-              <span class="badge">${e.kind === "openai_api" ? "API" : "CLI"}</span>
+              <span class="badge ${e.kind === "web" ? "ok" : ""}">${e.kind === "openai_api" ? "API" : e.kind === "web" ? "WEB" : "CLI"}</span>
               <strong style="flex:1">${esc(e.name)}</strong>
-              <span class="hint-text">${esc(e.kind === "openai_api" ? e.model : `${e.command} ${e.args.join(" ")}`)}</span>
+              <span class="hint-text" style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.kind === "openai_api" ? e.model : e.kind === "web" ? e.baseUrl : `${e.command} ${e.args.join(" ")}`)}</span>
+              <button class="icon-op" data-edit-ext="${esc(e.id)}" title="${bi("编辑（网页外援可改网址）", "Edit (web helper URL is editable)")}">${ICO.edit}</button>
               <button class="icon-op danger" data-del-ext="${esc(e.id)}" title="删除">${ICO.trash}</button>
             </div>
           `
@@ -2440,7 +2656,7 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>外部 API / 本地 CLI Agent 管理</span>
+            <span>${bi("外部 Agent / 网页外援管理", "External Agents & Web Helpers")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
@@ -2460,6 +2676,7 @@ function renderModal(): string {
                 <select id="m-ext-kind" class="select">
                   <option value="openai_api" ${modal.agentKind === "openai_api" ? "selected" : ""}>OpenAI 兼容 API</option>
                   <option value="local_cli" ${modal.agentKind === "local_cli" ? "selected" : ""}>本地 CLI 工具</option>
+                  <option value="web" ${modal.agentKind === "web" ? "selected" : ""}>${bi("网页外援（Web）", "Web helper")}</option>
                 </select>
               </div>
               <div class="field" style="flex:1">
@@ -2468,8 +2685,16 @@ function renderModal(): string {
               </div>
             </div>
             ${
-              modal.agentKind === "openai_api"
+              modal.agentKind === "web"
                 ? `
+              <div class="field">
+                <label>${bi("网页 URL（Pickle 等外援可在此改地址）", "Web URL (editable for Pickle and other helpers)")}</label>
+                <input id="m-ext-url" class="input" value="${esc(modal.baseUrl)}" placeholder="https://…" />
+              </div>
+              <div class="hint-text">${bi("点击侧栏「外援」里的名称即可在应用内打开该网页；点「返回 Muse」切回账号页。", "Click the helper name in the sidebar to open it in-app; use 'Back to Muse' to return.")}</div>
+            `
+                : modal.agentKind === "openai_api"
+                  ? `
               <div class="field">
                 <label>API Base URL</label>
                 <input id="m-ext-url" class="input" value="${esc(modal.baseUrl)}" placeholder="https://api.openai.com/v1" />
@@ -2505,7 +2730,7 @@ function renderModal(): string {
           </div>
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">关闭</button>
-            <button class="btn primary" id="btn-submit-ext">${ICO.plus} 添加成员</button>
+            <button class="btn primary" id="btn-submit-ext">${ICO.plus} ${modal.editingId ? bi("保存修改", "Save changes") : bi("添加成员", "Add")}</button>
           </div>
         </div>
       </div>
@@ -3026,6 +3251,52 @@ function bindEvents(): void {
   document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
     const isDark = document.documentElement.dataset.theme === "dark";
     void runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
+  });
+
+  document.getElementById("split-view-toggle")?.addEventListener("change", (e) => {
+    const enabled = (e.target as HTMLInputElement).checked;
+    const secondAccountId =
+      (document.getElementById("split-second-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.splitSecondAccountId ||
+      snapshot?.accounts.find((a) => a.id !== snapshot?.activeAccountId)?.id ||
+      null;
+    void runAction(() => api.setSplitView({ enabled, secondAccountId }));
+  });
+  document.getElementById("split-second-select")?.addEventListener("change", (e) => {
+    const secondAccountId = (e.target as HTMLSelectElement).value || null;
+    void runAction(() =>
+      api.setSplitView({ enabled: Boolean(snapshot?.splitViewEnabled), secondAccountId })
+    );
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-open-external-web]").forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openExternalWeb!;
+      if (snapshot?.activeExternalWebId === id) return;
+      void runAction(() => api.openExternalWeb({ id }));
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-close-external-web]").forEach((el) => {
+    el.onclick = () => {
+      void runAction(() => api.closeExternalWeb({}));
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-manage-ext-web]").forEach((el) => {
+    el.onclick = () => {
+      const firstWeb = snapshot?.externalAgents.find((e) => e.kind === "web");
+      void openModal({
+        kind: "external_agents",
+        editingId: firstWeb?.id || null,
+        agentKind: "web",
+        name: firstWeb?.name || "",
+        baseUrl: firstWeb?.baseUrl || "",
+        apiKey: "",
+        model: "",
+        command: "",
+        args: "",
+        workdir: "",
+      });
+    };
   });
 
   const openTasksModal = async () => {
@@ -3729,6 +4000,88 @@ function bindEvents(): void {
     };
   });
 
+  const runLocalCapAction = async (
+    key: string,
+    fn: () => Promise<ManagerSnapshot>,
+    successMsg?: string
+  ): Promise<ManagerSnapshot | null> => {
+    if (localCapBusyKey !== null) return null;
+    localCapBusyKey = key;
+    render();
+    try {
+      const res = await runAction(fn, successMsg);
+      return res;
+    } finally {
+      localCapBusyKey = null;
+      render();
+    }
+  };
+  document.getElementById("local-cap-dir")?.addEventListener("input", (e) => {
+    capabilitySourceDirInput = (e.target as HTMLInputElement).value;
+  });
+  document.getElementById("local-cap-dir")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("btn-local-cap-scan")?.click();
+    }
+  });
+  document.getElementById("btn-local-cap-scan")?.addEventListener("click", () => {
+    const dir = (
+      (document.getElementById("local-cap-dir") as HTMLInputElement | null)?.value ??
+      capabilitySourceDirInput ??
+      snapshot?.settings.capabilitySourceDir ??
+      ""
+    ).trim();
+    if (!dir) {
+      showToast(bi("请先填写本地能力包源目录", "Enter a local capability source folder first"), true);
+      return;
+    }
+    capabilitySourceDirInput = dir;
+    void (async () => {
+      const res = await runLocalCapAction("scan", () => api.scanCapabilitySource({ dir }));
+      if (res) {
+        const count = res.scannedCapabilities?.length ?? 0;
+        showToast(
+          bi(`扫描完成：${count} 个本地能力包`, `Scan complete: ${count} local capability package(s)`)
+        );
+      }
+    })();
+  });
+  document.querySelectorAll<HTMLElement>("[data-local-cap-send]").forEach((el) => {
+    el.onclick = () => {
+      const packageId = el.dataset.pkgId!;
+      const accountId = el.dataset.accId!;
+      const pkg = snapshot?.scannedCapabilities?.find((x) => x.id === packageId);
+      const acc = snapshot?.accounts.find((x) => x.id === accountId);
+      void runLocalCapAction(
+        `${packageId}:${accountId}`,
+        () => api.sendCapabilityToAccount({ packageId, accountId }),
+        bi(
+          `已发送「${pkg?.name || packageId}」到「${acc?.alias || accountId}」，状态为已发送待确认，请在该 Muse 里确认装好后标记已确认`,
+          `Sent '${pkg?.name || packageId}' to '${acc?.alias || accountId}' — awaiting confirmation inside that Muse`
+        )
+      );
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-local-cap-confirm]").forEach((el) => {
+    el.onclick = () => {
+      const packageId = el.dataset.pkgId!;
+      const accountId = el.dataset.accId!;
+      void runLocalCapAction(`${packageId}:${accountId}`, () =>
+        api.markCapabilitySync({ packageId, accountId, status: "confirmed" })
+      );
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-local-cap-reset]").forEach((el) => {
+    el.onclick = () => {
+      const packageId = el.dataset.pkgId!;
+      const accountId = el.dataset.accId!;
+      void runLocalCapAction(`${packageId}:${accountId}`, () =>
+        api.markCapabilitySync({ packageId, accountId, status: "unsynced" })
+      );
+    };
+  });
+
   document.getElementById("skill-search-input")?.addEventListener("input", (e) => {
     skillSearch = (e.target as HTMLInputElement).value;
     render();
@@ -4232,7 +4585,28 @@ function bindEvents(): void {
     const m = modal;
     document.getElementById("m-ext-kind")?.addEventListener("change", (e) => {
       m.agentKind = (e.target as HTMLSelectElement).value as ExternalAgentKind;
+      m.editingId = null;
+      if (m.agentKind === "web" && /api\.openai\.com/.test(m.baseUrl)) m.baseUrl = "";
+      if (m.agentKind === "openai_api" && !m.baseUrl) m.baseUrl = "https://api.openai.com/v1";
       render();
+    });
+    document.querySelectorAll<HTMLElement>("[data-edit-ext]").forEach((el) => {
+      el.onclick = () => {
+        const agent = snapshot?.externalAgents.find((e) => e.id === el.dataset.editExt);
+        if (!agent) return;
+        Object.assign(m, {
+          editingId: agent.id,
+          agentKind: agent.kind,
+          name: agent.name,
+          baseUrl: agent.baseUrl || "",
+          apiKey: agent.apiKey || "",
+          model: agent.model || "",
+          command: agent.command || "",
+          args: (agent.args || []).join(" "),
+          workdir: agent.workdir || "",
+        });
+        render();
+      };
     });
     document.querySelectorAll<HTMLElement>("[data-ext-preset]").forEach((el) => {
       el.onclick = () => {
@@ -4258,20 +4632,28 @@ function bindEvents(): void {
       const command = (document.getElementById("m-ext-cmd") as HTMLInputElement)?.value || "";
       const argsRaw = (document.getElementById("m-ext-args") as HTMLInputElement)?.value || "";
       const workdir = (document.getElementById("m-ext-workdir") as HTMLInputElement)?.value || "";
+      if (m.agentKind === "web" && !/^https?:\/\//i.test(baseUrl.trim())) {
+        showToast(bi("网页外援需要填写 http(s) URL", "Web helper needs an http(s) URL"), true);
+        return;
+      }
+      const wasEditing = Boolean(m.editingId);
       void runAction(async () => {
         await api.upsertExternalAgent({
+          id: m.editingId || undefined,
           kind: m.agentKind,
           name,
-          baseUrl,
+          baseUrl: baseUrl.trim(),
           apiKey,
           model,
           command,
           args: argsRaw.split(/\s+/).filter(Boolean),
           workdir: workdir || null,
         });
+        m.editingId = null;
         m.name = "";
+        if (m.agentKind === "web") m.baseUrl = "";
         render();
-      }, "已添加外部 Agent");
+      }, wasEditing ? bi("已保存修改", "Saved") : bi("已添加外部 Agent", "External agent added"));
     });
   }
 
@@ -4559,6 +4941,17 @@ async function init(): Promise<void> {
   });
   snapshot = await api.getSnapshot();
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
+  // Default to the dark theme once; afterwards the user's own choice wins.
+  try {
+    if (!localStorage.getItem("muse_theme_default_dark_v1")) {
+      localStorage.setItem("muse_theme_default_dark_v1", "1");
+      if (snapshot.settings.theme === "system") {
+        snapshot = await api.updateSettings({ theme: "dark" });
+      }
+    }
+  } catch {
+    // ignore storage / bridge errors; applyTheme still falls back to dark
+  }
   render();
   maybeAutoPromptUpdate(snapshot);
 }

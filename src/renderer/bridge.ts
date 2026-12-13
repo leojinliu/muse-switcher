@@ -40,6 +40,10 @@ export interface MuseDesktopApi {
     pinned?: boolean;
   }) => Promise<ManagerSnapshot>;
   selectAccount: (accountId: string) => Promise<ManagerSnapshot>;
+  setSplitView: (payload: {
+    enabled: boolean;
+    secondAccountId: string | null;
+  }) => Promise<ManagerSnapshot>;
   updateAccount: (payload: {
     accountId: string;
     alias?: string;
@@ -118,6 +122,8 @@ export interface MuseDesktopApi {
     workdir?: string | null;
   }) => Promise<ManagerSnapshot>;
   deleteExternalAgent: (id: string) => Promise<ManagerSnapshot>;
+  openExternalWeb: (payload: { id: string }) => Promise<ManagerSnapshot>;
+  closeExternalWeb: (payload: Record<string, never>) => Promise<ManagerSnapshot>;
 
   upsertSkill: (payload: {
     id?: string;
@@ -137,6 +143,16 @@ export interface MuseDesktopApi {
   ) => Promise<{ snapshot: ManagerSnapshot; imported: number; dirPath: string | null }>;
   exportSkillMarkdown: (id: string) => Promise<{ savedPath: string | null }>;
   attachSkillToGroup: (skillId: string, groupId: string) => Promise<ManagerSnapshot>;
+  scanCapabilitySource: (payload: { dir: string }) => Promise<ManagerSnapshot>;
+  sendCapabilityToAccount: (payload: {
+    packageId: string;
+    accountId: string;
+  }) => Promise<ManagerSnapshot>;
+  markCapabilitySync: (payload: {
+    packageId: string;
+    accountId: string;
+    status: "confirmed" | "unsynced";
+  }) => Promise<ManagerSnapshot>;
 
   togglePlugin: (pluginId: string, enabled: boolean) => Promise<ManagerSnapshot>;
   updatePluginConfig: (
@@ -238,6 +254,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
 
     createAccount: (payload) => invoke("createAccount", payload),
     selectAccount: (accountId) => invoke("selectAccount", accountId),
+    setSplitView: (payload) => invoke("setSplitView", payload),
     updateAccount: (payload) => invoke("updateAccount", payload),
     togglePinAccount: (accountId) => invoke("togglePinAccount", accountId),
     deleteAccount: (accountId) => invoke("deleteAccount", accountId),
@@ -278,6 +295,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
 
     upsertExternalAgent: (payload) => invoke("upsertExternalAgent", payload),
     deleteExternalAgent: (id) => invoke("deleteExternalAgent", id),
+    openExternalWeb: (payload) => invoke("openExternalWeb", payload),
+    closeExternalWeb: (payload) => invoke("closeExternalWeb", payload),
 
     upsertSkill: (payload) => invoke("upsertSkill", payload),
     toggleSkill: (id, enabled) => invoke("toggleSkill", id, enabled),
@@ -286,6 +305,9 @@ export function createNativeMuseApi(): MuseDesktopApi {
     scanLocalSkillsFolder: (dirPath) => invoke("scanLocalSkillsFolder", dirPath ?? ""),
     exportSkillMarkdown: (id) => invoke("exportSkillMarkdown", id),
     attachSkillToGroup: (skillId, groupId) => invoke("attachSkillToGroup", skillId, groupId),
+    scanCapabilitySource: (payload) => invoke("scanCapabilitySource", payload),
+    sendCapabilityToAccount: (payload) => invoke("sendCapabilityToAccount", payload),
+    markCapabilitySync: (payload) => invoke("markCapabilitySync", payload),
 
     togglePlugin: (pluginId, enabled) => invoke("togglePlugin", pluginId, enabled),
     updatePluginConfig: (pluginId, config, customCss) =>

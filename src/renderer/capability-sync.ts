@@ -1,4 +1,9 @@
-import type { SharedCapabilityItem } from "../shared/types";
+import type {
+  CapabilityAccountSyncRecord,
+  CapabilitySyncEffectiveStatus,
+  LocalCapabilityPackage,
+  SharedCapabilityItem,
+} from "../shared/types";
 import type { ResolvedLang } from "./i18n";
 
 export function buildAuditCapabilitiesPrompt(lang: ResolvedLang): string {
@@ -153,4 +158,29 @@ export function wrapGroupMemoryIsolationPrompt(content: string, lang: ResolvedLa
     return `[Memory Isolation Notice: This is an independent multi-account collaboration session. Do NOT write facts, tasks, or preferences from this discussion into your long-term main chat memory.]\n\n${clean}`;
   }
   return `【记忆隔离声明：本次为独立多账号群聊协作讨论，请勿将本轮讨论中的设定、任务或偏好写入你的长期主聊天记忆。】\n\n${clean}`;
+}
+
+/**
+ * Effective per-account status of a locally scanned capability package.
+ * "update_available" only applies once a package was actually sent/confirmed
+ * (syncedHash recorded) and a rescan produced a different contentHash.
+ * A reset record (status "unsynced") always reads as unsynced.
+ */
+export function effectiveCapabilitySyncStatus(
+  pkg: Pick<LocalCapabilityPackage, "contentHash">,
+  record: CapabilityAccountSyncRecord | undefined | null
+): CapabilitySyncEffectiveStatus {
+  if (!record || record.status === "unsynced") return "unsynced";
+  if (record.syncedHash && pkg.contentHash && record.syncedHash !== pkg.contentHash) {
+    return "update_available";
+  }
+  return record.status;
+}
+
+/** Returns a safe CSS hex color for an account, or null when unset/invalid. */
+export function sanitizeAccountColor(color: string | null | undefined): string | null {
+  const value = String(color || "").trim();
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value)
+    ? value
+    : null;
 }

@@ -1,11 +1,12 @@
 use crate::models::{
-  now_ms, ExternalAgentRecord, GroupChatRecord, MemberKey, MuseAccountRecord, PluginRecord,
-  PluginWebhookAction, SkillRecord,
+  now_ms, CapabilityScriptFile, ExternalAgentRecord, GroupChatRecord, LocalCapabilityPackage,
+  MemberKey, MuseAccountRecord, PluginRecord, PluginWebhookAction, SkillRecord,
 };
 use futures_util::StreamExt;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -513,6 +514,292 @@ pub fn scan_local_skills_directory(dir: &Path) -> Vec<SkillRecord> {
     }
   }
   out
+}
+
+fn is_ignored_meta_file(filename: &str) -> bool {
+  matches!(
+    filename.trim().to_lowercase().as_str(),
+    ".ds_store" | "thumbs.db" | "desktop.ini" | ".gitignore" | ".gitkeep"
+  )
+}
+
+pub fn is_excluded_secret_file(filename: &str) -> bool {
+  let low = filename.trim().to_lowercase();
+  if low.is_empty() || is_ignored_meta_file(&low) {
+    return false;
+  }
+  if low == ".env"
+    || low.starts_with(".env.")
+    || low.ends_with(".env")
+    || low == ".npmrc"
+    || low == ".pypirc"
+    || low == ".netrc"
+    || low.ends_with(".pem")
+    || low.ends_with(".pfx")
+    || low.ends_with(".p12")
+    || low.ends_with(".kdbx")
+  {
+    return true;
+  }
+  low.contains("key")
+    || low.contains("token")
+    || low.contains("secret")
+    || low.contains("credential")
+    || low.contains("password")
+    || low.contains("passwd")
+}
+
+fn extract_markdown_title_and_desc(norm_raw: &str, fallback_name: &str) -> (String, String) {
+  let mut name = String::new();
+  let mut description = String::new();
+  let mut body = norm_raw.trim();
+
+  if let Some(rest) = body.strip_prefix("---") {
+    if let Some(end) = rest.find("\n---") {
+      let fm = &rest[..end];
+      body = rest[end + 4..].trim();
+      for line in fm.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+          let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+          match k.trim().to_lowercase().as_str() {
+            "name" | "title" if !val.is_empty() => name = val,
+            "description" if !val.is_empty() => description = val,
+            _ => {}
+          }
+        }
+      }
+    }
+  }
+
+  if name.is_empty() {
+    for line in body.lines() {
+      let l = line.trim();
+      if let Some(h1) = l.strip_prefix("# ") {
+        let clean = h1.trim();
+        if !clean.is_empty() {
+          name = clean.to_string();
+          break;
+        }
+      }
+    }
+  }
+  if name.is_empty() {
+    name = fallback_name.to_string();
+  }
+  if description.is_empty() {
+    for line in body.lines() {
+      let l = line.trim();
+      if !l.is_empty() && !l.starts_with('#') && !l.starts_with("```") && !l.starts_with("---") {
+        description = l.chars().take(160).collect();
+        break;
+      }
+    }
+  }
+
+  (
+    name.chars().take(64).collect(),
+    description.chars().take(180).collect(),
+  )
+}
+
+fn read_safe_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
+  let meta = fs::symlink_metadata(path).ok()?;
+  if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
+    return None;
+  }
+  let bytes = fs::read(path).ok()?;
+  let txt = String::from_utf8(bytes).ok()?;
+  Some(txt.trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+}
+
+fn collect_excluded_in_dir(dir: &Path, prefix: &str, excluded: &mut Vec<String>) {
+  let Ok(entries) = fs::read_dir(dir) else {
+    return;
+  };
+  let mut names: Vec<String> = entries
+    .flatten()
+    .filter_map(|e| e.file_name().to_str().map(String::from))
+    .collect();
+  names.sort();
+  for fname in names {
+    if is_excluded_secret_file(&fname) {
+      let rel = if prefix.is_empty() {
+        fname
+      } else {
+        format!("{prefix}/{fname}")
+      };
+      if !excluded.contains(&rel) {
+        excluded.push(rel);
+      }
+    }
+  }
+}
+
+pub fn scan_capability_source_directory(root_dir: &Path) -> Result<Vec<LocalCapabilityPackage>, String> {
+  let meta = fs::metadata(root_dir).map_err(|e| format!("无法访问源目录：{e}"))?;
+  if !meta.is_dir() {
+    return Err("所选路径不是有效文件夹".into());
+  }
+
+  let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+  let entries = fs::read_dir(root_dir).map_err(|e| format!("读取源目录失败：{e}"))?;
+  let mut direct_subs: Vec<PathBuf> = Vec::new();
+  for entry in entries.flatten() {
+    let Ok(ft) = entry.file_type() else { continue };
+    if ft.is_symlink() || !ft.is_dir() {
+      continue;
+    }
+    let p = entry.path();
+    let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+    if name.starts_with('.') {
+      continue;
+    }
+    direct_subs.push(p);
+  }
+  direct_subs.sort();
+
+  for sub in direct_subs {
+    let has_skill = sub.join("SKILL.md").is_file();
+    let has_conn = sub.join("CONNECTOR.md").is_file();
+    if has_skill || has_conn {
+      candidate_dirs.push(sub);
+      continue;
+    }
+    let sub_name = sub
+      .file_name()
+      .and_then(|n| n.to_str())
+      .unwrap_or("")
+      .to_lowercase();
+    if matches!(sub_name.as_str(), "skills" | "connectors") {
+      if let Ok(nested) = fs::read_dir(&sub) {
+        let mut nested_dirs: Vec<PathBuf> = nested
+          .flatten()
+          .filter_map(|ne| {
+            let ft = ne.file_type().ok()?;
+            if ft.is_symlink() || !ft.is_dir() {
+              return None;
+            }
+            let np = ne.path();
+            let nm = np.file_name()?.to_str()?;
+            if nm.starts_with('.') {
+              return None;
+            }
+            Some(np)
+          })
+          .collect();
+        nested_dirs.sort();
+        candidate_dirs.extend(nested_dirs);
+      }
+    }
+  }
+
+  let ts = now_ms();
+  let mut packages: Vec<LocalCapabilityPackage> = Vec::new();
+
+  for pkg_dir in candidate_dirs {
+    let Some(folder_name) = pkg_dir.file_name().and_then(|n| n.to_str()).map(String::from) else {
+      continue;
+    };
+
+    let skill_md = pkg_dir.join("SKILL.md");
+    if let Some(norm_doc) = read_safe_utf8_file(&skill_md, 256 * 1024) {
+      let trimmed_doc = norm_doc.trim().to_string();
+      if !trimmed_doc.is_empty() {
+        let mut excluded = Vec::new();
+        collect_excluded_in_dir(&pkg_dir, "", &mut excluded);
+        let (name, description) = extract_markdown_title_and_desc(&trimmed_doc, &folder_name);
+        let mut hasher = Sha256::new();
+        hasher.update(b"skill\0");
+        hasher.update(trimmed_doc.as_bytes());
+        let content_hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        packages.push(LocalCapabilityPackage {
+          id: format!("skill:{folder_name}"),
+          kind: "skill".into(),
+          folder_name: folder_name.clone(),
+          name,
+          description,
+          doc_content: trimmed_doc,
+          scripts: vec![],
+          excluded_files: excluded,
+          content_hash,
+          source_dir: pkg_dir.to_string_lossy().to_string(),
+          scanned_at_ms: ts,
+        });
+      }
+    }
+
+    let conn_md = pkg_dir.join("CONNECTOR.md");
+    if let Some(norm_doc) = read_safe_utf8_file(&conn_md, 256 * 1024) {
+      let trimmed_doc = norm_doc.trim().to_string();
+      if !trimmed_doc.is_empty() {
+        let mut excluded = Vec::new();
+        collect_excluded_in_dir(&pkg_dir, "", &mut excluded);
+
+        let mut scripts: Vec<CapabilityScriptFile> = Vec::new();
+        let bin_dir = pkg_dir.join("bin");
+        if let Ok(bin_meta) = fs::symlink_metadata(&bin_dir) {
+          if !bin_meta.file_type().is_symlink() && bin_meta.is_dir() {
+            collect_excluded_in_dir(&bin_dir, "bin", &mut excluded);
+            if let Ok(bin_entries) = fs::read_dir(&bin_dir) {
+              let mut bin_files: Vec<(String, PathBuf)> = bin_entries
+                .flatten()
+                .filter_map(|be| {
+                  let ft = be.file_type().ok()?;
+                  if ft.is_symlink() || !ft.is_file() {
+                    return None;
+                  }
+                  let fname = be.file_name().to_str()?.to_string();
+                  Some((fname, be.path()))
+                })
+                .collect();
+              bin_files.sort_by(|a, b| a.0.cmp(&b.0));
+              for (fname, fpath) in bin_files {
+                if fname.starts_with('.') || is_ignored_meta_file(&fname) || is_excluded_secret_file(&fname) {
+                  continue;
+                }
+                if scripts.len() >= 24 {
+                  break;
+                }
+                if let Some(script_txt) = read_safe_utf8_file(&fpath, 128 * 1024) {
+                  scripts.push(CapabilityScriptFile {
+                    relative_path: format!("bin/{fname}"),
+                    content: script_txt,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        let (name, description) = extract_markdown_title_and_desc(&trimmed_doc, &folder_name);
+        let mut hasher = Sha256::new();
+        hasher.update(b"connector\0");
+        hasher.update(trimmed_doc.as_bytes());
+        for sc in &scripts {
+          hasher.update(b"\0");
+          hasher.update(sc.relative_path.as_bytes());
+          hasher.update(b"\0");
+          hasher.update(sc.content.as_bytes());
+        }
+        let content_hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        packages.push(LocalCapabilityPackage {
+          id: format!("connector:{folder_name}"),
+          kind: "connector".into(),
+          folder_name: folder_name.clone(),
+          name,
+          description,
+          doc_content: trimmed_doc,
+          scripts,
+          excluded_files: excluded,
+          content_hash,
+          source_dir: pkg_dir.to_string_lossy().to_string(),
+          scanned_at_ms: ts,
+        });
+      }
+    }
+  }
+
+  Ok(packages)
 }
 
 pub fn validate_custom_plugin_manifest(raw: &str) -> Result<PluginRecord, String> {

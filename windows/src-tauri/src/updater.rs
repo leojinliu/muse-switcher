@@ -1,8 +1,9 @@
 use crate::models::{now_ms, UpdateState};
 use futures_util::StreamExt;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -76,6 +77,7 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
     && compare_semver(&latest, current_version) == std::cmp::Ordering::Greater;
 
   let mut dl_url: Option<String> = None;
+  let mut sha256_url: Option<String> = None;
   let mut asset_name: Option<String> = None;
   let mut asset_size: Option<i64> = None;
   if let Some(assets) = val.get("assets").and_then(|a| a.as_array()) {
@@ -99,6 +101,32 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
       asset_name = a.get("name").and_then(|v| v.as_str()).map(String::from);
       asset_size = a.get("size").and_then(|v| v.as_i64());
     }
+    // SHA256 校验文件：优先与安装包同名的 "<asset>.sha256"，否则任一 .sha256 资产。
+    let sha_pick = asset_name
+      .as_deref()
+      .and_then(|name| {
+        let want = format!("{}.sha256", name.to_lowercase());
+        assets.iter().find(|a| {
+          a.get("name")
+            .and_then(|v| v.as_str())
+            .map(|n| n.to_lowercase() == want)
+            .unwrap_or(false)
+        })
+      })
+      .or_else(|| {
+        assets.iter().find(|a| {
+          a.get("name")
+            .and_then(|v| v.as_str())
+            .map(|n| n.to_lowercase().ends_with(".sha256"))
+            .unwrap_or(false)
+        })
+      });
+    if let Some(a) = sha_pick {
+      sha256_url = a
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    }
   }
 
   st.latest_version = if latest.is_empty() { None } else { Some(latest.clone()) };
@@ -107,6 +135,7 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   st.release_notes = val.get("body").and_then(|v| v.as_str()).map(String::from);
   st.release_url = val.get("html_url").and_then(|v| v.as_str()).map(String::from);
   st.download_url = dl_url;
+  st.sha256_url = sha256_url;
   st.asset_name = asset_name;
   st.asset_size = asset_size;
   st.published_at = val.get("published_at").and_then(|v| v.as_str()).map(String::from);
@@ -123,14 +152,113 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   st
 }
 
+/// 解析 .sha256 文件内容，取出期望哈希（小写十六进制）。
+/// 支持 "<hash>  <filename>" / "<hash> *<filename>" / 只有 "<hash>" 三种行格式，
+/// 多行时优先取文件名与 asset_name 一致的那行；对不上或解析不出返回 None。
+fn parse_expected_sha256(content: &str, asset_name: Option<&str>) -> Option<String> {
+  let mut candidates: Vec<(String, Option<String>)> = Vec::new();
+  for line in content.lines() {
+    let mut parts = line.split_whitespace();
+    let Some(hash) = parts.next() else { continue };
+    let hash = hash.trim().to_lowercase();
+    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+      continue;
+    }
+    let file = parts.next().map(|f| {
+      let f = f.trim_start_matches('*');
+      // 只比 basename，容忍校验文件里写相对路径。
+      f.rsplit(['/', '\\']).next().unwrap_or(f).to_string()
+    });
+    candidates.push((hash, file));
+  }
+  if let Some(name) = asset_name.filter(|n| !n.is_empty()) {
+    if let Some((hash, _)) = candidates
+      .iter()
+      .find(|(_, f)| f.as_deref() == Some(name))
+    {
+      return Some(hash.clone());
+    }
+    // 只有一行且没写文件名时可接受；写了别的安装包名则视为对不上，拒绝。
+    if candidates.len() == 1 && candidates[0].1.is_none() {
+      return Some(candidates[0].0.clone());
+    }
+    return None;
+  }
+  candidates.into_iter().next().map(|(hash, _)| hash)
+}
+
+fn sha256_hex_of_file(path: &PathBuf) -> Result<String, String> {
+  let mut file = File::open(path).map_err(|e| format!("读取已下载安装包失败：{e}"))?;
+  let mut hasher = Sha256::new();
+  let mut buf = [0u8; 64 * 1024];
+  loop {
+    let n = file
+      .read(&mut buf)
+      .map_err(|e| format!("读取已下载安装包失败：{e}"))?;
+    if n == 0 {
+      break;
+    }
+    hasher.update(&buf[..n]);
+  }
+  Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// 下载 .sha256 并核对已下载安装包。任何一步失败都返回 Err，
+/// 调用方必须删除安装包且绝不启动安装器（不降级放行）。
+async fn verify_installer_sha256(
+  out_path: &PathBuf,
+  sha256_url: &str,
+  asset_name: Option<&str>,
+) -> Result<(), String> {
+  let client = reqwest::Client::builder()
+    .timeout(Duration::from_secs(30))
+    .user_agent("Muse-Switcher-Windows")
+    .build()
+    .map_err(|e| format!("下载 SHA256 校验文件失败：{e}"))?;
+  let resp = client
+    .get(sha256_url)
+    .send()
+    .await
+    .map_err(|e| format!("下载 SHA256 校验文件失败：{e}"))?;
+  if !resp.status().is_success() {
+    return Err(format!(
+      "下载 SHA256 校验文件返回 HTTP {}，已中止安装",
+      resp.status().as_u16()
+    ));
+  }
+  let content = resp
+    .text()
+    .await
+    .map_err(|e| format!("读取 SHA256 校验文件失败：{e}"))?;
+  let expected = parse_expected_sha256(&content, asset_name)
+    .ok_or_else(|| "SHA256 校验文件解析失败，已中止安装".to_string())?;
+  let actual = sha256_hex_of_file(out_path)?;
+  if actual != expected {
+    return Err(format!(
+      "安装包 SHA256 校验不通过，已中止安装（期望 {expected}，实际 {actual}）"
+    ));
+  }
+  Ok(())
+}
+
 pub async fn download_and_launch_windows_installer<F>(
   download_url: &str,
+  sha256_url: Option<&str>,
+  asset_name: Option<&str>,
   expected_size: Option<i64>,
   mut on_progress: F,
 ) -> Result<PathBuf, String>
 where
   F: FnMut(f64, String),
 {
+  // 没有 SHA256 校验文件就绝不下载/安装，不降级放行。
+  let sha256_url = sha256_url
+    .map(str::trim)
+    .filter(|u| !u.is_empty())
+    .ok_or_else(|| {
+      "当前 Release 未提供 SHA256 校验文件，为安全起见已中止自动安装，请点「前往 GitHub」手动下载"
+        .to_string()
+    })?;
   let out_path = std::env::temp_dir().join(format!("Muse-Switcher-Update-{}.exe", now_ms()));
   let mut last_err = String::from("下载更新包失败");
   let mut downloaded_ok = false;
@@ -214,9 +342,17 @@ where
     let _ = std::fs::remove_file(&out_path);
     return Err(last_err);
   }
-  on_progress(1.0, "正在启动安装程序…".into());
-  Command::new(&out_path)
-    .spawn()
-    .map_err(|e| format!("无法启动安装程序：{e}"))?;
+  // 启动安装器前必须通过 SHA256 校验；取不到/解析失败/不匹配一律
+  // 删除已下载文件并报错，绝不启动安装器。
+  on_progress(0.99, "正在校验安装包 SHA256…".into());
+  if let Err(e) = verify_installer_sha256(&out_path, sha256_url, asset_name).await {
+    let _ = std::fs::remove_file(&out_path);
+    return Err(e);
+  }
+  on_progress(1.0, "SHA256 校验通过，正在启动安装程序…".into());
+  if let Err(e) = Command::new(&out_path).spawn() {
+    let _ = std::fs::remove_file(&out_path);
+    return Err(format!("无法启动安装程序：{e}"));
+  }
   Ok(out_path)
 }
