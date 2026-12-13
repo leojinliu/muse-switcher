@@ -6,19 +6,19 @@ export const BRAND_LOGO_SVG = `
 <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <defs>
     <linearGradient id="ms-back-card" x1="16" y1="6" x2="58" y2="52" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#c96f4a"/>
-      <stop offset="100%" stop-color="#d97757"/>
+      <stop offset="0%" stop-color="#3a3f4a"/>
+      <stop offset="100%" stop-color="#14171f"/>
     </linearGradient>
     <linearGradient id="ms-front-card" x1="28" y1="14" x2="28" y2="58" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#fffefc"/>
       <stop offset="100%" stop-color="#f7f4ef"/>
     </linearGradient>
     <linearGradient id="ms-m-blue" x1="14" y1="26" x2="44" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#b85c38"/>
-      <stop offset="100%" stop-color="#d97757"/>
+      <stop offset="0%" stop-color="#000000"/>
+      <stop offset="100%" stop-color="#14171f"/>
     </linearGradient>
     <filter id="ms-shadow" x="-15%" y="-15%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="2" stdDeviation="2.4" flood-color="#3a2318" flood-opacity="0.18"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="2.4" flood-color="#14171f" flood-opacity="0.18"/>
     </filter>
   </defs>
   <!-- Back stacked Muse card (#3) -->
@@ -27,14 +27,14 @@ export const BRAND_LOGO_SVG = `
   </g>
   <!-- Middle stacked Muse card (#2) -->
   <g transform="translate(32.5 30.5) rotate(2.5)" filter="url(#ms-shadow)">
-    <rect x="-21" y="-21" width="42" height="42" rx="10.5" fill="#f7e8e0" stroke="#e8c4b2" stroke-width="1"/>
+    <rect x="-21" y="-21" width="42" height="42" rx="10.5" fill="#f0f0f0" stroke="#d5d5d5" stroke-width="1"/>
   </g>
   <!-- Front warm-ivory Muse card (#1) -->
   <g transform="translate(29 35)" filter="url(#ms-shadow)">
     <rect x="-22" y="-22" width="44" height="44" rx="11" fill="url(#ms-front-card)" stroke="#ffffff" stroke-width="1.2"/>
     <!-- Layered cursive m echo -->
     <path d="M-10.5 0.5 C-8.5 -3.5, -6 -8.5, -4.5 -8.5 C-3 -8.5, -6.5 5.5, -5.5 7.5 C-4 4.5, 1.5 -6.5, 3.5 -6.5 C5 -6.5, 2 6, 3 7.5 C4.5 4.5, 9 -4, 10.5 -4 C12 -4, 9 5.5, 10 7 C11 8, 14 4.5, 16 1.5"
-          stroke="#e08a6d" stroke-opacity="0.28" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+          stroke="#9aa0aa" stroke-opacity="0.28" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
     <!-- Authentic handwritten Muse blue cursive m -->
     <path d="M-12.5 2 C-10.5 -2, -8 -7, -6.5 -7 C-5 -7, -8.5 7, -7.5 9 C-6 6, -0.5 -5, 1.5 -5 C3 -5, 0 7.5, 1 9 C2.5 6, 7 -2.5, 8.5 -2.5 C10 -2.5, 7 7, 8 8.5 C9 9.5, 12 6, 14 3"
           stroke="url(#ms-m-blue)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
