@@ -214,12 +214,6 @@ type ModalState =
       proxyTestMsg: string;
     }
   | {
-      kind: "quick_prompts";
-      editingId: string | null;
-      label: string;
-      content: string;
-    }
-  | {
       kind: "group";
       editingId: string | null;
       name: string;
@@ -1129,10 +1123,6 @@ function renderAccountsStage(): string {
     `;
   }
 
-  const enabledSkills = snapshot.skills.filter((s) => s.enabled && s.scope !== "group_chat");
-  const skillOptions = enabledSkills
-    .map((s) => `<option value="${esc(s.id)}">/${esc(s.slug)} · ${esc(s.name)}</option>`)
-    .join("");
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const hasMultipleAccounts = snapshot.accounts.length > 1;
   const splitSecondAcc =
@@ -1144,7 +1134,6 @@ function renderAccountsStage(): string {
     : null;
   const planPct = acc.quotaDetail?.planUsedPercent ?? null;
   const isQuotaTight = planPct !== null && planPct >= 90;
-  const quickPrompts = snapshot.quickPrompts || [];
 
   return `
     <main class="stage">
@@ -1182,22 +1171,6 @@ function renderAccountsStage(): string {
         <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
         <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
         <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
-      </div>
-      <div class="prompt-bar">
-        <span class="prompt-bar-label">${ICO.sparkles} 常用指令</span>
-        <div class="prompt-pills">
-          ${quickPrompts
-            .map(
-              (qp) =>
-                `<button class="prompt-pill" data-run-prompt="${esc(qp.id)}" title="${esc(qp.content)}（点击填入，Shift+点击直接发送）">${esc(qp.label)}</button>`
-            )
-            .join("")}
-          <button class="prompt-pill manage" id="btn-manage-prompts" title="管理自定义常用指令">${ICO.plus} 管理</button>
-        </div>
-        <select class="select prompt-skill-select" id="quick-inject-skill">
-          <option value="">快捷注入 Skill…</option>
-          ${skillOptions}
-        </select>
       </div>
       <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
         <p>正在呈现「${esc(acc.alias)}」的独立 Muse 会话容器…</p>
@@ -2150,55 +2123,6 @@ function renderModal(): string {
     `;
   }
 
-  if (modal.kind === "quick_prompts") {
-    const prompts = snapshot.quickPrompts || [];
-    return `
-      <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-head">
-            <span>管理常用 Prompt 快捷指令</span>
-            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
-          </div>
-          <div class="modal-body">
-            <div class="prompt-manage-list">
-              ${
-                prompts.length === 0
-                  ? `<div class="hint-text">暂无常用指令，可在下方新增。</div>`
-                  : prompts
-                      .map(
-                        (qp) => `
-                          <div class="prompt-manage-item">
-                            <div style="min-width:0;flex:1">
-                              <strong style="font-size:12.5px">${esc(qp.label)}</strong>
-                              <div class="hint-text" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(qp.content)}</div>
-                            </div>
-                            <button class="icon-op" data-edit-prompt="${esc(qp.id)}" title="编辑">${ICO.edit}</button>
-                            <button class="icon-op danger" data-delete-prompt="${esc(qp.id)}" title="删除">${ICO.trash}</button>
-                          </div>
-                        `
-                      )
-                      .join("")
-              }
-            </div>
-            <div class="divider-h"></div>
-            <div class="field">
-              <label>${modal.editingId ? "编辑指令名称" : "新增指令名称"}</label>
-              <input id="m-qp-label" class="input" placeholder="例如：翻译成英文 / 生成周报" value="${esc(modal.label)}" />
-            </div>
-            <div class="field">
-              <label>指令内容（点击胶囊填入 Muse 输入框，Shift+点击直接发送）</label>
-              <textarea id="m-qp-content" class="textarea" rows="3" placeholder="输入完整提示词…">${esc(modal.content)}</textarea>
-            </div>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">关闭</button>
-            <button class="btn primary" id="btn-submit-prompt">${modal.editingId ? "保存修改" : "添加指令"}</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   if (modal.kind === "group") {
     const allCandidates: Array<{ key: MemberKey; label: string; tag: string }> = [
       ...snapshot.accounts.map((a) => ({
@@ -2628,10 +2552,7 @@ function renderModal(): string {
       { id: "lang", label: t("cmdLang", languagePref), hint: "" },
       ...(privacyPin ? [{ id: "lock", label: t("cmdLock", languagePref), hint: "" }] : []),
     ].filter((a) => !q || a.label.toLowerCase().includes(q) || a.id.includes(q));
-    const promptHits = (snapshot.quickPrompts || []).filter(
-      (p) => !q || p.label.toLowerCase().includes(q) || p.content.toLowerCase().includes(q)
-    );
-    const hasAny = accHits.length > 0 || actions.length > 0 || promptHits.length > 0;
+    const hasAny = accHits.length > 0 || actions.length > 0;
     return `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box" style="max-width:520px">
@@ -2670,21 +2591,6 @@ function renderModal(): string {
                         <button class="cmd-item" data-cmd-action="${esc(act.id)}">
                           <span>${esc(act.label)}</span>
                           <span class="cmd-item-sub">${esc(act.hint)}</span>
-                        </button>
-                      `
-                        )
-                        .join("")
-                    : ""
-                }
-                ${
-                  promptHits.length > 0
-                    ? `<div class="cmd-section-label">${t("cmdSectionPrompts", languagePref)}</div>` +
-                      promptHits
-                        .map(
-                          (p) => `
-                        <button class="cmd-item" data-cmd-prompt="${esc(p.id)}">
-                          <span>${esc(p.label)}</span>
-                          <span class="cmd-item-sub">${esc(p.content.slice(0, 36))}</span>
                         </button>
                       `
                         )
@@ -3006,18 +2912,6 @@ function bindEvents(): void {
       })();
     };
   });
-  document.querySelectorAll<HTMLElement>("[data-cmd-prompt]").forEach((el) => {
-    el.onclick = () => {
-      const qp = snapshot?.quickPrompts?.find((p) => p.id === el.dataset.cmdPrompt);
-      if (!qp) return;
-      void (async () => {
-        await openModal(null);
-        await api.setSection("accounts");
-        await api.injectTextToActiveMuse(qp.content, false);
-        showToast(bi(`已填入「${qp.label}」`, `Inserted '${qp.label}'`));
-      })();
-    };
-  });
   document.querySelectorAll<HTMLElement>("[data-cmd-action]").forEach((el) => {
     el.onclick = () => {
       const act = el.dataset.cmdAction!;
@@ -3273,20 +3167,6 @@ function bindEvents(): void {
   document.getElementById("btn-continue-best")?.addEventListener("click", () => {
     void runAction(() => api.continueConversationOnBestAccount());
   });
-  document.querySelectorAll<HTMLElement>("[data-run-prompt]").forEach((el) => {
-    el.onclick = (e) => {
-      const qp = (snapshot?.quickPrompts || []).find((p) => p.id === el.dataset.runPrompt);
-      if (!qp) return;
-      const autoSend = (e as MouseEvent).shiftKey;
-      void runAction(async () => {
-        const res = await api.injectTextToActiveMuse(qp.content, autoSend);
-        if (!res.ok) throw new Error(res.error || "注入失败");
-      }, autoSend ? `已发送「${qp.label}」` : `已填入「${qp.label}」到 Muse 输入框`);
-    };
-  });
-  document.getElementById("btn-manage-prompts")?.addEventListener("click", () => {
-    void openModal({ kind: "quick_prompts", editingId: null, label: "", content: "" });
-  });
   document.getElementById("btn-refresh-cur-quota")?.addEventListener("click", () => {
     if (snapshot?.activeAccountId) void runAction(() => api.refreshAccountQuota(snapshot!.activeAccountId!));
   });
@@ -3296,17 +3176,6 @@ function bindEvents(): void {
   document.getElementById("btn-export-md")?.addEventListener("click", () => {
     void runAction(() => api.exportActiveConversation());
   });
-  document.getElementById("quick-inject-skill")?.addEventListener("change", (e) => {
-    const sel = e.target as HTMLSelectElement;
-    const sk = snapshot?.skills.find((s) => s.id === sel.value);
-    sel.value = "";
-    if (!sk) return;
-    void runAction(async () => {
-      const res = await api.injectTextToActiveMuse(sk.content, false);
-      if (!res.ok) throw new Error(res.error || "注入失败");
-    }, `已将技能「${sk.name}」填入 Muse 输入框`);
-  });
-
   document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
 
   document.getElementById("btn-manage-ext")?.addEventListener("click", () => {
@@ -3993,36 +3862,6 @@ function bindEvents(): void {
           await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText });
         }
         await openModal(null);
-      });
-    });
-  }
-
-  if (modal?.kind === "quick_prompts") {
-    const m = modal;
-    document.querySelectorAll<HTMLElement>("[data-edit-prompt]").forEach((el) => {
-      el.onclick = () => {
-        const qp = (snapshot?.quickPrompts || []).find((p) => p.id === el.dataset.editPrompt);
-        if (!qp) return;
-        m.editingId = qp.id;
-        m.label = qp.label;
-        m.content = qp.content;
-        render();
-      };
-    });
-    document.querySelectorAll<HTMLElement>("[data-delete-prompt]").forEach((el) => {
-      el.onclick = () => {
-        void runAction(() => api.deleteQuickPrompt(el.dataset.deletePrompt!));
-      };
-    });
-    document.getElementById("btn-submit-prompt")?.addEventListener("click", () => {
-      const label = (document.getElementById("m-qp-label") as HTMLInputElement)?.value || "";
-      const content = (document.getElementById("m-qp-content") as HTMLTextAreaElement)?.value || "";
-      void runAction(async () => {
-        await api.upsertQuickPrompt({ id: m.editingId || undefined, label, content });
-        m.editingId = null;
-        m.label = "";
-        m.content = "";
-        render();
       });
     });
   }

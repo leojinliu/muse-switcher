@@ -6,7 +6,7 @@ import WebKit
 
 private let SIDEBAR_WIDTH: CGFloat = 284
 private let TOP_BAR_HEIGHT: CGFloat = 44
-private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 78 // 44px main subbar + 34px quick-prompt bar
+private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 44 // 44px main subbar
 private let MAX_WARM_VIEWS = 8
 
 @MainActor

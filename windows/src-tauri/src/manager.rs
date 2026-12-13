@@ -36,7 +36,7 @@ use url::Url;
 
 const SIDEBAR_WIDTH: f64 = 284.0;
 const TOP_BAR_HEIGHT: f64 = 44.0;
-const ACCOUNT_SUBBAR_HEIGHT: f64 = 78.0;
+const ACCOUNT_SUBBAR_HEIGHT: f64 = 44.0;
 const MAX_WARM_VIEWS: usize = 8;
 const AUTO_ROUTE_COOLDOWN_MS: i64 = 45_000;
 
