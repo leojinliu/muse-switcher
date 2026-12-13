@@ -1627,7 +1627,7 @@ button {
 
 .seg-btn.active {
   background: var(--primary);
-  color: #ffffff;
+  color: var(--on-primary, #ffffff);
   font-weight: 600;
 }
 
@@ -2380,4 +2380,17 @@ code {
   font-weight: 600;
   color: var(--text-main);
   min-width: 72px;
+}
+
+/* Split pane count switch (2 / 3) */
+.split-pane-seg {
+  display: flex;
+  width: 100%;
+}
+.split-pane-seg .seg-btn {
+  flex: 1;
+}
+.split-pane-seg .seg-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }

@@ -548,6 +548,11 @@ pub struct MuseStoreFile {
   pub split_view_enabled: bool,
   #[serde(default)]
   pub split_second_account_id: Option<String>,
+  /// 分屏列数：2（默认）或 3。
+  #[serde(default = "default_split_pane_count")]
+  pub split_pane_count: i32,
+  #[serde(default)]
+  pub split_third_account_id: Option<String>,
   #[serde(default)]
   pub accounts_seeded: bool,
   #[serde(default)]
@@ -576,6 +581,10 @@ fn default_store_ver() -> i32 {
   3
 }
 
+fn default_split_pane_count() -> i32 {
+  2
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagerSnapshot {
@@ -586,6 +595,8 @@ pub struct ManagerSnapshot {
   pub active_account_id: Option<String>,
   pub split_view_enabled: bool,
   pub split_second_account_id: Option<String>,
+  pub split_pane_count: i32,
+  pub split_third_account_id: Option<String>,
   pub active_external_web_id: Option<String>,
   pub warm_account_ids: Vec<String>,
   pub account_errors: Vec<AccountPageError>,
@@ -1059,6 +1070,8 @@ pub fn create_default_store() -> MuseStoreFile {
     last_active_account_id,
     split_view_enabled: false,
     split_second_account_id: None,
+    split_pane_count: 2,
+    split_third_account_id: None,
     accounts_seeded: true,
     web_presets_seeded: true,
     group_chats: vec![],

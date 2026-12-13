@@ -600,11 +600,30 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             : "warn";
   const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
+  const splitPaneCount = snapshot.splitPaneCount === 3 ? 3 : 2;
   const isSplitSecond = Boolean(
     snapshot.splitViewEnabled && snapshot.splitSecondAccountId === acc.id && !isActive
   );
-  const splitBadge = isSplitSecond
-    ? `<span class="badge split-second-badge">${ICO.splitView} ${t("splitSecondBadge", languagePref)}</span>`
+  const isSplitThird = Boolean(
+    snapshot.splitViewEnabled &&
+      splitPaneCount === 3 &&
+      snapshot.splitThirdAccountId === acc.id &&
+      !isActive &&
+      !isSplitSecond
+  );
+  const splitBadgeText = !snapshot.splitViewEnabled
+    ? ""
+    : isActive
+      ? t("splitLeftBadge", languagePref)
+      : isSplitThird
+        ? t("splitRightBadge", languagePref)
+        : isSplitSecond
+          ? splitPaneCount === 3
+            ? t("splitMiddleBadge", languagePref)
+            : t("splitSecondBadge", languagePref)
+          : "";
+  const splitBadge = splitBadgeText
+    ? `<span class="badge split-second-badge">${ICO.splitView} ${splitBadgeText}</span>`
     : "";
 
   let quotaHtml = "";
@@ -643,9 +662,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     quotaHtml = `<div class="quota-box"><div class="quota-row"><span style="color:var(--text-muted)">正在同步额度与状态…</span></div><div class="quota-bar"><div class="quota-fill syncing" style="width:45%"></div></div></div>`;
   }
 
-  // Active and split-view (Right pane) accounts are expanded so both panes expose the same actions;
+  // Active and split-view pane accounts are expanded so every pane exposes the same actions;
   // other prewarmed background accounts stay cleanly collapsed.
-  const isExpanded = isActive || isSplitSecond;
+  const isExpanded = isActive || isSplitSecond || isSplitThird;
   const subText =
     acc.email ||
     acc.note ||
@@ -708,7 +727,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         : "";
 
     return `
-      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""} ${isSplitSecond ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
+      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
           <div class="acc-avatar-wrap">
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
@@ -753,7 +772,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   }
 
   return `
-    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""} ${isSplitSecond ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
+    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
       <div class="acc-head">
         <div class="acc-avatar-wrap">
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
@@ -812,28 +831,46 @@ function revealInFolderLabel(): string {
 function renderSplitViewPanel(): string {
   if (!snapshot) return "";
   const enabled = Boolean(snapshot.splitViewEnabled);
+  const paneCount = snapshot.splitPaneCount === 3 ? 3 : 2;
   const candidates = snapshot.accounts.filter((a) => a.id !== snapshot!.activeAccountId);
   const secondId =
     snapshot.splitSecondAccountId && candidates.some((a) => a.id === snapshot!.splitSecondAccountId)
       ? snapshot.splitSecondAccountId
       : candidates[0]?.id || "";
-  const opts = candidates
-    .map(
-      (a) =>
-        `<option value="${esc(a.id)}" ${a.id === secondId ? "selected" : ""}>${esc(a.alias)}</option>`
-    )
-    .join("");
+  const thirdCandidates = candidates.filter((a) => a.id !== secondId);
+  const thirdId =
+    snapshot.splitThirdAccountId && thirdCandidates.some((a) => a.id === snapshot!.splitThirdAccountId)
+      ? snapshot.splitThirdAccountId
+      : thirdCandidates[0]?.id || "";
+  const optsFor = (list: typeof candidates, selectedId: string) =>
+    list
+      .map(
+        (a) =>
+          `<option value="${esc(a.id)}" ${a.id === selectedId ? "selected" : ""}>${esc(a.alias)}</option>`
+      )
+      .join("");
+  const canThree = candidates.length >= 2;
   return `
     <div class="side-panel split-panel">
       <div class="side-panel-head">
-        <span class="side-panel-title">${ICO.splitView} ${t("splitView", languagePref)} <span class="badge muted">50/50</span></span>
+        <span class="side-panel-title">${ICO.splitView} ${t("splitView", languagePref)} <span class="badge muted">${paneCount === 3 ? "33/33/33" : "50/50"}</span></span>
         <input type="checkbox" class="switch" id="split-view-toggle" ${enabled ? "checked" : ""} ${candidates.length === 0 ? "disabled" : ""} title="${t("splitHint", languagePref)}" />
       </div>
       ${
         candidates.length === 0
           ? `<div class="hint-text">${t("splitNeedTwo", languagePref)}</div>`
-          : `<label class="side-panel-label" for="split-second-select">${t("splitSecondAccount", languagePref)}</label>
-             <select class="select side-panel-select" id="split-second-select">${opts}</select>`
+          : `<div class="seg-group split-pane-seg" role="group" aria-label="${t("splitView", languagePref)}">
+               <button class="seg-btn ${paneCount === 2 ? "active" : ""}" data-split-panes="2">2</button>
+               <button class="seg-btn ${paneCount === 3 ? "active" : ""}" data-split-panes="3" ${canThree ? "" : "disabled"}>3</button>
+             </div>
+             <label class="side-panel-label" for="split-second-select">${t("splitSecondAccount", languagePref)}</label>
+             <select class="select side-panel-select" id="split-second-select">${optsFor(candidates, secondId)}</select>
+             ${
+               paneCount === 3
+                 ? `<label class="side-panel-label" for="split-third-select">${t("splitThirdAccount", languagePref)}</label>
+                    <select class="select side-panel-select" id="split-third-select">${optsFor(thirdCandidates, thirdId)}</select>`
+                 : ""
+             }`
       }
     </div>
   `;
@@ -1125,10 +1162,11 @@ function renderAccountsStage(): string {
 
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const hasMultipleAccounts = snapshot.accounts.length > 1;
-  const splitSecondAcc =
-    snapshot.splitViewEnabled && snapshot.splitSecondAccountId
-      ? snapshot.accounts.find((a) => a.id === snapshot!.splitSecondAccountId && a.id !== acc.id)
-      : null;
+  const splitPaneAccs = snapshot.splitViewEnabled
+    ? [snapshot.splitSecondAccountId, snapshot.splitPaneCount === 3 ? snapshot.splitThirdAccountId : null]
+        .map((id) => (id ? snapshot!.accounts.find((a) => a.id === id && a.id !== acc.id) : undefined))
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+    : [];
   const activeWebAgent = snapshot.activeExternalWebId
     ? snapshot.externalAgents.find((e) => e.id === snapshot!.activeExternalWebId && e.kind === "web")
     : null;
@@ -1148,8 +1186,8 @@ function renderAccountsStage(): string {
         </div>
         <span class="subbar-title">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
         ${
-          splitSecondAcc
-            ? `<span class="badge split-second-badge">${ICO.splitView} ${t("splitView", languagePref)} · ${esc(acc.alias)} | ${accountColorDotHtml(splitSecondAcc)}${esc(splitSecondAcc.alias)}</span>`
+          splitPaneAccs.length
+            ? `<span class="badge split-second-badge">${ICO.splitView} ${t("splitView", languagePref)} · ${esc(acc.alias)}${splitPaneAccs.map((a) => ` | ${accountColorDotHtml(a)}${esc(a.alias)}`).join("")}</span>`
             : ""
         }
         ${
@@ -2775,20 +2813,51 @@ function bindEvents(): void {
     void runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
   });
 
-  document.getElementById("split-view-toggle")?.addEventListener("change", (e) => {
-    const enabled = (e.target as HTMLInputElement).checked;
+  const splitSelection = (paneCount: number) => {
     const secondAccountId =
       (document.getElementById("split-second-select") as HTMLSelectElement | null)?.value ||
       snapshot?.splitSecondAccountId ||
       snapshot?.accounts.find((a) => a.id !== snapshot?.activeAccountId)?.id ||
       null;
-    void runAction(() => api.setSplitView({ enabled, secondAccountId }));
-  });
-  document.getElementById("split-second-select")?.addEventListener("change", (e) => {
-    const secondAccountId = (e.target as HTMLSelectElement).value || null;
+    let thirdAccountId =
+      (document.getElementById("split-third-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.splitThirdAccountId ||
+      null;
+    if (!thirdAccountId || thirdAccountId === secondAccountId) {
+      thirdAccountId =
+        snapshot?.accounts.find(
+          (a) => a.id !== snapshot?.activeAccountId && a.id !== secondAccountId
+        )?.id || null;
+    }
+    return { secondAccountId, thirdAccountId, paneCount };
+  };
+  document.getElementById("split-view-toggle")?.addEventListener("change", (e) => {
+    const enabled = (e.target as HTMLInputElement).checked;
     void runAction(() =>
-      api.setSplitView({ enabled: Boolean(snapshot?.splitViewEnabled), secondAccountId })
+      api.setSplitView({ enabled, ...splitSelection(snapshot?.splitPaneCount === 3 ? 3 : 2) })
     );
+  });
+  document.getElementById("split-second-select")?.addEventListener("change", () => {
+    void runAction(() =>
+      api.setSplitView({
+        enabled: Boolean(snapshot?.splitViewEnabled),
+        ...splitSelection(snapshot?.splitPaneCount === 3 ? 3 : 2),
+      })
+    );
+  });
+  document.getElementById("split-third-select")?.addEventListener("change", () => {
+    void runAction(() =>
+      api.setSplitView({ enabled: Boolean(snapshot?.splitViewEnabled), ...splitSelection(3) })
+    );
+  });
+  document.querySelectorAll<HTMLElement>("[data-split-panes]").forEach((el) => {
+    el.onclick = () => {
+      const paneCount = el.dataset.splitPanes === "3" ? 3 : 2;
+      if ((snapshot?.splitPaneCount === 3 ? 3 : 2) === paneCount) return;
+      void runAction(() =>
+        api.setSplitView({ enabled: Boolean(snapshot?.splitViewEnabled), ...splitSelection(paneCount) })
+      );
+    };
   });
 
   document.querySelectorAll<HTMLElement>("[data-open-external-web]").forEach((el) => {

@@ -43,6 +43,8 @@ export interface MuseDesktopApi {
   setSplitView: (payload: {
     enabled: boolean;
     secondAccountId: string | null;
+    paneCount?: number;
+    thirdAccountId?: string | null;
   }) => Promise<ManagerSnapshot>;
   updateAccount: (payload: {
     accountId: string;

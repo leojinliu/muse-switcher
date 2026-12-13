@@ -392,6 +392,8 @@ export interface MuseStoreFile {
   lastActiveAccountId: string | null;
   splitViewEnabled?: boolean;
   splitSecondAccountId?: string | null;
+  splitPaneCount?: number;
+  splitThirdAccountId?: string | null;
   accountsSeeded?: boolean;
   webPresetsSeeded?: boolean;
   groupChats: GroupChatRecord[];
@@ -412,6 +414,8 @@ export interface ManagerSnapshot {
   activeAccountId: string | null;
   splitViewEnabled?: boolean;
   splitSecondAccountId?: string | null;
+  splitPaneCount?: number;
+  splitThirdAccountId?: string | null;
   activeExternalWebId?: string | null;
   warmAccountIds: string[];
   accountErrors: AccountPageError[];

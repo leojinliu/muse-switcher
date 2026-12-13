@@ -120,17 +120,22 @@ impl AppManager {
     if store.last_active_account_id != active_account_id {
       store.last_active_account_id = active_account_id.clone();
     }
-    // 分屏第二账号失效（不存在 / 与主账号相同）时自动关闭分屏。
-    let split_second_valid = store.split_second_account_id.as_deref().is_some_and(|sid| {
-      Some(sid) != active_account_id.as_deref()
-        && store.accounts.iter().any(|a| a.id == sid)
-    });
-    let mut split_dirty = false;
-    if store.split_view_enabled && !split_second_valid {
-      store.split_view_enabled = false;
-      store.split_second_account_id = None;
-      split_dirty = true;
-    }
+    // 分屏账号失效时自动修正：第二账号失效则第三账号顶上（降为双屏），
+    // 都失效则关闭分屏；三屏第三账号失效只降为双屏。
+    let split_before = (
+      store.split_view_enabled,
+      store.split_second_account_id.clone(),
+      store.split_pane_count,
+      store.split_third_account_id.clone(),
+    );
+    Self::normalize_split_store(&mut store, active_account_id.as_deref());
+    let split_dirty = split_before
+      != (
+        store.split_view_enabled,
+        store.split_second_account_id.clone(),
+        store.split_pane_count,
+        store.split_third_account_id.clone(),
+      );
     if seeded_dirty || split_dirty {
       save_store_atomic(&store, &store_path);
     }
@@ -191,6 +196,8 @@ impl AppManager {
       active_account_id: st.active_account_id.clone(),
       split_view_enabled: st.store.split_view_enabled,
       split_second_account_id: st.store.split_second_account_id.clone(),
+      split_pane_count: st.store.split_pane_count,
+      split_third_account_id: st.store.split_third_account_id.clone(),
       active_external_web_id: st.active_external_web_id.clone(),
       warm_account_ids: st
         .warm_pool
@@ -314,17 +321,11 @@ impl AppManager {
         st.active_external_web_id = None;
       }
     }
-    // 分屏第二账号失效（不存在 / 与主账号相同）时自动关闭分屏并清掉记录。
+    // 分屏账号失效时自动修正（第三顶第二 / 降双屏 / 关闭）。
     // 注意：modal / 迷你 / 非 accounts section 只是临时回退单屏，不动持久化开关。
-    if st.store.split_view_enabled {
-      let second_valid = st.store.split_second_account_id.as_deref().is_some_and(|sid| {
-        Some(sid) != st.active_account_id.as_deref()
-          && st.store.accounts.iter().any(|a| a.id == sid)
-      });
-      if !second_valid {
-        st.store.split_view_enabled = false;
-        st.store.split_second_account_id = None;
-      }
+    {
+      let active_id = st.active_account_id.clone();
+      Self::normalize_split_store(&mut st.store, active_id.as_deref());
     }
 
     let show_external = st.active_section == "accounts"
@@ -334,14 +335,13 @@ impl AppManager {
       && !st.modal_open
       && !show_external
       && st.active_account_id.is_some();
-    let split_second_id: Option<String> = if show_stage
-      && st.store.split_view_enabled
-      && !st.mini_mode
-    {
-      st.store.split_second_account_id.clone()
+    // 分屏副屏账号（双屏 1 个 / 三屏 2 个，按 中、右 顺序）。
+    let split_pane_ids: Vec<String> = if show_stage && !st.mini_mode {
+      Self::split_pane_ids_locked(st)
     } else {
-      None
+      Vec::new()
     };
+    let pane_count = split_pane_ids.len() + 1;
 
     // 外部 web WebView：当前预设占满舞台，其余隐藏。
     for (ext_id, label) in st.external_web_labels.iter() {
@@ -361,23 +361,28 @@ impl AppManager {
 
     for (acc_id, entry) in st.warm_pool.iter_mut() {
       let is_primary = st.active_account_id.as_deref() == Some(acc_id.as_str());
-      let is_split_second = split_second_id.as_deref() == Some(acc_id.as_str());
-      let should_show = show_stage && (is_primary || is_split_second);
+      let pane_index = if is_primary {
+        Some(0usize)
+      } else {
+        split_pane_ids
+          .iter()
+          .position(|id| id == acc_id)
+          .map(|i| i + 1)
+      };
+      let should_show = show_stage && pane_index.is_some();
       let Some(wv) = app.get_webview(&entry.webview_label) else {
         continue;
       };
       if should_show {
         let became_fg = !entry.is_foreground;
-        // 分屏时左右各占舞台一半（主账号左、第二账号右）；单屏占满舞台。
-        let (x, w) = if split_second_id.is_some() {
-          let half = stage_w / 2.0;
-          if is_split_second {
-            (left_w + half, stage_w - half)
-          } else {
-            (left_w, half)
-          }
+        // 分屏时等宽并排（主账号左、第二中、第三右）；单屏占满舞台。
+        // 最后一列吃掉余数，避免浮点缝隙。
+        let idx = pane_index.unwrap_or(0);
+        let col_w = stage_w / pane_count as f64;
+        let (x, w) = if idx + 1 >= pane_count {
+          (left_w + col_w * idx as f64, stage_w - col_w * idx as f64)
         } else {
-          (left_w, stage_w)
+          (left_w + col_w * idx as f64, col_w)
         };
         let _ = wv.set_bounds(tauri::Rect {
           position: LogicalPosition::new(x, top_inset).into(),
@@ -401,30 +406,90 @@ impl AppManager {
     }
   }
 
-  /// 当前分屏第二账号 ID（分屏开启且第二账号有效时才返回）。
-  fn split_second_id_locked(st: &InnerState) -> Option<String> {
-    if !st.store.split_view_enabled {
-      return None;
+  /// 修正分屏持久化状态：列数钳到 2/3；第二账号失效时第三账号顶上并降双屏，
+  /// 都失效则关闭分屏；三屏第三账号失效只降为双屏。分屏关闭时不动记录，
+  /// 以便重新开启时恢复上次选择（仅钳列数）。
+  fn normalize_split_store(store: &mut MuseStoreFile, active_id: Option<&str>) {
+    store.split_pane_count = if store.split_pane_count >= 3 { 3 } else { 2 };
+    if !store.split_view_enabled {
+      return;
     }
-    let sid = st.store.split_second_account_id.as_deref()?;
-    if Some(sid) == st.active_account_id.as_deref() {
-      return None;
+    let valid = |id: &Option<String>, exclude: Option<&str>| {
+      id.as_deref().is_some_and(|sid| {
+        Some(sid) != active_id
+          && Some(sid) != exclude
+          && store.accounts.iter().any(|a| a.id == sid)
+      })
+    };
+    if !valid(&store.split_second_account_id, None) {
+      if valid(&store.split_third_account_id, None) {
+        store.split_second_account_id = store.split_third_account_id.take();
+        store.split_pane_count = 2;
+      } else {
+        store.split_view_enabled = false;
+        store.split_second_account_id = None;
+        store.split_third_account_id = None;
+        store.split_pane_count = 2;
+        return;
+      }
     }
-    if st.store.accounts.iter().any(|a| a.id == sid) {
-      Some(sid.to_string())
+    if store.split_pane_count >= 3 {
+      let second = store.split_second_account_id.clone();
+      if !valid(&store.split_third_account_id, second.as_deref()) {
+        store.split_third_account_id = None;
+        store.split_pane_count = 2;
+      }
     } else {
-      None
+      // 双屏时保留第三账号记录，方便切回三屏；但与主/第二重复的清掉。
+      let second = store.split_second_account_id.clone();
+      if !valid(&store.split_third_account_id, second.as_deref()) {
+        store.split_third_account_id = None;
+      }
     }
   }
 
-  /// 分屏开启时确保第二账号的 WebView 已创建（布局本身是同步函数，建不了视图）。
+  /// 当前分屏副屏账号 ID 列表（双屏 1 个 / 三屏 2 个；分屏关闭或无效时为空）。
+  fn split_pane_ids_locked(st: &InnerState) -> Vec<String> {
+    if !st.store.split_view_enabled {
+      return Vec::new();
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for cand in [
+      st.store.split_second_account_id.clone(),
+      if st.store.split_pane_count >= 3 {
+        st.store.split_third_account_id.clone()
+      } else {
+        None
+      },
+    ] {
+      if let Some(sid) = cand {
+        if Some(sid.as_str()) != st.active_account_id.as_deref()
+          && !ids.contains(&sid)
+          && st.store.accounts.iter().any(|a| a.id == sid)
+        {
+          ids.push(sid);
+        }
+      }
+    }
+    // 第二账号无效时整组作废（normalize 应已修正，这里兜底）。
+    if ids.is_empty()
+      || st.store.split_second_account_id.as_deref() != ids.first().map(|s| s.as_str())
+    {
+      return Vec::new();
+    }
+    ids
+  }
+
+  /// 分屏开启时确保副屏账号的 WebView 已创建（布局本身是同步函数，建不了视图）。
   async fn ensure_split_second_view(self: &Arc<Self>, app: &AppHandle) {
-    let second = {
+    let pane_ids = {
       let st = self.inner.lock().await;
-      Self::split_second_id_locked(&st)
+      Self::split_pane_ids_locked(&st)
     };
-    if let Some(sid) = second {
-      let _ = self.ensure_account_view(app, &sid, false).await;
+    if !pane_ids.is_empty() {
+      for sid in &pane_ids {
+        let _ = self.ensure_account_view(app, sid, false).await;
+      }
       let mut st = self.inner.lock().await;
       Self::apply_layout_locked(app, &mut st);
     }
@@ -717,13 +782,13 @@ impl AppManager {
       if same_group.len() + extra <= limit {
         break;
       }
-      let split_second = Self::split_second_id_locked(st);
+      let split_panes = Self::split_pane_ids_locked(st);
       let victim = same_group
         .into_iter()
         .filter(|id| {
           id != target_id
             && st.active_account_id.as_deref() != Some(id.as_str())
-            && split_second.as_deref() != Some(id.as_str())
+            && !split_panes.contains(id)
             && !st.busy_members.contains(&format!("muse:{id}"))
         })
         .min_by_key(|id| st.warm_pool.get(id).map(|e| e.last_used_ms).unwrap_or(0));
@@ -760,7 +825,7 @@ impl AppManager {
         return Ok(lbl);
       }
       Self::release_same_proxy_peers_locked(app, &mut st, account_id, true);
-      let split_second = Self::split_second_id_locked(&st);
+      let split_panes = Self::split_pane_ids_locked(&st);
       while st.warm_pool.len() >= MAX_WARM_VIEWS {
         let victim = st
           .warm_pool
@@ -768,7 +833,7 @@ impl AppManager {
           .filter(|(k, _)| {
             k.as_str() != account_id
               && st.active_account_id.as_deref() != Some(k.as_str())
-              && split_second.as_deref() != Some(k.as_str())
+              && !split_panes.contains(k)
               && !st.busy_members.contains(&format!("muse:{k}"))
           })
           .min_by_key(|(_, e)| e.last_used_ms)
@@ -1247,14 +1312,12 @@ impl AppManager {
         tokio::time::sleep(Duration::from_secs(5)).await;
         let (fg_ids, bg_ids) = {
           let st = mgr_probe.inner.lock().await;
-          // 分屏第二账号与主账号一样是前台，按前台探活。
+          // 分屏副屏账号与主账号一样是前台，按前台探活。
           let mut fg: Vec<String> = Vec::new();
           if let Some(id) = st.active_account_id.clone() {
             fg.push(id);
           }
-          if let Some(sid) = Self::split_second_id_locked(&st) {
-            fg.push(sid);
-          }
+          fg.extend(Self::split_pane_ids_locked(&st));
           let bgs: Vec<String> = st
             .warm_pool
             .iter()
@@ -1564,11 +1627,15 @@ impl AppManager {
           if !st.store.accounts.iter().any(|a| a.id == id) {
             return Err("账号不存在".into());
           }
-          // 分屏时点选第二账号：左右互换而不是关闭分屏。
-          if st.store.split_view_enabled
-            && st.store.split_second_account_id.as_deref() == Some(id.as_str())
-          {
-            st.store.split_second_account_id = st.active_account_id.clone();
+          // 分屏时点选副屏账号：与主账号换位而不是关闭分屏。
+          if st.store.split_view_enabled {
+            if st.store.split_second_account_id.as_deref() == Some(id.as_str()) {
+              st.store.split_second_account_id = st.active_account_id.clone();
+            } else if st.store.split_pane_count >= 3
+              && st.store.split_third_account_id.as_deref() == Some(id.as_str())
+            {
+              st.store.split_third_account_id = st.active_account_id.clone();
+            }
           }
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
@@ -1584,16 +1651,29 @@ impl AppManager {
       // ---- 分屏 / 外部 web / 能力包同步 ----
       "setSplitView" => {
         let enabled = arg0.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-        // secondAccountId 缺省 = 保持原记录；显式 null = 清除；字符串 = 指定第二账号。
+        // secondAccountId / thirdAccountId 缺省 = 保持原记录；显式 null = 清除；字符串 = 指定。
+        // paneCount 缺省 = 保持原列数；2 = 双屏，3 = 三屏。
         let second_arg_present = arg0.get("secondAccountId").is_some();
         let second_arg = arg0
           .get("secondAccountId")
           .and_then(|v| v.as_str())
           .map(String::from);
-        let (primary_id, second_id) = {
+        let third_arg_present = arg0.get("thirdAccountId").is_some();
+        let third_arg = arg0
+          .get("thirdAccountId")
+          .and_then(|v| v.as_str())
+          .map(String::from);
+        let pane_count_arg = arg0.get("paneCount").and_then(|v| v.as_i64());
+        let (primary_id, pane_ids) = {
           let mut st = self.inner.lock().await;
           if second_arg_present {
             st.store.split_second_account_id = second_arg;
+          }
+          if third_arg_present {
+            st.store.split_third_account_id = third_arg;
+          }
+          if let Some(pc) = pane_count_arg {
+            st.store.split_pane_count = if pc >= 3 { 3 } else { 2 };
           }
           let second_valid = st.store.split_second_account_id.as_deref().is_some_and(|sid| {
             Some(sid) != st.active_account_id.as_deref()
@@ -1603,24 +1683,32 @@ impl AppManager {
             st.store.split_view_enabled = true;
             st.active_section = "accounts".into();
             st.active_external_web_id = None;
+            // 三屏第三账号无效时 normalize 降为双屏，不关分屏。
+            let active_id = st.active_account_id.clone();
+            Self::normalize_split_store(&mut st.store, active_id.as_deref());
+            if pane_count_arg.is_some_and(|pc| pc >= 3) && st.store.split_pane_count < 3 {
+              st.notice = Some("三屏第三账号无效，已保持双屏".into());
+            }
           } else {
             // 关闭分屏；若是因第二账号无效而开不了，一并清掉无效记录。
             st.store.split_view_enabled = false;
             if enabled && !second_valid {
               st.store.split_second_account_id = None;
+              st.store.split_third_account_id = None;
+              st.store.split_pane_count = 2;
               st.notice = Some("分屏第二账号无效，已关闭分屏".into());
             }
           }
           (
             st.active_account_id.clone(),
-            Self::split_second_id_locked(&st),
+            Self::split_pane_ids_locked(&st),
           )
         };
         if let Some(pid) = primary_id {
           let _ = self.ensure_account_view(app, &pid, true).await;
         }
-        if let Some(sid) = second_id {
-          let _ = self.ensure_account_view(app, &sid, false).await;
+        for sid in &pane_ids {
+          let _ = self.ensure_account_view(app, sid, false).await;
         }
         {
           let mut st = self.inner.lock().await;
@@ -1992,10 +2080,17 @@ impl AppManager {
             st.active_account_id = st.store.accounts.first().map(|a| a.id.clone());
             st.store.last_active_account_id = st.active_account_id.clone();
           }
-          // 被删账号若是分屏第二账号，关闭分屏；其能力包同步记录一并清掉。
+          // 被删账号若在分屏里：第二被删则第三顶上降双屏，第三被删只降双屏，
+          // 主账号被删后新主账号与副屏重复也由 normalize 修正。其能力包同步记录一并清掉。
           if st.store.split_second_account_id.as_deref() == Some(id.as_str()) {
-            st.store.split_view_enabled = false;
             st.store.split_second_account_id = None;
+          }
+          if st.store.split_third_account_id.as_deref() == Some(id.as_str()) {
+            st.store.split_third_account_id = None;
+          }
+          {
+            let active_id = st.active_account_id.clone();
+            Self::normalize_split_store(&mut st.store, active_id.as_deref());
           }
           for per_account in st.store.capability_sync_records.values_mut() {
             per_account.remove(&id);
