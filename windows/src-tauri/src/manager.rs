@@ -46,7 +46,7 @@ const AUTO_ROUTE_COOLDOWN_MS: i64 = 45_000;
 /// (macOS already creates a popup webview). Allow http/https/about:blank
 /// popups so WebView2 opens them in the same profile; hand other schemes
 /// (mailto:, tel:, ...) to the OS and deny the in-app popup.
-fn handle_new_window_request(url: Url) -> tauri::webview::NewWindowResponse {
+fn handle_new_window_request<R: tauri::Runtime>(url: Url) -> tauri::webview::NewWindowResponse<R> {
   match url.scheme() {
     "http" | "https" | "about" => tauri::webview::NewWindowResponse::Allow,
     _ => {
