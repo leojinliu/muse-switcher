@@ -1,29 +1,29 @@
 :root {
   color-scheme: light;
-  /* Muse Atelier — Warm Ivory Paper & Cobalt Ink */
-  --chrome-bg: #f9f8f5;
-  --chrome-border: #e7e3db;
-  --sidebar-bg: #f2f0ea;
-  --sidebar-hover: #eae7df;
+  /* Neutral black / white / grey */
+  --chrome-bg: #fafafa;
+  --chrome-border: #e5e5e5;
+  --sidebar-bg: #f5f5f5;
+  --sidebar-hover: #ededed;
   --panel-bg: #ffffff;
-  --panel-subtle: #f7f5f0;
-  --stage-bg: #fbfaf7;
-  --dot-color: rgba(15, 23, 42, 0.065);
+  --panel-subtle: #f7f7f7;
+  --stage-bg: #fcfcfc;
+  --dot-color: rgba(0, 0, 0, 0.065);
   --card-bg: #ffffff;
-  --card-hover: #fdfcfa;
+  --card-hover: #fcfcfc;
   --card-active: #ffffff;
-  --card-active-border: rgba(20, 23, 31, 0.45);
-  --border: #e6e2d8;
-  --border-strong: #d5cfc3;
-  --text-main: #14171f;
-  --text-sub: #4b5565;
-  --text-muted: #848e9f;
-  --primary: #14171f;
+  --card-active-border: rgba(0, 0, 0, 0.45);
+  --border: #e5e5e5;
+  --border-strong: #d4d4d4;
+  --text-main: #171717;
+  --text-sub: #525252;
+  --text-muted: #8a8a8a;
+  --primary: #171717;
   --on-primary: #ffffff;
   --primary-hover: #000000;
-  --primary-grad: linear-gradient(135deg, #14171f 0%, #3a3f4a 100%);
-  --primary-soft: rgba(20, 23, 31, 0.08);
-  --primary-soft-border: rgba(20, 23, 31, 0.28);
+  --primary-grad: linear-gradient(135deg, #171717 0%, #404040 100%);
+  --primary-soft: rgba(0, 0, 0, 0.08);
+  --primary-soft-border: rgba(0, 0, 0, 0.28);
   --online: #0e9f6e;
   --online-soft: rgba(14, 159, 110, 0.12);
   --warn: #c27803;
@@ -31,11 +31,11 @@
   --danger: #d92d4b;
   --danger-soft: rgba(217, 45, 75, 0.1);
   --input-bg: #ffffff;
-  --seg-track: #eae7df;
-  --card-shadow: 0 1px 2px rgba(20, 23, 31, 0.04), 0 3px 10px rgba(20, 23, 31, 0.025);
-  --card-shadow-hover: 0 2px 6px rgba(20, 23, 31, 0.06), 0 8px 18px rgba(20, 23, 31, 0.06);
-  --deck-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 0 -1px #ececec, 0 5px 0 -2px rgba(20, 23, 31, 0.16), 0 8px 20px rgba(20, 23, 31, 0.11);
-  --modal-shadow: 0 24px 64px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08);
+  --seg-track: #ededed;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 3px 10px rgba(0, 0, 0, 0.025);
+  --card-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.06), 0 8px 18px rgba(0, 0, 0, 0.06);
+  --deck-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 0 -1px #ececec, 0 5px 0 -2px rgba(0, 0, 0, 0.16), 0 8px 20px rgba(0, 0, 0, 0.11);
+  --modal-shadow: 0 24px 64px rgba(0, 0, 0, 0.22), 0 4px 16px rgba(0, 0, 0, 0.08);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --topbar-h: 44px;
@@ -49,27 +49,27 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --chrome-bg: #0a0c10;
-  --chrome-border: #1e242e;
-  --sidebar-bg: #0d1016;
-  --sidebar-hover: #161c26;
-  --panel-bg: #11151d;
-  --panel-subtle: #0d1118;
-  --stage-bg: #0a0c10;
+  --chrome-bg: #0d0d0d;
+  --chrome-border: #262626;
+  --sidebar-bg: #0d0d0d;
+  --sidebar-hover: #1f1f1f;
+  --panel-bg: #171717;
+  --panel-subtle: #121212;
+  --stage-bg: #0d0d0d;
   --dot-color: rgba(255, 255, 255, 0.04);
-  --card-bg: #121722;
-  --card-hover: #171e2b;
-  --card-active: #23272f;
+  --card-bg: #1a1a1a;
+  --card-hover: #212121;
+  --card-active: #2a2a2a;
   --card-active-border: rgba(255, 255, 255, 0.35);
-  --border: #202836;
-  --border-strong: #2e394d;
-  --text-main: #f2f5f9;
-  --text-sub: #b8c2d1;
-  --text-muted: #7c8a9e;
-  --primary: #f2f5f9;
-  --on-primary: #0a0c10;
+  --border: #2e2e2e;
+  --border-strong: #404040;
+  --text-main: #f5f5f5;
+  --text-sub: #a3a3a3;
+  --text-muted: #737373;
+  --primary: #f5f5f5;
+  --on-primary: #0d0d0d;
   --primary-hover: #ffffff;
-  --primary-grad: linear-gradient(135deg, #e8eaed 0%, #ffffff 100%);
+  --primary-grad: linear-gradient(135deg, #e5e5e5 0%, #ffffff 100%);
   --primary-soft: rgba(255, 255, 255, 0.10);
   --primary-soft-border: rgba(255, 255, 255, 0.28);
   --online: #34d399;
@@ -78,8 +78,8 @@
   --warn-soft: rgba(245, 158, 11, 0.16);
   --danger: #fb7185;
   --danger-soft: rgba(251, 113, 133, 0.16);
-  --input-bg: #0d1118;
-  --seg-track: #141a24;
+  --input-bg: #121212;
+  --seg-track: #1f1f1f;
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
   --card-shadow-hover: 0 6px 20px rgba(0, 0, 0, 0.42);
   --deck-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 0 -1px rgba(255, 255, 255, 0.18), 0 5px 0 -2px rgba(255, 255, 255, 0.10), 0 10px 24px rgba(0, 0, 0, 0.42);
@@ -176,7 +176,7 @@ html, body, #app {
   width: 26px;
   height: 26px;
   flex-shrink: 0;
-  filter: drop-shadow(0 2px 5px rgba(20, 23, 31, 0.22));
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.22));
 }
 
 .brand-mark svg {
@@ -238,7 +238,7 @@ html, body, #app {
   border-color: var(--border);
   color: var(--primary);
   font-weight: 650;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .nav-pill.active svg {
@@ -294,10 +294,10 @@ html, body, #app {
 
 @keyframes updatePillPulse {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(29, 111, 224, 0.28);
+    box-shadow: 0 0 0 0 rgba(128, 128, 128, 0.35);
   }
   50% {
-    box-shadow: 0 0 0 5px rgba(29, 111, 224, 0);
+    box-shadow: 0 0 0 5px rgba(128, 128, 128, 0);
   }
 }
 
@@ -456,7 +456,7 @@ html, body, #app {
   border-radius: 999px;
   background: var(--card-bg);
   border: 1px solid var(--border);
-  box-shadow: 0 1px 4px rgba(20, 23, 31, 0.06);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -519,7 +519,7 @@ html, body, #app {
   right: 0;
   bottom: 0;
   height: 2.5px;
-  background: rgba(20, 23, 31, 0.08);
+  background: rgba(0, 0, 0, 0.08);
   overflow: hidden;
 }
 
@@ -741,7 +741,7 @@ html, body, #app {
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: 20px;
-  box-shadow: 0 12px 38px rgba(20, 23, 31, 0.06), 0 1px 3px rgba(20, 23, 31, 0.04);
+  box-shadow: 0 12px 38px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
   display: grid;
   grid-template-columns: 1.08fr 0.92fr;
   overflow: hidden;
@@ -758,7 +758,7 @@ html, body, #app {
 .atelier-emblem {
   width: 60px;
   height: 60px;
-  filter: drop-shadow(0 8px 18px rgba(20, 23, 31, 0.24));
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.24));
 }
 
 .atelier-emblem svg {
@@ -920,7 +920,7 @@ html, body, #app {
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
 }
 
 .acc-avatar img {
@@ -932,7 +932,7 @@ html, body, #app {
 .acc-avatar.has-photo {
   background: var(--panel-subtle) !important;
   border: 1px solid var(--border);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
 }
 
 .acc-status-ring {
@@ -951,8 +951,8 @@ html, body, #app {
 .acc-status-ring.working { background: var(--primary); }
 
 @keyframes statusPulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(20, 23, 31, 0.55); }
-  50% { box-shadow: 0 0 0 4px rgba(20, 23, 31, 0); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0.55); }
+  50% { box-shadow: 0 0 0 4px rgba(0, 0, 0, 0); }
 }
 
 @keyframes warnPulse {
@@ -1082,7 +1082,7 @@ html, body, #app {
   padding: 8px 10px;
   border-radius: 11px;
   gap: 0;
-  box-shadow: 0 1px 2px rgba(20, 23, 31, 0.03);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
 .acc-card.compact:hover {
@@ -1451,7 +1451,7 @@ button {
   background: var(--primary-grad);
   border-color: transparent;
   color: var(--on-primary);
-  box-shadow: 0 2px 8px rgba(20, 23, 31, 0.25);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
 .btn.primary:hover:not(:disabled) {
@@ -1459,7 +1459,7 @@ button {
   border-color: transparent;
   color: var(--on-primary);
   filter: brightness(1.08);
-  box-shadow: 0 4px 12px rgba(20, 23, 31, 0.36);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
 }
 
 .btn.ghost {
@@ -1657,7 +1657,7 @@ button {
   background: var(--primary-grad);
   border-color: transparent;
   color: #ffffff;
-  box-shadow: 0 4px 14px rgba(20, 23, 31, 0.24);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
 }
 
 .msg-head {
@@ -1985,7 +1985,7 @@ button {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.44);
+  background: rgba(0, 0, 0, 0.44);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   display: flex;
@@ -2191,7 +2191,7 @@ code {
 .cmd-item:hover,
 .cmd-item.active {
   background: var(--primary-soft);
-  border-color: rgba(20, 23, 31, 0.22);
+  border-color: rgba(0, 0, 0, 0.22);
 }
 .cmd-item-sub {
   font-size: 11.5px;
