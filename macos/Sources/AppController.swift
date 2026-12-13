@@ -1578,7 +1578,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
     }
 
-    guard let raw = (try? await targetWv.evaluateJavaScript(MuseScripts.identityProbeJs)) as? String,
+    let cached = store.accounts.first(where: { $0.id == accountId })?.avatarUrl?.hasPrefix("data:image/") == true
+    let probe = cached ? MuseScripts.identityProbeJs.replacingOccurrences(of: "const avatar = extractLiveAvatar();", with: "const avatar = '';") : MuseScripts.identityProbeJs
+    guard let raw = (try? await targetWv.evaluateJavaScript(probe)) as? String,
           let data = raw.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let idx = store.accounts.firstIndex(where: { $0.id == accountId }) else { return }
@@ -1653,7 +1655,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       changed = true
     }
-    if let av = obj["avatar"] as? String, !av.isEmpty, store.accounts[idx].avatarUrl != av {
+    if let av = obj["avatar"] as? String, av.hasPrefix("data:image/"), store.accounts[idx].avatarUrl?.hasPrefix("data:image/") != true {
       store.accounts[idx].avatarUrl = av
       changed = true
     }
@@ -2149,7 +2151,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let exp = cookies.isEmpty ? CookieExpirySummary(expiresAtMs: nil, sessionOnly: false) : summarizeCookieExpiry(cookies)
       let tags = normalizeTags(p["tags"])
       let pinned = (p["pinned"] as? Bool) ?? false
-      let rec = MuseAccountRecord(
+      var rec = MuseAccountRecord(
         id: id, alias: alias, email: emailHint, displayName: nil,
         note: String(((p["note"] as? String) ?? "").prefix(120)),
         createdAtMs: nowMs(), autoAlias: autoAlias, proxyUrl: proxy,
@@ -2158,6 +2160,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil,
         pinned: pinned, tags: tags
       )
+      rec.color = p["color"] as? String
       store.accounts.append(rec)
       activeAccountId = id
       store.lastActiveAccountId = id
@@ -2187,6 +2190,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           store.accounts[idx].autoAlias = false
         }
       }
+      if let color = p["color"] as? String { store.accounts[idx].color = color }
       if let n = p["note"] as? String { store.accounts[idx].note = String(n.prefix(120)) }
       if p.keys.contains("email") {
         let rawEmail = ((p["email"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

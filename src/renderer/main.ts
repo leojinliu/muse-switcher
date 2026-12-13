@@ -1,3 +1,4 @@
+import { createFourWay } from "./four-way";
 import { formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
@@ -31,6 +32,7 @@ import {
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
+const fourWay = createFourWay(render);
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
 let localToast: { text: string; isError: boolean } | null = null;
@@ -182,13 +184,22 @@ function avatarGradientFor(seed: string): string {
 }
 
 /** Preset account color (e.g. seeded Muse accounts); null keeps legacy look. */
+const ACCOUNT_COLORS: Record<string,string> = {
+  小咪头: "#c96f4a", 小小咪头: "#7d8c5c", 咪头子: "#5b7fa6", 阿哒哒: "#b56576", 阿哒: "#7d6ba8",
+};
 function accountColor(acc: MuseAccountRecord): string | null {
-  return sanitizeAccountColor(acc.color);
+  return sanitizeAccountColor(acc.color) || sanitizeAccountColor(ACCOUNT_COLORS[acc.alias]);
 }
 
 function avatarStyleFor(acc: MuseAccountRecord): string {
   const color = accountColor(acc);
   if (acc.avatarUrl) return color ? `box-shadow:0 0 0 2px ${color}` : "";
+  if (color && color.length === 7) {
+    const [r,g,b] = [1,3,5].map(i => (parseInt(color.slice(i,i+2),16)/255));
+    const linear = (v:number) => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4;
+    const luminance = .2126*linear(r) + .7152*linear(g) + .0722*linear(b);
+    return `background:${color};color:${luminance > .179 ? '#000' : '#fff'}`;
+  }
   return `background:${color || avatarGradientFor(acc.id || acc.alias)}`;
 }
 
@@ -205,6 +216,7 @@ type ModalState =
   | {
       kind: "account";
       editingId: string | null;
+      color?: string;
       alias: string;
       email: string;
       note: string;
@@ -1019,7 +1031,7 @@ function renderSidebar(): string {
         ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无群聊。<br/>将多个 Muse 账号或外部 Agent 拉入同一群聊协作。</div>`
         : snapshot.groupChats
             .map((g) => {
-              const active = snapshot!.activeGroupId === g.id;
+              const active = !fourWay.active && snapshot!.activeGroupId === g.id;
               const modeLabel =
                 g.workflowMode === "review"
                   ? "评审流"
@@ -1051,7 +1063,7 @@ function renderSidebar(): string {
           <button class="btn xs" id="btn-manage-ext">${ICO.terminal} ${bi("外部 Agent", "External Agents")} (${snapshot.externalAgents.length})</button>
         </div>
         ${noticeHtml}
-        <div class="sidebar-body">${groupCards}</div>
+        <div class="sidebar-body">${fourWay.entry}${groupCards}</div>
         ${renderExternalWebPanel()}
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
@@ -1223,6 +1235,7 @@ function renderAccountsStage(): string {
 }
 
 function renderGroupStage(): string {
+  if (fourWay.active) return `<main class="stage" id="bridge-chat"></main>`;
   const g = getActiveGroup();
   if (!g || !snapshot) {
     return `
@@ -1806,6 +1819,7 @@ function renderSettingsStage(): string {
               <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
             </div>
           </div>
+          ${isWinPlatform() ? '<div id="bridge-settings"></div>' : ''}
           ${noticeHtml}
 
           <div class="panel-card">
@@ -2137,6 +2151,11 @@ function renderModal(): string {
             <div class="field">
               <label>账号名称 / 备注名（留空则自动识别邮箱）</label>
               <input id="m-acc-alias" class="input" placeholder="例如 Muse 主号 / work@gmail.com" value="${esc(modal.alias)}" />
+            </div>
+            <div class="field">
+              <label for="m-acc-color">账号颜色（头像与账号标识）</label>
+              <input id="m-acc-color" type="color" list="acc-palette" value="${modal.color || '#c96f4a'}" />
+              <datalist id="acc-palette">${Object.entries(ACCOUNT_COLORS).map(([name,color]) => `<option value="${color}">${name}</option>`).join("")}</datalist>
             </div>
             ${modal.editingId ? `
             <div class="field">
@@ -2761,6 +2780,7 @@ function render(): void {
   `;
   modalNeedsAnim = false;
 
+  fourWay.mount();
   bindEvents();
   if (focusedChoice) document.querySelector<HTMLElement>(`.confirm-box #${focusedChoice}`)?.focus();
 
@@ -3197,6 +3217,7 @@ function bindEvents(): void {
         kind: "account",
         editingId: acc.id,
         alias: acc.alias,
+        color: accountColor(acc) || undefined,
         email: acc.email || "",
         note: acc.note,
         tags: (acc.tags || []).join(", "),
@@ -3283,6 +3304,7 @@ function bindEvents(): void {
     el.onclick = () => {
       selectedGroupTargets = [];
       selectedAutoChannels = [];
+      fourWay.close();
       void runAction(() => api.selectGroupChat(el.dataset.selectGroup!));
     };
   });
@@ -3916,6 +3938,11 @@ function bindEvents(): void {
 
   if (modal?.kind === "account") {
     const m = modal;
+    const picker = document.getElementById("m-acc-color") as HTMLInputElement;
+    picker.oninput = () => { m.color = picker.value; };
+    document.getElementById("m-acc-alias")?.addEventListener("input", e => {
+      if (!m.color) picker.value = sanitizeAccountColor(ACCOUNT_COLORS[(e.target as HTMLInputElement).value.trim()]) || "#c96f4a";
+    });
     document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
       const proxy = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
       m.alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
@@ -3951,6 +3978,7 @@ function bindEvents(): void {
         if (m.editingId) {
           await api.updateAccount({
             accountId: m.editingId,
+            color: m.color,
             alias,
             email: emailEl ? (email || null) : undefined,
             note,
@@ -3960,7 +3988,7 @@ function bindEvents(): void {
             cookieText: cookieText || undefined,
           });
         } else {
-          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText });
+          await api.createAccount({ alias, color: picker.value, note, tags, proxyUrl, timezone, cookieText });
         }
         await openModal(null);
       });
@@ -4339,7 +4367,9 @@ async function init(): Promise<void> {
       snapshot = next;
       return;
     }
+    const editingBridge = fourWay.editing() && snapshot?.activeSection === next.activeSection;
     snapshot = next;
+    if (editingBridge) return;
     render();
     maybeAutoPromptUpdate(next);
   });
@@ -4357,6 +4387,7 @@ async function init(): Promise<void> {
     // ignore storage / bridge errors; applyTheme still falls back to dark
   }
   render();
+  if (isWinPlatform()) void fourWay.init();
   maybeAutoPromptUpdate(snapshot);
 }
 

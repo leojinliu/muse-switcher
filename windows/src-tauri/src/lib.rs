@@ -1,3 +1,4 @@
+mod four_way;
 mod crypto_backup;
 mod group_engine;
 mod manager;
@@ -25,6 +26,10 @@ async fn muse_dispatch(
 ) -> Result<Value, String> {
   if webview.label() != "manager" {
     return Err("仅主管理视图可调用本地桥接".into());
+  }
+  if method.starts_with("fourWay") {
+    let dir = app.path().app_local_data_dir().map_err(|_| "无法定位本地目录")?;
+    return four_way::dispatch(dir, &method, args.first().unwrap_or(&Value::Null)).await;
   }
   mgr.dispatch(&app, &method, args).await
 }

@@ -1149,17 +1149,18 @@ impl AppManager {
   }
 
   pub async fn probe_account_view(&self, app: &AppHandle, account_id: &str) {
-    let label = {
+    let (label, cached) = {
       let st = self.inner.lock().await;
-      match st.warm_pool.get(account_id) {
-        Some(e) => e.webview_label.clone(),
-        None => return,
-      }
+      let Some(entry) = st.warm_pool.get(account_id) else { return };
+      let cached = st.store.accounts.iter().find(|a| a.id == account_id)
+        .and_then(|a| a.avatar_url.as_deref()).is_some_and(|s| s.starts_with("data:image/"));
+      (entry.webview_label.clone(), cached)
     };
-    let Some(wv) = app.get_webview(&label) else {
-      return;
-    };
-    let Some(obj) = Self::eval_json(&wv, muse_scripts::IDENTITY_PROBE_JS).await else {
+    let Some(wv) = app.get_webview(&label) else { return };
+    let probe = if cached {
+      muse_scripts::IDENTITY_PROBE_JS.replace("const avatar = extractLiveAvatar();", "const avatar = '';" )
+    } else { muse_scripts::IDENTITY_PROBE_JS.to_owned() };
+    let Some(obj) = Self::eval_json(&wv, &probe).await else {
       return;
     };
 
@@ -1238,7 +1239,7 @@ impl AppManager {
         }
       }
       if let Some(av) = obj.get("avatar").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        if st.store.accounts[idx].avatar_url.as_deref() != Some(av) {
+        if av.starts_with("data:image/") && !st.store.accounts[idx].avatar_url.as_deref().is_some_and(|s| s.starts_with("data:image/")) {
           st.store.accounts[idx].avatar_url = Some(av.into());
           changed = true;
         }

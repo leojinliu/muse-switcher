@@ -909,6 +909,7 @@ enum MuseScripts {
       const foundEmail = valid.find((e) => !prov.test(e)) || valid[0] || '';
 
       const extractLiveAvatar = () => {
+        if (window.__museAvatarData) return window.__museAvatarData;
         const selectors = [
           '[data-hatch-media-owner="avatar-layer"]',
           '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
@@ -942,39 +943,43 @@ enum MuseScripts {
           }
           if (target) break;
         }
-        if (!target) return window.__museApiAvatar || window.__museAvatarData || '';
+        // A cross-origin image may taint the canvas. Try a single anonymous
+        // CORS load instead of persisting an expiring or animated remote URL.
+        const fallback = () => {
+          const src = window.__museApiAvatar || target?.currentSrc || target?.src;
+          if (src?.startsWith('https://') && !window.__museStillImage) {
+            const img = window.__museStillImage = new Image();
+            img.crossOrigin = 'anonymous';
+            img.src = src;
+          }
+          return '';
+        };
+        if (window.__museStillImage?.naturalWidth) target = window.__museStillImage;
+        if (!target) return fallback();
         const isVideo = target.tagName === 'VIDEO';
-        const baseSrc = target.currentSrc || target.src || target.poster || (isVideo ? 'live-video' : '');
-        const nowTs = Date.now();
-        if (window.__museAvatarData && window.__museAvatarKey === baseSrc && (!isVideo || (nowTs - (window.__museAvatarAt || 0) < 300000))) {
-          return window.__museAvatarData;
-        }
         try {
           const sw = isVideo ? target.videoWidth : target.naturalWidth;
           const sh = isVideo ? target.videoHeight : target.naturalHeight;
-          if (!sw || !sh) return window.__museApiAvatar || window.__museAvatarData || '';
+          if (!sw || !sh) return fallback();
           const size = 72;
           const canvas = document.createElement('canvas');
           canvas.width = size; canvas.height = size;
           const ctx = canvas.getContext('2d');
-          if (!ctx) return window.__museApiAvatar || window.__museAvatarData || '';
+          if (!ctx) return fallback();
           const side = Math.min(sw, sh);
           ctx.drawImage(target, (sw - side) / 2, (sh - side) / 2, side, side, 0, 0, size, size);
           const px = ctx.getImageData(0, 0, size, size).data;
           let visible = 0;
           for (let i = 3; i < px.length; i += 64) { if (px[i] > 12) { visible++; if (visible >= 4) break; } }
-          if (visible < 4) return window.__museApiAvatar || window.__museAvatarData || '';
+          if (visible < 4) return fallback();
           let dataUrl = canvas.toDataURL('image/webp', 0.85);
           if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 32) dataUrl = canvas.toDataURL('image/png');
           if (dataUrl && dataUrl.startsWith('data:image/') && dataUrl.length < 60000) {
-            window.__museAvatarKey = baseSrc;
-            window.__museAvatarAt = nowTs;
             window.__museAvatarData = dataUrl;
             return dataUrl;
           }
         } catch (_) {}
-        if (!isVideo && target.src && target.src.startsWith('http')) return target.src;
-        return window.__museApiAvatar || window.__museAvatarData || '';
+        return fallback();
       };
 
       // Live Muse bot status: needs_auth > working > idle

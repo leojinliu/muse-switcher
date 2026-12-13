@@ -28,6 +28,7 @@ struct MuseAccountRecord: Codable, Equatable {
   var autoAlias: Bool
   var proxyUrl: String?
   var timezone: String?
+  var color: String?
   var avatarUrl: String?
   var quotaText: String?
   var quotaPercent: Int?
@@ -42,7 +43,7 @@ struct MuseAccountRecord: Codable, Equatable {
 
   enum CodingKeys: String, CodingKey {
     case id, alias, email, displayName, note, createdAtMs, autoAlias, proxyUrl, timezone
-    case avatarUrl, quotaText, quotaPercent, quotaDetail, authState, cookieExpiresAtMs
+    case color, avatarUrl, quotaText, quotaPercent, quotaDetail, authState, cookieExpiresAtMs
     case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked
   }
 
@@ -73,6 +74,7 @@ struct MuseAccountRecord: Codable, Equatable {
     autoAlias = try c.decodeIfPresent(Bool.self, forKey: .autoAlias) ?? false
     proxyUrl = try c.decodeIfPresent(String.self, forKey: .proxyUrl)
     timezone = try c.decodeIfPresent(String.self, forKey: .timezone)
+    color = try c.decodeIfPresent(String.self, forKey: .color)
     avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
     quotaText = try c.decodeIfPresent(String.self, forKey: .quotaText)
     quotaPercent = try c.decodeIfPresent(Int.self, forKey: .quotaPercent)

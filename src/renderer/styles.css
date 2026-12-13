@@ -1579,6 +1579,7 @@ button {
 }
 
 .switch:checked::after {
+  background: var(--on-primary);
   transform: translateX(16px);
 }
 
@@ -1654,7 +1655,7 @@ button {
 
 .msg-card.user {
   align-self: flex-end;
-  background: var(--primary-grad);
+  background: #303030;
   border-color: transparent;
   color: #ffffff;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
@@ -2434,3 +2435,8 @@ code {
 .confirm-box #btn-accept { background: #eee; color: #111; }
 .confirm-box .btn:hover:not(:disabled) { filter: brightness(1.2); background: #363636; }
 .confirm-box .btn:focus-visible { outline: 2px solid #bbb; outline-offset: 2px; }
+
+.msg-card.user .badge, .msg-card.user .msg-err {
+  background: #494949;
+  color: #fff;
+}

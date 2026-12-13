@@ -32,6 +32,7 @@ export interface MuseDesktopApi {
 
   createAccount: (payload: {
     alias?: string;
+    color?: string;
     note?: string;
     proxyUrl?: string;
     timezone?: string;
@@ -49,6 +50,7 @@ export interface MuseDesktopApi {
   updateAccount: (payload: {
     accountId: string;
     alias?: string;
+    color?: string;
     email?: string | null;
     note?: string;
     proxyUrl?: string | null;
@@ -211,7 +213,7 @@ window.__museOnSnapshot = (snap: ManagerSnapshot) => {
   for (const cb of listeners) cb(snap);
 };
 
-async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
+export async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
   const macHandler = window.webkit?.messageHandlers?.museBridge;
   if (macHandler) {
     return (await macHandler.postMessage({ method, args })) as T;
