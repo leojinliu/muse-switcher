@@ -1035,31 +1035,6 @@ pub fn default_seeded_muse_accounts(ts: i64) -> Vec<MuseAccountRecord> {
     .collect()
 }
 
-pub fn default_web_external_presets(ts: i64) -> Vec<ExternalAgentRecord> {
-  let presets = [
-    ("preset-web-chatgpt", "ChatGPT", "https://chatgpt.com"),
-    ("preset-web-gemini", "Gemini", "https://gemini.google.com"),
-    ("preset-web-manus", "Manus", "https://manus.im"),
-    ("preset-web-pickle", "Pickle", "https://www.pickle.com"),
-  ];
-  presets
-    .iter()
-    .enumerate()
-    .map(|(idx, (id, name, url))| ExternalAgentRecord {
-      id: (*id).to_string(),
-      kind: "web".into(),
-      name: (*name).to_string(),
-      created_at_ms: ts + (idx as i64),
-      base_url: Some((*url).to_string()),
-      api_key: None,
-      model: None,
-      command: None,
-      args: vec![],
-      workdir: None,
-    })
-    .collect()
-}
-
 pub fn create_default_store() -> MuseStoreFile {
   let ts = now_ms();
   let accounts = default_seeded_muse_accounts(ts);
@@ -1075,7 +1050,7 @@ pub fn create_default_store() -> MuseStoreFile {
     accounts_seeded: true,
     web_presets_seeded: true,
     group_chats: vec![],
-    external_agents: default_web_external_presets(ts),
+    external_agents: vec![],
     skills: default_skills(ts),
     plugins: default_builtin_plugins(ts),
     quick_prompts: default_quick_prompts(),
@@ -1109,16 +1084,10 @@ pub fn load_store_with_dirty(path: &Path) -> (MuseStoreFile, bool) {
     parsed.accounts_seeded = true;
     dirty = true;
   }
-  if !parsed.web_presets_seeded {
-    // 按 id 去重补齐缺失预设，已有的绝不重复添加或覆盖。
-    for preset in default_web_external_presets(now_ms()) {
-      if !parsed.external_agents.iter().any(|e| e.id == preset.id) {
-        parsed.external_agents.push(preset);
-      }
-    }
-    parsed.web_presets_seeded = true;
-    dirty = true;
-  }
+  // Retire only the built-in web helpers; preserve user-defined API/CLI agents.
+  let count = parsed.external_agents.len();
+  parsed.external_agents.retain(|e| e.kind != "web" || !e.id.starts_with("preset-web-"));
+  dirty |= count != parsed.external_agents.len();
   parsed.plugins = ensure_builtin_plugins(parsed.plugins);
   if parsed.skills.is_empty() {
     parsed.skills = default_skills(now_ms());

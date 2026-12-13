@@ -869,6 +869,9 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
       const foundEmail = valid.find((e) => !prov.test(e)) || valid[0] || '';
 
       const extractLiveAvatar = () => {
+        if (document.readyState !== 'complete') return '';
+        const loaded = performance.getEntriesByType('navigation')[0]?.loadEventEnd;
+        if (!loaded || performance.now() - loaded < 1500) return '';
         if (window.__museAvatarData) return window.__museAvatarData;
         const selectors = [
           '[data-hatch-media-owner="avatar-layer"]',
@@ -898,8 +901,8 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
             const r = el.getBoundingClientRect();
             if (!isHatch && (r.width < 16 || r.height < 16 || r.width > 520 || Math.abs(r.width - r.height) > 64)) continue;
             if (isHatch && r.width > 520) continue;
-            if (el.tagName === 'VIDEO' && el.readyState >= 2 && el.videoWidth > 0) { target = el; break; }
-            if (el.tagName === 'IMG' && el.complete && el.naturalWidth > 0) { target = el; break; }
+            if (el.tagName === 'VIDEO' && el.readyState >= 2 && Math.min(el.videoWidth, el.videoHeight) >= 72) { target = el; break; }
+            if (el.tagName === 'IMG' && el.complete && Math.min(el.naturalWidth, el.naturalHeight) >= 72) { target = el; break; }
           }
           if (target) break;
         }
@@ -920,7 +923,7 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
         try {
           const sw = isVideo ? target.videoWidth : target.naturalWidth;
           const sh = isVideo ? target.videoHeight : target.naturalHeight;
-          if (!sw || !sh) return fallback();
+          if (Math.min(sw, sh) < 72) return fallback();
           const size = 72;
           const canvas = document.createElement('canvas');
           canvas.width = size; canvas.height = size;

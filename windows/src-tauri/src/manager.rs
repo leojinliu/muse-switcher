@@ -379,7 +379,7 @@ impl AppManager {
         // 最后一列吃掉余数，避免浮点缝隙。
         let idx = pane_index.unwrap_or(0);
         // Leave the manager's neutral split-backdrop visible between native WebViews.
-        let gap = 2.0;
+        let gap = 1.0;
         let col_w = (stage_w - gap * (pane_count - 1) as f64) / pane_count as f64;
         let offset = (col_w + gap) * idx as f64;
         let x = left_w + offset;
@@ -1391,18 +1391,40 @@ impl AppManager {
     let arg2 = args.get(2).cloned().unwrap_or(Value::Null);
 
     match method {
+      "refreshAvatar" => {
+        let id = arg0.as_str().ok_or("缺少账号")?;
+        let label = self.ensure_account_view(app, id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号未打开")?;
+        wv.eval("window.__museAvatarData = window.__museStillImage = null;").map_err(|e| e.to_string())?;
+        // Keep the previous still until a loaded, usable replacement is available.
+        for _ in 0..24 {
+          tokio::time::sleep(Duration::from_millis(500)).await;
+          if let Some(probe) = Self::eval_json(&wv, muse_scripts::IDENTITY_PROBE_JS).await {
+            if let Some(image) = probe["avatar"].as_str().filter(|s| s.starts_with("data:image/") && s.len() < 60000) {
+              let mut st = self.inner.lock().await;
+              let account = st.store.accounts.iter_mut().find(|a| a.id == id).ok_or("账号不存在")?;
+              account.avatar_url = Some(image.to_owned());
+              drop(st);
+              self.persist_and_emit(app).await;
+              return Ok(json!(true));
+            }
+          }
+        }
+        Err("未获取到清晰头像，请打开账号并等待加载后重试".into())
+      }
+      "museHistory" => {
+        let id = arg0["id"].as_str().ok_or("缺少账号")?;
+        let label = self.ensure_account_view(app, id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号未打开")?;
+        let js = format!("({})({})", include_str!("history.js"), arg0);
+        Self::eval_json(&wv, &js).await.ok_or_else(|| "历史接口未响应".into())
+      }
       "pageSearch" => {
         let id = arg0["id"].as_str().ok_or("缺少来源")?;
         let (label, base) = {
           let st = self.inner.lock().await;
-          if arg0["web"] == true {
-            let preset = st.store.external_agents.iter().find(|e| e.id == id && e.kind == "web")
-              .ok_or("来源不存在")?;
-            (st.external_web_labels.get(id).cloned(), preset.base_url.clone())
-          } else {
-            let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?;
-            (st.warm_pool.get(id).map(|e| e.webview_label.clone()), acc.url.clone())
-          }
+          let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?;
+          (st.warm_pool.get(id).map(|e| e.webview_label.clone()), acc.url.clone())
         };
         // Searching must never evict an active session from the bounded warm pool.
         let Some(wv) = label.and_then(|l| app.get_webview(&l)) else { return Ok(Value::Null) };

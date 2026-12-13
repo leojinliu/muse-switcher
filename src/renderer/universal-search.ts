@@ -1,8 +1,10 @@
 import { invoke, type MuseDesktopApi } from './bridge';
-import type { ManagerSnapshot } from '../shared/types';
+import { syncHistory } from '../shared/history';
+import { historyRequest, indexStore } from './history-store';
+import type { ManagerSnapshot, MuseAccountRecord } from '../shared/types';
 
 type Row = { text: string; path: string };
-type Group = { id: string; web: boolean; name: string; status: string; hits: Row[] };
+type Group = { id: string; key: string; indexed?: boolean; name: string; status: string; hits: Row[] };
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, render: () => void) {
@@ -11,11 +13,58 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
   let draft = '';
   const current = (g: Group) => groups.includes(g);
   const request = <T>(g: Group, action: string, extra = {}) =>
-    invoke<T>('pageSearch', {id: g.id, web: g.web, action, ...extra});
+    invoke<T>('pageSearch', {id: g.id, action, ...extra});
+
+  let building = false;
+  let summary = '首次全量 · 后续增量';
+  let latest: ManagerSnapshot;
+  const failed = new Set<string>();
+  const profile = (a:MuseAccountRecord) => JSON.stringify([a.id, a.email?.toLowerCase()]);
+  const valid = (key:string) => latest.accounts.some(a => profile(a) === key && a.authState !== 'logged_out');
+
+  function controls() {
+    return `<div class="index-controls"><button class="btn xs" id="build-history" ${building ? 'disabled' : ''}
+      title="逐账号读取历史，明文保存在本机，不发送聊天指令">建立索引</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div>`;
+  }
+  function progress(message:string) {
+    summary = message;
+    const el = document.getElementById('index-progress');
+    if (el) el.textContent = message;
+  }
+  async function build(accounts:MuseAccountRecord[]) {
+    if (building) return;
+    building = true;
+    const btn = document.querySelector<HTMLButtonElement>('#build-history');
+    if (btn) btn.disabled = true;
+    let successes = 0;
+    let count = 0;
+    for (const [i,a] of accounts.entries()) {
+      const key = profile(a);
+      const label = `${i+1}/${accounts.length} ${a.alias}`;
+      progress(label);
+      try {
+        if (!valid(key)) throw new Error();
+        const entries = await syncHistory(async path => {
+          if (!valid(key)) throw new Error();
+          return historyRequest(a.id, path);
+        }, await indexStore(key) ?? [], (n,total) => progress(`${label} · ${n}/${total}`));
+        if (!valid(key)) throw new Error();
+        await indexStore(key, entries);
+        failed.delete(key);
+        successes++;
+        count += entries.length;
+      } catch { failed.add(key); }
+    }
+    building = false;
+    progress(`${successes}/${accounts.length} 账号 · ${count} 对话` +
+      (successes < accounts.length ? ' · 失败账号降级为页面搜索' : ''));
+    if (term) search(latest);
+    else render();
+  }
 
   function results() {
     if (!term) return '';
-    return `<div class="universal-results"><p>已加载页面 · 每组最多 25 条。站内搜会将关键词交给所选网站。</p>${groups.map((g, i) => `
+    return `<div class="universal-results"><p>历史按对话匹配 · 页面降级最多 25 条。站内搜会将关键词交给 Muse。</p>${groups.map((g, i) => `
       <section data-source="${i}"><strong>${esc(g.name)}</strong>
         <div><button class="btn xs" data-search-action="open">打开</button>
         <button class="btn xs" data-search-action="site">站内搜</button></div>
@@ -32,22 +81,38 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     if (container) container.innerHTML = results();
   }
 
-  async function scan(g: Group) {
+  async function scan(g: Group, pageOnly = false) {
     try {
+      let reason = '未建立索引';
+      if (pageOnly) reason = '站内搜索';
+      else if (failed.has(g.key) || !valid(g.key)) reason = '接口、登录或索引异常';
+      else {
+        const entries = await indexStore(g.key).catch(() => undefined);
+        if (!current(g)) return;
+        if (entries) {
+          const q = term.toLowerCase();
+          g.hits = entries.filter(r => r.text.toLowerCase().includes(q));
+          g.indexed = true;
+          g.status = `本地历史 · ${g.hits.length}/${entries.length} 个对话`;
+          update();
+          return;
+        }
+      }
+      g.indexed = false;
+      g.status = pageOnly ? '站内搜索 · ' : `${reason} · 降级为页面搜索 · `;
       const rows = await request<Row[] | null>(g, 'scan');
       if (!current(g)) return;
       const q = term.toLowerCase();
       g.hits = rows?.filter(r => r.text.toLowerCase().includes(q)).slice(0, 25) ?? [];
-      g.status = !rows ? '未打开或已跳转 · 打开后回车重搜' : !rows.length ? '暂无可读内容' :
+      g.status += !rows ? '未打开或已跳转 · 打开后回车重搜' : !rows.length ? '暂无可读内容' :
         g.hits.length ? `页面匹配 ${g.hits.length} 条` : '已加载内容中无匹配';
-    } catch { g.status = '读取失败 · 请重试'; }
+    } catch { g.status += '读取失败 · 请重试'; }
     if (current(g)) update();
   }
 
   async function activate(g: Group, action: string) {
     try {
-      if (g.web) await api.openExternalWeb({id:g.id});
-      else await api.selectAccount(g.id);
+      await api.selectAccount(g.id);
       if (!current(g) || action === 'open') return;
       if (action === 'site') {
         g.status = '正在查找站内搜索框…';
@@ -62,18 +127,46 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
         else {
           await delay(1500);
           if (!current(g)) return;
-          await scan(g);
+          await scan(g, true);
           g.status += ' · 已填词，必要时请在站内确认';
         }
       } else {
         const target = g.hits[Number(action)];
-        if (!target || !await request<boolean>(g, 'jump', {target})) g.status = '页面已变化 · 请回车重搜';
+        if (target && g.indexed && valid(g.key)) await historyRequest(g.id, target.path, true);
+        else if (!target || !await request<boolean>(g, 'jump', {target})) g.status = '页面已变化 · 请回车重搜';
       }
     } catch { g.status = '打开或定位失败'; }
     if (current(g)) update();
   }
 
+  function search(snapshot:ManagerSnapshot) {
+    groups = snapshot.accounts.map(a => ({id:a.id,key:profile(a),name:`Muse · ${a.alias}`,status:'正在读取…',hits:[]}));
+    render();
+    document.getElementById('account-search-input')?.focus();
+    document.querySelector('.sidebar-body')?.scrollTo(0,0);
+    for (const group of groups) void scan(group);
+  }
+
   function bind(snapshot: ManagerSnapshot) {
+    latest = snapshot;
+    if (groups.some(g => !snapshot.accounts.some(a => profile(a) === g.key) || (g.indexed && !valid(g.key)))) {
+      groups = [];
+      term = '';
+      update();
+    }
+    document.getElementById('clear-history')?.addEventListener('click', () => {
+      if (building || !window.confirm('清除本机所有账号的历史索引？不影响 Muse 中的对话。')) return;
+      const req = indexedDB.deleteDatabase('muse-history');
+      req.onerror = () => progress('清除失败');
+      req.onsuccess = () => {
+        groups = [];
+        term = '';
+        failed.clear();
+        progress('已清除本机索引');
+        render();
+      };
+    });
+    document.getElementById('build-history')?.addEventListener('click', () => void build(snapshot.accounts));
     const input = document.querySelector<HTMLInputElement>('#account-search-input');
     if (!input) return;
     input.value = draft;
@@ -87,14 +180,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       if (e.key === 'Escape') { draft = ''; clear(); return; }
       if (e.key !== 'Enter' || !draft.trim()) return;
       term = draft.trim();
-      groups = [
-        ...snapshot.accounts.map(a => ({id:a.id, web:false, name:`Muse · ${a.alias}`})),
-        ...snapshot.externalAgents.filter(a => a.kind === 'web').map(a => ({id:a.id, web:true, name:a.name}))
-      ].map(source => ({...source, status:'正在读取…', hits:[]}));
-      render();
-      document.getElementById(input.id)?.focus();
-      document.querySelector('.sidebar-body')?.scrollTo(0,0);
-      for (const group of groups) void scan(group);
+      search(latest);
     };
     document.getElementById('search-results')?.addEventListener('click', e => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-search-action]');
@@ -103,5 +189,5 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       if (g) void activate(g, btn.dataset.searchAction!);
     });
   }
-  return {bind, results};
+  return {bind, results, controls};
 }

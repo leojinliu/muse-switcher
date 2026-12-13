@@ -120,9 +120,6 @@ const DICT = {
     capResendToAccount: "重新发送",
     capMarkConfirmed: "标记已确认",
     capResetSync: "重置",
-    externalWebTitle: "外援",
-    externalWebBack: "返回 Muse",
-    externalWebEmpty: "暂无网页外援预设，可在外部 Agent 管理里添加。",
   },
   "en-US": {
     navAccounts: "Workspace",
@@ -214,9 +211,6 @@ const DICT = {
     capResendToAccount: "Resend",
     capMarkConfirmed: "Mark confirmed",
     capResetSync: "Reset",
-    externalWebTitle: "External Helpers",
-    externalWebBack: "Back to Muse",
-    externalWebEmpty: "No web helper presets yet. Add one in External Agent management.",
   },
 } as const;
 

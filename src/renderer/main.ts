@@ -21,7 +21,7 @@ import type {
   SkillScope,
 } from "../shared/types";
 import type { MuseDesktopApi } from "./bridge";
-import { createNativeMuseApi } from "./bridge";
+import { invoke, createNativeMuseApi } from "./bridge";
 import {
   buildAuditCapabilitiesPrompt,
   buildBatchImportCapabilitiesPrompt,
@@ -891,41 +891,6 @@ function renderSplitViewPanel(): string {
   `;
 }
 
-function renderExternalWebPanel(): string {
-  if (!snapshot) return "";
-  const webAgents = snapshot.externalAgents.filter((e) => e.kind === "web");
-  const activeId = snapshot.activeExternalWebId || null;
-  const chips = webAgents
-    .map((e) => {
-      const active = e.id === activeId;
-      return `
-        <button class="external-web-chip ${active ? "active" : ""}" data-open-external-web="${esc(e.id)}" title="${esc(e.baseUrl || e.name)}">
-          ${ICO.globe}<span>${esc(e.name)}</span>
-        </button>`;
-    })
-    .join("");
-  return `
-    <div class="side-panel external-web-panel">
-      <div class="side-panel-head">
-        <span class="side-panel-title">${ICO.globe} ${t("externalWebTitle", languagePref)}</span>
-        <span class="side-panel-head-ops">
-          ${
-            activeId
-              ? `<button class="btn xs" data-close-external-web="1">${t("externalWebBack", languagePref)}</button>`
-              : ""
-          }
-          <button class="icon-op" data-manage-ext-web="1" title="${bi("管理外援 / 编辑网址", "Manage helpers / edit URL")}">${ICO.sliders}</button>
-        </span>
-      </div>
-      ${
-        webAgents.length === 0
-          ? `<div class="hint-text">${t("externalWebEmpty", languagePref)}</div>`
-          : `<div class="external-web-grid">${chips}</div>`
-      }
-    </div>
-  `;
-}
-
 function renderSidebar(): string {
   if (!snapshot || !sectionHasSidebar(snapshot.activeSection)) return "";
 
@@ -1004,14 +969,15 @@ function renderSidebar(): string {
         <div class="sidebar-top">
           <div class="search-box">
             <span class="search-box-ico">${ICO.search}</span>
-            <input class="search-input" id="account-search-input" ${isWinPlatform() ? 'type="search" placeholder="Universal Search ↵" title="回车搜索已加载聊天 · Esc 清除"' : 'placeholder="筛选账号 / 邮箱 / 标签…"'} value="${esc(accountSearch)}" />
+            <input class="search-input" id="account-search-input" ${isWinPlatform() ? 'type="search" placeholder="Universal Search ↵" title="回车搜索本地历史或已加载页面 · Esc 清除"' : 'placeholder="筛选账号 / 邮箱 / 标签…"'} value="${esc(accountSearch)}" />
           </div>
           <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
+        ${isWinPlatform() ? universal.controls() : ""}
         ${tagBarHtml}
         ${pendingAuthBanner}
         ${noticeHtml}
-        <div class="sidebar-body">${isWinPlatform() && universal.results() ? `<div id="search-results">${universal.results()}</div>` : cards + renderExternalWebPanel()}</div>
+        <div class="sidebar-body">${isWinPlatform() && universal.results() ? `<div id="search-results">${universal.results()}</div>` : cards}</div>
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
@@ -1056,14 +1022,13 @@ function renderSidebar(): string {
       <aside class="sidebar ${collapsedCls}">
         <div class="sidebar-section-head">
           <span class="sidebar-section-title">群聊列表</span>
-          <button class="btn xs" id="btn-manage-ext">${ICO.terminal} ${bi("外部 Agent", "External Agents")} (${snapshot.externalAgents.length})</button>
+          <button class="btn xs" id="btn-manage-ext">${ICO.terminal} ${bi("外部 Agent", "External Agents")} (${snapshot.externalAgents.filter(e => e.kind !== "web").length})</button>
         </div>
         ${noticeHtml}
         <div class="sidebar-body">${fourWay.entry}${groupCards}</div>
-        ${renderExternalWebPanel()}
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
-          <span>${snapshot.groupChats.length} 群聊 · ${snapshot.externalAgents.length} 外部成员</span>
+          <span>${snapshot.groupChats.length} 群聊 · ${snapshot.externalAgents.filter(e => e.kind !== "web").length} 外部成员</span>
         </div>
       </aside>
     `;
@@ -1174,12 +1139,6 @@ function renderAccountsStage(): string {
   }
 
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
-  const hasMultipleAccounts = snapshot.accounts.length > 1;
-  const activeWebAgent = snapshot.activeExternalWebId
-    ? snapshot.externalAgents.find((e) => e.id === snapshot!.activeExternalWebId && e.kind === "web")
-    : null;
-  const planPct = acc.quotaDetail?.planUsedPercent ?? null;
-  const isQuotaTight = planPct !== null && planPct >= 90;
 
   return `
     <main class="stage account-stage">
@@ -1189,28 +1148,18 @@ function renderAccountsStage(): string {
           <button class="icon-op" id="btn-muse-forward" title="前进">${ICO.arrowRight}</button>
           <button class="icon-op" id="btn-muse-home" title="新建对话 / 回到 Muse 首页">${ICO.home}</button>
         </div>
+        <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
+        <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
+        <div class="account-label">
         <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${avatarStyleFor(acc)}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
         <span class="subbar-title" title="${esc(acc.alias)}">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
-        ${
-          activeWebAgent
-            ? `<span class="badge warn">${ICO.globe} ${esc(activeWebAgent.name)}</span>
-               <button class="btn sm" data-close-external-web="1">${t("externalWebBack", languagePref)}</button>`
-            : renderSplitViewPanel()
-        }
+        </div>
+        ${renderSplitViewPanel()}
         ${acc.proxyUrl ? `<span class="badge muted proxy-badge" title="${esc(acc.proxyUrl)}">${esc(acc.proxyUrl)}</span>` : ""}
-        <div class="spacer"></div>
-        ${
-          hasMultipleAccounts
-            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? `<span class="quota-warning">额度将满 · </span>切充裕号` : "最充裕号"}</button>`
-            : ""
-        }
-        <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
-        <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
-        <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
       </div>
-      ${snapshot.splitViewEnabled && !activeWebAgent
+      ${snapshot.splitViewEnabled
         ? `<div class="split-backdrop" aria-hidden="true"></div>`
         : `<div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
         <p>正在呈现「${esc(acc.alias)}」的独立 Muse 会话容器…</p>
@@ -2133,6 +2082,7 @@ function renderModal(): string {
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
+            ${modal.editingId && isWinPlatform() ? `<button class="btn sm" id="refresh-avatar" data-id="${esc(modal.editingId)}">重新获取头像</button>` : ""}
             <div class="field">
               <label>账号名称 / 备注名（留空则自动识别邮箱）</label>
               <input id="m-acc-alias" class="input" placeholder="例如 Muse 主号 / work@gmail.com" value="${esc(modal.alias)}" />
@@ -2244,16 +2194,16 @@ function renderModal(): string {
 
   if (modal.kind === "external_agents") {
     const existingHtml =
-      snapshot.externalAgents.length === 0
-        ? `<div class="hint-text">${bi("尚未添加外部 Agent 或网页外援。", "No external agents or web helpers yet.")}</div>`
-        : snapshot.externalAgents
+      snapshot.externalAgents.filter(e => e.kind !== "web").length === 0
+        ? `<div class="hint-text">${bi("尚未添加外部 Agent。", "No external agents yet.")}</div>`
+        : snapshot.externalAgents.filter(e => e.kind !== "web")
             .map(
               (e) => `
             <div class="field-row" style="padding:7px 10px;border:1px solid var(--border);border-radius:9px;background:var(--panel-subtle)">
-              <span class="badge ${e.kind === "web" ? "ok" : ""}">${e.kind === "openai_api" ? "API" : e.kind === "web" ? "WEB" : "CLI"}</span>
+              <span class="badge">${e.kind === "openai_api" ? "API" : "CLI"}</span>
               <strong style="flex:1">${esc(e.name)}</strong>
-              <span class="hint-text" style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.kind === "openai_api" ? e.model : e.kind === "web" ? e.baseUrl : `${e.command} ${e.args.join(" ")}`)}</span>
-              <button class="icon-op" data-edit-ext="${esc(e.id)}" title="${bi("编辑（网页外援可改网址）", "Edit (web helper URL is editable)")}">${ICO.edit}</button>
+              <span class="hint-text" style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.kind === "openai_api" ? e.model : `${e.command} ${e.args.join(" ")}`)}</span>
+              <button class="icon-op" data-edit-ext="${esc(e.id)}" title="${bi("编辑", "Edit")}">${ICO.edit}</button>
               <button class="icon-op danger" data-del-ext="${esc(e.id)}" title="删除">${ICO.trash}</button>
             </div>
           `
@@ -2264,7 +2214,7 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>${bi("外部 Agent / 网页外援管理", "External Agents & Web Helpers")}</span>
+            <span>${bi("外部 Agent 管理", "External Agents")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
@@ -2284,7 +2234,6 @@ function renderModal(): string {
                 <select id="m-ext-kind" class="select">
                   <option value="openai_api" ${modal.agentKind === "openai_api" ? "selected" : ""}>OpenAI 兼容 API</option>
                   <option value="local_cli" ${modal.agentKind === "local_cli" ? "selected" : ""}>本地 CLI 工具</option>
-                  <option value="web" ${modal.agentKind === "web" ? "selected" : ""}>${bi("网页外援（Web）", "Web helper")}</option>
                 </select>
               </div>
               <div class="field" style="flex:1">
@@ -2293,15 +2242,7 @@ function renderModal(): string {
               </div>
             </div>
             ${
-              modal.agentKind === "web"
-                ? `
-              <div class="field">
-                <label>${bi("网页 URL（Pickle 等外援可在此改地址）", "Web URL (editable for Pickle and other helpers)")}</label>
-                <input id="m-ext-url" class="input" value="${esc(modal.baseUrl)}" placeholder="https://…" />
-              </div>
-              <div class="hint-text">${bi("点击侧栏「外援」里的名称即可在应用内打开该网页；点「返回 Muse」切回账号页。", "Click the helper name in the sidebar to open it in-app; use 'Back to Muse' to return.")}</div>
-            `
-                : modal.agentKind === "openai_api"
+              modal.agentKind === "openai_api"
                   ? `
               <div class="field">
                 <label>API Base URL</label>
@@ -2891,35 +2832,6 @@ function bindEvents(): void {
     };
   });
 
-  document.querySelectorAll<HTMLElement>("[data-open-external-web]").forEach((el) => {
-    el.onclick = () => {
-      const id = el.dataset.openExternalWeb!;
-      if (snapshot?.activeExternalWebId === id) return;
-      void runAction(() => api.openExternalWeb({ id }));
-    };
-  });
-  document.querySelectorAll<HTMLElement>("[data-close-external-web]").forEach((el) => {
-    el.onclick = () => {
-      void runAction(() => api.closeExternalWeb({}));
-    };
-  });
-  document.querySelectorAll<HTMLElement>("[data-manage-ext-web]").forEach((el) => {
-    el.onclick = () => {
-      const firstWeb = snapshot?.externalAgents.find((e) => e.kind === "web");
-      void openModal({
-        kind: "external_agents",
-        editingId: firstWeb?.id || null,
-        agentKind: "web",
-        name: firstWeb?.name || "",
-        baseUrl: firstWeb?.baseUrl || "",
-        apiKey: "",
-        model: "",
-        command: "",
-        args: "",
-        workdir: "",
-      });
-    };
-  });
 
   const openTasksModal = async () => {
     await openModal({ kind: "tasks", loading: true, items: [] });
@@ -3202,6 +3114,12 @@ function bindEvents(): void {
     };
   });
 
+  const refreshAvatar = document.querySelector<HTMLButtonElement>("#refresh-avatar");
+  if (refreshAvatar) refreshAvatar.onclick = async () => {
+    refreshAvatar.disabled = true;
+    await runAction(() => invoke("refreshAvatar", refreshAvatar.dataset.id), "头像已重新获取");
+    refreshAvatar.disabled = false;
+  };
   document.querySelectorAll<HTMLElement>("[data-edit-account]").forEach((el) => {
     el.onclick = () => {
       const acc = snapshot?.accounts.find((a) => a.id === el.dataset.editAccount);
@@ -3260,12 +3178,6 @@ function bindEvents(): void {
   });
   document.getElementById("btn-muse-copy-url")?.addEventListener("click", () => {
     void runAction(() => api.copyActiveMuseUrl());
-  });
-  document.getElementById("btn-switch-best-quota")?.addEventListener("click", () => {
-    void runAction(() => api.switchToBestQuotaAccount());
-  });
-  document.getElementById("btn-refresh-cur-quota")?.addEventListener("click", () => {
-    if (snapshot?.activeAccountId) void runAction(() => api.refreshAccountQuota(snapshot!.activeAccountId!));
   });
   document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
 
@@ -4001,7 +3913,6 @@ function bindEvents(): void {
     document.getElementById("m-ext-kind")?.addEventListener("change", (e) => {
       m.agentKind = (e.target as HTMLSelectElement).value as ExternalAgentKind;
       m.editingId = null;
-      if (m.agentKind === "web" && /api\.openai\.com/.test(m.baseUrl)) m.baseUrl = "";
       if (m.agentKind === "openai_api" && !m.baseUrl) m.baseUrl = "https://api.openai.com/v1";
       render();
     });
@@ -4047,10 +3958,6 @@ function bindEvents(): void {
       const command = (document.getElementById("m-ext-cmd") as HTMLInputElement)?.value || "";
       const argsRaw = (document.getElementById("m-ext-args") as HTMLInputElement)?.value || "";
       const workdir = (document.getElementById("m-ext-workdir") as HTMLInputElement)?.value || "";
-      if (m.agentKind === "web" && !/^https?:\/\//i.test(baseUrl.trim())) {
-        showToast(bi("网页外援需要填写 http(s) URL", "Web helper needs an http(s) URL"), true);
-        return;
-      }
       const wasEditing = Boolean(m.editingId);
       void runAction(async () => {
         await api.upsertExternalAgent({
@@ -4066,7 +3973,6 @@ function bindEvents(): void {
         });
         m.editingId = null;
         m.name = "";
-        if (m.agentKind === "web") m.baseUrl = "";
         render();
       }, wasEditing ? bi("已保存修改", "Saved") : bi("已添加外部 Agent", "External agent added"));
     });
