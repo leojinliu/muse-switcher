@@ -378,12 +378,12 @@ impl AppManager {
         // 分屏时等宽并排（主账号左、第二中、第三右）；单屏占满舞台。
         // 最后一列吃掉余数，避免浮点缝隙。
         let idx = pane_index.unwrap_or(0);
-        let col_w = stage_w / pane_count as f64;
-        let (x, w) = if idx + 1 >= pane_count {
-          (left_w + col_w * idx as f64, stage_w - col_w * idx as f64)
-        } else {
-          (left_w + col_w * idx as f64, col_w)
-        };
+        // Leave the manager's neutral split-backdrop visible between native WebViews.
+        let gap = 2.0;
+        let col_w = (stage_w - gap * (pane_count - 1) as f64) / pane_count as f64;
+        let offset = (col_w + gap) * idx as f64;
+        let x = left_w + offset;
+        let w = if idx + 1 == pane_count { stage_w - offset } else { col_w };
         let _ = wv.set_bounds(tauri::Rect {
           position: LogicalPosition::new(x, top_inset).into(),
           size: LogicalSize::new(w, stage_h).into(),
@@ -1391,6 +1391,29 @@ impl AppManager {
     let arg2 = args.get(2).cloned().unwrap_or(Value::Null);
 
     match method {
+      "pageSearch" => {
+        let id = arg0["id"].as_str().ok_or("缺少来源")?;
+        let (label, base) = {
+          let st = self.inner.lock().await;
+          if arg0["web"] == true {
+            let preset = st.store.external_agents.iter().find(|e| e.id == id && e.kind == "web")
+              .ok_or("来源不存在")?;
+            (st.external_web_labels.get(id).cloned(), preset.base_url.clone())
+          } else {
+            let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?;
+            (st.warm_pool.get(id).map(|e| e.webview_label.clone()), acc.url.clone())
+          }
+        };
+        // Searching must never evict an active session from the bounded warm pool.
+        let Some(wv) = label.and_then(|l| app.get_webview(&l)) else { return Ok(Value::Null) };
+        let base = Url::parse(base.as_deref().unwrap_or("https://muse.ai").trim()).map_err(|_| "网址无效")?;
+        if base.scheme() != "https" { return Err("仅支持 HTTPS 来源".into()); }
+        let mut request = arg0;
+        request["origin"] = json!(base.origin().ascii_serialization());
+        let js = format!("({})({})", include_str!("page_search.js"), request);
+        Self::eval_json(&wv, &js).await.ok_or_else(|| "页面未响应".into())
+      }
+
       "getSnapshot" => {
         let st = self.inner.lock().await;
         Ok(serde_json::to_value(Self::make_snapshot_locked(&st)).unwrap_or(Value::Null))

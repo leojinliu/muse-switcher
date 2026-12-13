@@ -1,3 +1,4 @@
+import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
 import { formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
@@ -41,6 +42,7 @@ let toastTimer: number | null = null;
 
 // Local UI state
 let sidebarCollapsed = false;
+const universal = createSearch(api, esc, render);
 let accountSearch = "";
 let selectedAccountTag = "";
 let skillsTab: "skills" | "plugins" | "sync_hub" = "skills";
@@ -868,24 +870,20 @@ function renderSplitViewPanel(): string {
       .join("");
   const canThree = candidates.length >= 2;
   return `
-    <div class="side-panel split-panel">
-      <div class="side-panel-head">
-        <span class="side-panel-title">${ICO.splitView} ${t("splitView", languagePref)} <span class="badge muted">${paneCount === 3 ? "33/33/33" : "50/50"}</span></span>
-        <input type="checkbox" class="switch" id="split-view-toggle" ${enabled ? "checked" : ""} ${candidates.length === 0 ? "disabled" : ""} title="${t("splitHint", languagePref)}" />
-      </div>
+    <div class="split-controls" title="${candidates.length ? t("splitHint", languagePref) : t("splitNeedTwo", languagePref)}">
+      <label for="split-view-toggle">${ICO.splitView}<span>${t("splitView", languagePref)}</span></label>
+      <input type="checkbox" class="switch" id="split-view-toggle" aria-label="${t("splitView", languagePref)}" ${enabled ? "checked" : ""} ${candidates.length ? "" : "disabled"} />
       ${
         candidates.length === 0
-          ? `<div class="hint-text">${t("splitNeedTwo", languagePref)}</div>`
+          ? ""
           : `<div class="seg-group split-pane-seg" role="group" aria-label="${t("splitView", languagePref)}">
                <button class="seg-btn ${paneCount === 2 ? "active" : ""}" data-split-panes="2">2</button>
                <button class="seg-btn ${paneCount === 3 ? "active" : ""}" data-split-panes="3" ${canThree ? "" : "disabled"}>3</button>
              </div>
-             <label class="side-panel-label" for="split-second-select">${t("splitSecondAccount", languagePref)}</label>
-             <select class="select side-panel-select" id="split-second-select">${optsFor(candidates, secondId)}</select>
+             <select class="select" id="split-second-select" title="${esc(candidates.find((a) => a.id === secondId)?.alias || "")}" aria-label="${t("splitSecondAccount", languagePref)}">${optsFor(candidates, secondId)}</select>
              ${
                paneCount === 3
-                 ? `<label class="side-panel-label" for="split-third-select">${t("splitThirdAccount", languagePref)}</label>
-                    <select class="select side-panel-select" id="split-third-select">${optsFor(thirdCandidates, thirdId)}</select>`
+                 ? `<select class="select" id="split-third-select" title="${esc(candidates.find((a) => a.id === thirdId)?.alias || "")}" aria-label="${t("splitThirdAccount", languagePref)}">${optsFor(thirdCandidates, thirdId)}</select>`
                  : ""
              }`
       }
@@ -1006,16 +1004,14 @@ function renderSidebar(): string {
         <div class="sidebar-top">
           <div class="search-box">
             <span class="search-box-ico">${ICO.search}</span>
-            <input class="search-input" id="account-search-input" placeholder="筛选账号 / 邮箱 / 标签…" value="${esc(accountSearch)}" />
+            <input class="search-input" id="account-search-input" ${isWinPlatform() ? 'type="search" placeholder="Universal Search ↵" title="回车搜索已加载聊天 · Esc 清除"' : 'placeholder="筛选账号 / 邮箱 / 标签…"'} value="${esc(accountSearch)}" />
           </div>
           <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
         ${tagBarHtml}
         ${pendingAuthBanner}
         ${noticeHtml}
-        ${renderSplitViewPanel()}
-        ${renderExternalWebPanel()}
-        <div class="sidebar-body">${cards}</div>
+        <div class="sidebar-body">${isWinPlatform() && universal.results() ? `<div id="search-results">${universal.results()}</div>` : cards + renderExternalWebPanel()}</div>
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
@@ -1179,11 +1175,6 @@ function renderAccountsStage(): string {
 
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const hasMultipleAccounts = snapshot.accounts.length > 1;
-  const splitPaneAccs = snapshot.splitViewEnabled
-    ? [snapshot.splitSecondAccountId, snapshot.splitPaneCount === 3 ? snapshot.splitThirdAccountId : null]
-        .map((id) => (id ? snapshot!.accounts.find((a) => a.id === id && a.id !== acc.id) : undefined))
-        .filter((a): a is NonNullable<typeof a> => Boolean(a))
-    : [];
   const activeWebAgent = snapshot.activeExternalWebId
     ? snapshot.externalAgents.find((e) => e.id === snapshot!.activeExternalWebId && e.kind === "web")
     : null;
@@ -1191,7 +1182,7 @@ function renderAccountsStage(): string {
   const isQuotaTight = planPct !== null && planPct >= 90;
 
   return `
-    <main class="stage">
+    <main class="stage account-stage">
       <div class="subbar">
         <div class="nav-icon-group">
           <button class="icon-op" id="btn-muse-back" title="后退">${ICO.arrowLeft}</button>
@@ -1201,35 +1192,29 @@ function renderAccountsStage(): string {
         <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${avatarStyleFor(acc)}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
-        <span class="subbar-title">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
-        ${
-          splitPaneAccs.length
-            ? `<span class="badge split-second-badge">${ICO.splitView} ${t("splitView", languagePref)} · ${esc(acc.alias)}${splitPaneAccs.map((a) => ` | ${accountColorDotHtml(a)}${esc(a.alias)}`).join("")}</span>`
-            : ""
-        }
+        <span class="subbar-title" title="${esc(acc.alias)}">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
         ${
           activeWebAgent
             ? `<span class="badge warn">${ICO.globe} ${esc(activeWebAgent.name)}</span>
                <button class="btn sm" data-close-external-web="1">${t("externalWebBack", languagePref)}</button>`
-            : ""
+            : renderSplitViewPanel()
         }
-        ${acc.proxyUrl ? `<span class="badge muted">${esc(acc.proxyUrl)}</span>` : ""}
+        ${acc.proxyUrl ? `<span class="badge muted proxy-badge" title="${esc(acc.proxyUrl)}">${esc(acc.proxyUrl)}</span>` : ""}
         <div class="spacer"></div>
         ${
           hasMultipleAccounts
-            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? "额度将满 · 切充裕号" : "最充裕号"}</button>
-               <button class="btn sm" id="btn-continue-best" title="提取当前对话上下文，切到额度最充裕账号继续聊">${ICO.cornerUpRight} 续聊</button>`
+            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? `<span class="quota-warning">额度将满 · </span>切充裕号` : "最充裕号"}</button>`
             : ""
         }
-        <button class="btn sm" id="btn-open-spaces" title="打开 Muse Spaces">${ICO.layout} Spaces</button>
-        <button class="btn sm" id="btn-export-md" title="导出当前 Muse 对话为 Markdown">${ICO.download} 导出</button>
         <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
         <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
         <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
       </div>
-      <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
+      ${snapshot.splitViewEnabled && !activeWebAgent
+        ? `<div class="split-backdrop" aria-hidden="true"></div>`
+        : `<div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
         <p>正在呈现「${esc(acc.alias)}」的独立 Muse 会话容器…</p>
-      </div>
+      </div>`}
     </main>
   `;
 }
@@ -2756,6 +2741,8 @@ function render(): void {
     return;
   }
 
+  const searchCursor = document.activeElement?.id === 'account-search-input'
+    ? (document.activeElement as HTMLInputElement).selectionStart : null;
   const focusedChoice = document.querySelector(".confirm-box button:focus")?.id;
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
@@ -2782,6 +2769,11 @@ function render(): void {
 
   fourWay.mount();
   bindEvents();
+  if (searchCursor !== null && !modal) {
+    const input = document.querySelector<HTMLInputElement>('#account-search-input');
+    input?.focus();
+    input?.setSelectionRange(searchCursor, searchCursor);
+  }
   if (focusedChoice) document.querySelector<HTMLElement>(`.confirm-box #${focusedChoice}`)?.focus();
 
   const nextSidebar = document.querySelector(".sidebar-body");
@@ -3123,7 +3115,8 @@ function bindEvents(): void {
     void runAction(() => api.checkForUpdates(false));
   });
 
-  document.getElementById("account-search-input")?.addEventListener("input", (e) => {
+  if (snapshot && isWinPlatform()) universal.bind(snapshot);
+  else document.getElementById("account-search-input")?.addEventListener("input", (e) => {
     accountSearch = (e.target as HTMLInputElement).value;
     render();
     const inp = document.getElementById("account-search-input") as HTMLInputElement | null;
@@ -3271,17 +3264,8 @@ function bindEvents(): void {
   document.getElementById("btn-switch-best-quota")?.addEventListener("click", () => {
     void runAction(() => api.switchToBestQuotaAccount());
   });
-  document.getElementById("btn-continue-best")?.addEventListener("click", () => {
-    void runAction(() => api.continueConversationOnBestAccount());
-  });
   document.getElementById("btn-refresh-cur-quota")?.addEventListener("click", () => {
     if (snapshot?.activeAccountId) void runAction(() => api.refreshAccountQuota(snapshot!.activeAccountId!));
-  });
-  document.getElementById("btn-open-spaces")?.addEventListener("click", () => {
-    if (snapshot?.activeAccountId) void runAction(() => api.openMuseSpaces(snapshot!.activeAccountId!));
-  });
-  document.getElementById("btn-export-md")?.addEventListener("click", () => {
-    void runAction(() => api.exportActiveConversation());
   });
   document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
 

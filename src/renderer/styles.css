@@ -2272,15 +2272,8 @@ code {
   gap: 4px;
 }
 
-.side-panel-label {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-sub);
-}
-
-.side-panel-select {
-  padding: 5px 9px;
-  font-size: 12px;
+.sidebar-body .external-web-panel {
+  margin: 0;
 }
 
 .external-web-grid {
@@ -2383,14 +2376,90 @@ code {
   min-width: 72px;
 }
 
-/* Split pane count switch (2 / 3) */
-.split-pane-seg {
-  display: flex;
-  width: 100%;
+.account-stage {
+  container-type: inline-size;
 }
-.split-pane-seg .seg-btn {
+
+.account-stage .subbar {
+  padding: 0 8px;
+  gap: 5px;
+}
+
+.account-stage .subbar > :is(.btn, .icon-op, .nav-icon-group) {
+  flex-shrink: 0;
+}
+
+.account-stage .subbar-title {
+  min-width: 36px;
+  max-width: 14cqw;
+}
+
+.account-stage .badge {
+  overflow: hidden;
+  max-width: 10cqw;
+}
+
+.split-backdrop {
   flex: 1;
+  background: #929292;
 }
+
+.split-controls,
+.split-controls label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.split-controls label {
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.split-controls .select {
+  width: clamp(64px, 8cqw, 120px);
+  padding: 4px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.split-pane-seg .seg-btn {
+  padding: 3px 6px;
+}
+
+@container (max-width: 1150px) {
+  .split-controls label span,
+  .account-stage .proxy-badge,
+  .account-stage .quota-warning {
+    display: none;
+  }
+  .account-stage .btn.sm {
+    padding-inline: 6px;
+  }
+}
+
+@container (max-width: 950px) {
+  .account-stage .subbar {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+  .account-stage .btn.sm svg,
+  .account-stage .acc-avatar {
+    display: none;
+  }
+  .account-stage .btn.sm {
+    padding-inline: 4px;
+  }
+  .account-stage .icon-op {
+    width: 23px;
+  }
+  .split-controls .select {
+    width: 54px;
+  }
+}
+
 .split-pane-seg .seg-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -2440,3 +2509,11 @@ code {
   background: #494949;
   color: #fff;
 }
+
+.universal-results { padding: 0 10px; font-size: 13px; overflow-wrap: anywhere; }
+.universal-results section { border-top: 1px solid var(--border); padding: 10px 0; }
+.universal-results strong { display: block; margin-bottom: 6px; }
+.universal-results p { color: var(--text-sub); font-size: 12px; margin: 6px 0; }
+.page-hit { display: block; width: 100%; padding: 6px; color: var(--text-main); font: inherit;
+  background: transparent; text-align: left; border: none; border-radius: 6px; cursor: pointer; }
+.page-hit:hover { background: var(--border); }
