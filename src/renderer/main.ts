@@ -201,6 +201,7 @@ function accountColorDotHtml(acc: MuseAccountRecord): string {
 
 type ModalState =
   | null
+  | { kind: "confirm"; message: string; accept: () => Promise<unknown>; clearContext?: () => Promise<unknown> }
   | {
       kind: "account";
       editingId: string | null;
@@ -351,6 +352,10 @@ async function openModal(next: ModalState): Promise<void> {
   modal = next;
   await api.setModalOpen(Boolean(next));
   render();
+}
+
+function confirmAction(message: string, accept: () => Promise<unknown>, clearContext?: () => Promise<unknown>): void {
+  void openModal({ kind: "confirm", message, accept, clearContext });
 }
 
 async function toggleSidebar(): Promise<void> {
@@ -1978,6 +1983,18 @@ function renderModal(): string {
 
   const modalBoxCls = modalNeedsAnim ? "modal-box animate-in" : "modal-box";
 
+  if (modal.kind === "confirm") {
+    return `
+      <dialog class="confirm-box" aria-labelledby="confirm-message">
+        <div id="confirm-message">${esc(modal.message)}</div>
+        <div class="modal-foot">
+          <button class="btn" id="btn-cancel-modal">取消</button>
+          ${modal.clearContext ? '<button class="btn" id="btn-clear-context">清空</button>' : ""}
+          <button class="btn" id="btn-accept" autofocus>${modal.clearContext ? "保留" : "确定"}</button>
+        </div>
+      </dialog>`;
+  }
+
   if (modal.kind === "downloads") {
     const items = snapshot.downloads || [];
     const hasFinished = items.some((d) => d.status !== "downloading");
@@ -2720,6 +2737,7 @@ function render(): void {
     return;
   }
 
+  const focusedChoice = document.querySelector(".confirm-box button:focus")?.id;
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
 
@@ -2744,6 +2762,7 @@ function render(): void {
   modalNeedsAnim = false;
 
   bindEvents();
+  if (focusedChoice) document.querySelector<HTMLElement>(`.confirm-box #${focusedChoice}`)?.focus();
 
   const nextSidebar = document.querySelector(".sidebar-body");
   if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
@@ -3203,15 +3222,13 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-clear-account]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定清理该账号隔离容器内的所有登录态并重新登录？")) return;
-      void runAction(() => api.clearAccountSession(el.dataset.clearAccount!));
+      confirmAction("确定清理该账号隔离容器内的所有登录态并重新登录？", () => api.clearAccountSession(el.dataset.clearAccount!));
     };
   });
 
   document.querySelectorAll<HTMLElement>("[data-delete-account]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该账号及其隔离容器数据？")) return;
-      void runAction(() => api.deleteAccount(el.dataset.deleteAccount!));
+      confirmAction("确定删除该账号及其隔离容器数据？", () => api.deleteAccount(el.dataset.deleteAccount!));
     };
   });
 
@@ -3285,8 +3302,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-group]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该群聊？")) return;
-      void runAction(() => api.deleteGroupChat(el.dataset.deleteGroup!));
+      confirmAction("确定删除该群聊？", () => api.deleteGroupChat(el.dataset.deleteGroup!));
     };
   });
 
@@ -3313,8 +3329,11 @@ function bindEvents(): void {
   document.getElementById("btn-group-new-topic")?.addEventListener("click", () => {
     const g = getActiveGroup();
     if (!g) return;
-    const keep = confirm("开启新话题：点击「确定」保留共享上下文，点击「取消」同时清空共享上下文。");
-    void runAction(() => api.startGroupNewTopic(g.id, keep));
+    confirmAction(
+      "开启新话题时，是否保留共享上下文？",
+      () => api.startGroupNewTopic(g.id, true),
+      () => api.startGroupNewTopic(g.id, false)
+    );
   });
 
   document.querySelectorAll<HTMLElement>("[data-wf-mode]").forEach((el) => {
@@ -3704,8 +3723,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-skill]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该 Skill？")) return;
-      void runAction(() => api.deleteSkill(el.dataset.deleteSkill!));
+      confirmAction("确定删除该 Skill？", () => api.deleteSkill(el.dataset.deleteSkill!));
     };
   });
 
@@ -3738,8 +3756,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-plugin]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定卸载该自定义插件及其附带技能？")) return;
-      void runAction(() => api.deletePlugin(el.dataset.deletePlugin!));
+      confirmAction("确定卸载该自定义插件及其附带技能？", () => api.deletePlugin(el.dataset.deletePlugin!));
     };
   });
 
@@ -3837,6 +3854,21 @@ function bindEvents(): void {
   document.getElementById("btn-reset-adapters")?.addEventListener("click", () => {
     void runAction(() => api.resetSiteAdapterOverrides());
   });
+
+  if (modal?.kind === "confirm") {
+    const current = modal;
+    const choose = (action: () => Promise<unknown>) => {
+      if (modal !== current) return;
+      void openModal(null);
+      void runAction(action);
+    };
+    document.getElementById("btn-accept")!.onclick = () => choose(current.accept);
+    const clear = current.clearContext;
+    if (clear) document.getElementById("btn-clear-context")!.onclick = () => choose(clear);
+    const dialog = document.querySelector<HTMLDialogElement>(".confirm-box")!;
+    dialog.oncancel = () => void openModal(null);
+    dialog.showModal();
+  }
 
   const closeCurrentModal = () => {
     if (modal?.kind === "update" && snapshot?.updateState?.hasUpdate && snapshot.updateState.latestVersion) {
@@ -4175,6 +4207,7 @@ function setupNativeWindowInteractions(): void {
       void openModal(null);
       return;
     }
+    if (modal?.kind === "confirm") return;
     const mod = e.metaKey || e.ctrlKey;
     if (!mod || e.altKey || appLocked) return;
     const k = e.key.toLowerCase();
