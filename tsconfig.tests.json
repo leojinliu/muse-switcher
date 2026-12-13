@@ -13,7 +13,6 @@
   },
   "include": [
     "src/shared/**/*.ts",
-    "src/mobile/transport.ts",
     "src/tests/**/*.ts"
   ]
 }

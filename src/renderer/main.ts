@@ -1,4 +1,3 @@
-import qrcode from "qrcode-generator";
 import { formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
@@ -288,144 +287,8 @@ type ModalState =
       pin1: string;
       pin2: string;
       error: string;
-    }
-  | {
-      kind: "relay";
-      tab: "lan" | "remote";
-      selectedLanIdx: number;
-      portInput: string;
-      relayUrlInput: string;
-      testing?: boolean;
-      diagResult?: {
-        ok: boolean;
-        normalizedUrl: string;
-        summary: string;
-        hint: string;
-        steps: Array<{ id: string; label: string; ok: boolean; detail: string; ms?: number }>;
-      } | null;
-      troubleshootOpen?: boolean;
-      troubleshootInput?: string;
-      troubleshootOutcome?: {
-        status: "ok" | "warn" | "err";
-        title: string;
-        reason: string;
-        solution: string;
-        fixCommand?: string;
-        extractedUrl?: string;
-      } | null;
     };
 
-function diagnoseRelayLogText(raw: string): {
-  status: "ok" | "warn" | "err";
-  title: string;
-  reason: string;
-  solution: string;
-  fixCommand?: string;
-  extractedUrl?: string;
-} {
-  const txt = (raw || "").trim();
-  const urlMatch = txt.match(/(?:wss?|https?):\/\/[a-z0-9._-]+(?::\d+)?(?:\/[^\s"'<>]*)?/i);
-  const extractedUrl = urlMatch ? urlMatch[0].replace(/[.,;)]+$/, "") : undefined;
-
-  if (/Could not detect a directory containing static files/i.test(txt)) {
-    return {
-      status: "err",
-      title: "部署目录或命令不对（误触发了静态网站检测）",
-      reason: "你在错误的目录下执行了部署命令（没有读到 relay-worker/wrangler.toml），导致 Wrangler 误以为你要部署一个静态网页。",
-      solution: "请先 cd 进入仓库里的 relay-worker 文件夹，再执行 npx wrangler deploy（不要用 pages deploy）。",
-      fixCommand: "cd relay-worker && npx wrangler deploy",
-    };
-  }
-  if (/new_sqlite_classes|must use.*sqlite|Durable Objects.*free plan|10097/i.test(txt)) {
-    return {
-      status: "err",
-      title: "Cloudflare 免费版需使用 SQLite Durable Object 迁移",
-      reason: "免费账号部署 Durable Objects 必须使用 new_sqlite_classes（本仓库最新版本已内置此配置）。",
-      solution: "请确保拉取了最新的 relay-worker/wrangler.toml，并在 relay-worker 目录重新执行部署。",
-      fixCommand: "cd relay-worker && npx wrangler deploy",
-    };
-  }
-  if (/workers\.dev subdomain|register a workers\.dev|10063/i.test(txt)) {
-    return {
-      status: "warn",
-      title: "Cloudflare 账号尚未开通 workers.dev 子域名",
-      reason: "新注册的 Cloudflare 账号首次部署 Worker 前，需要先在网页后台免费领取一个 workers.dev 子域名。",
-      solution: "打开 dash.cloudflare.com → 左侧「Workers & Pages」→ 按提示设置一次免费子域名，然后重新运行部署命令即可。",
-      fixCommand: "cd relay-worker && npx wrangler deploy",
-    };
-  }
-  if (/Authentication error|not logged in|CLOUDFLARE_API_TOKEN|10000|Unable to authenticate/i.test(txt)) {
-    return {
-      status: "err",
-      title: "尚未登录 Cloudflare 账号或登录已过期",
-      reason: "终端里的 Wrangler 没有拿到 Cloudflare 授权令牌。",
-      solution: "先运行登录命令在浏览器点「Allow」授权，再执行部署。",
-      fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
-    };
-  }
-  if (/Missing entry-point|No wrangler\.(toml|json)|Could not resolve.*index\.js/i.test(txt)) {
-    return {
-      status: "err",
-      title: "当前目录缺少中继配置文件（wrangler.toml）",
-      reason: "终端没有处于 relay-worker 目录内。",
-      solution: "请先进入 muse-switcher 仓库的 relay-worker 目录再执行部署。",
-      fixCommand: "cd relay-worker && npx wrangler deploy",
-    };
-  }
-  if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|fetch failed|certificate/i.test(txt)) {
-    return {
-      status: "err",
-      title: "终端网络无法连接 Cloudflare 接口",
-      reason: "当前终端未走代理，或本地网络屏蔽了 api.cloudflare.com。",
-      solution: "请在终端开启代理环境变量（HTTPS_PROXY）或开启系统增强模式后重试部署。",
-    };
-  }
-  if (/Uploaded|Published|Deployed/i.test(txt) && extractedUrl) {
-    return {
-      status: "ok",
-      title: "日志显示已部署成功！正在自动为你实测连通性…",
-      reason: `已从日志中识别到中继地址：${extractedUrl}`,
-      solution: "已自动填入上方输入框并开始实测 /health 与加密通道握手，请看上方检测结果。",
-      extractedUrl,
-    };
-  }
-  if (extractedUrl) {
-    return {
-      status: "ok",
-      title: "已识别到中继地址，正在自动实测是否可用…",
-      reason: `识别到地址：${extractedUrl}`,
-      solution: "已自动填入上方输入框并开始 3 项连通性自检，几秒后就能看到到底好没好。",
-      extractedUrl,
-    };
-  }
-  if (/ERROR|✘|failed|Exception|TypeError/i.test(txt)) {
-    return {
-      status: "err",
-      title: "检测到终端报错",
-      reason: "这条日志包含错误输出，尚未完成 Worker 部署。",
-      solution: "请确认：1) Node.js >= 18；2) 终端当前目录是 relay-worker；3) 已运行 npx wrangler login 登录 Cloudflare。",
-      fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
-    };
-  }
-  return {
-    status: "warn",
-    title: "未识别到具体错误或中继域名",
-    reason: "你可以粘贴完整的终端输出（含报错行或 workers.dev 网址），或直接在上方输入中继地址点「测试中继」。",
-    solution: "标准一键部署命令如下：",
-    fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
-  };
-}
-
-function makeQrSvg(text: string): string {
-  try {
-    const qr = qrcode(0, "M");
-    qr.addData(text);
-    qr.make();
-    return qr.createSvgTag({ scalable: true, margin: 2 });
-  } catch {
-    return `<div class="hint-text">二维码生成失败</div>`;
-  }
-}
 
 let modal: ModalState = null;
 let modalNeedsAnim = false;
@@ -486,6 +349,7 @@ function applyTheme(): void {
   const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
   const resolved = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
   document.documentElement.dataset.theme = resolved;
+  document.documentElement.style.colorScheme = resolved;
 }
 
 async function openModal(next: ModalState): Promise<void> {
@@ -708,7 +572,6 @@ function renderTopBar(): string {
         <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
         <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
         ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
-        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Mobile Relay running") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Mobile Relay Pairing")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
@@ -786,8 +649,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     quotaHtml = `<div class="quota-box"><div class="quota-row"><span style="color:var(--text-muted)">正在同步额度与状态…</span></div><div class="quota-bar"><div class="quota-fill syncing" style="width:45%"></div></div></div>`;
   }
 
-  // Only the currently active account is expanded; prewarmed background accounts stay cleanly collapsed
-  const isExpanded = isActive;
+  // Active and split-view (Right pane) accounts are expanded so both panes expose the same actions;
+  // other prewarmed background accounts stay cleanly collapsed.
+  const isExpanded = isActive || isSplitSecond;
   const subText =
     acc.email ||
     acc.note ||
@@ -935,25 +799,6 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         <button class="icon-op" data-clear-account="${esc(acc.id)}" title="清理容器并重新登录">${ICO.logout}</button>
         <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
       </div>
-    </div>
-  `;
-}
-
-const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
-const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/new";
-
-function renderSidebarCommunityBanner(): string {
-  return `
-    <div class="gh-dock">
-      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="喜欢请在 GitHub 点个 Star">
-        <span class="gh-dock-ico">${ICO.github}</span>
-        <span>Star</span>
-      </button>
-      <span class="gh-dock-sep"></span>
-      <button class="gh-dock-btn issue" data-open-url="${GITHUB_ISSUE_URL}" title="需要更多功能？请提 Issue">
-        <span class="gh-dock-ico">${ICO.messageCircle}</span>
-        <span>提 Issue</span>
-      </button>
     </div>
   `;
 }
@@ -1124,7 +969,6 @@ function renderSidebar(): string {
         ${renderExternalWebPanel()}
         <div class="sidebar-body">${cards}</div>
         ${renderSidebarDownloadPill()}
-        ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
           <span class="kbd">${modKeyLabel()}1-9 切号</span>
@@ -1246,9 +1090,6 @@ function renderAccountsStage(): string {
                 <span>当前版本 v${esc(snapshot?.appVersion || "1.6.8")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
-                <span>·</span>
-                <button class="btn xs ghost" data-open-url="${GITHUB_REPO_URL}" title="喜欢请在 GitHub 点个 Star" style="padding:1px 6px">${ICO.github} Star</button>
-                <button class="btn xs ghost" data-open-url="${GITHUB_ISSUE_URL}" title="需要更多功能？请提 Issue" style="padding:1px 6px">${ICO.messageCircle} 反馈</button>
               </div>
             </div>
             <div class="atelier-right">
@@ -2110,19 +1951,6 @@ function renderSettingsStage(): string {
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-head">
-              <div>
-                <div class="panel-card-title">${ICO.github} 开源仓库与反馈</div>
-                <div class="panel-card-desc">喜欢欢迎点个 Star 支持，有新需求或问题欢迎提交 Issue。</div>
-              </div>
-              <div class="field-row">
-                <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
-                <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} 提 Issue</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="panel-card">
             <div class="panel-card-title">本地数据目录</div>
             <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
           </div>
@@ -2138,209 +1966,6 @@ function renderModal(): string {
   if (!modal || !snapshot) return "";
 
   const modalBoxCls = modalNeedsAnim ? "modal-box animate-in" : "modal-box";
-
-  if (modal.kind === "relay") {
-    const rm = modal;
-    const cfg = snapshot.settings.relay || {
-      enabled: false,
-      port: 17420,
-      token: "",
-      relayUrl: "",
-      roomId: "",
-      e2eeKey: "",
-      mobileBaseUrl: "https://lucaisgrowing.github.io/muse-switcher/mobile/",
-    };
-    const st = snapshot.relayState;
-    const lanUrls = st?.lanUrls || [];
-    const safeIdx = Math.min(rm.selectedLanIdx, Math.max(0, lanUrls.length - 1));
-    const activeLanBase = lanUrls[safeIdx] || "";
-    const activeLanPairUrl = activeLanBase && cfg.token ? `${activeLanBase}/#pair=${cfg.token}` : st?.pairUrl || "";
-    const remotePairUrl = st?.remotePairUrl || "";
-
-    const statusBadge = !cfg.enabled
-      ? `<span class="relay-status-pill">未开启</span>`
-      : rm.tab === "remote"
-        ? st?.remoteConnected
-          ? `<span class="relay-status-pill ok">● 公网加密中继已连接${st.connectedPeers > 0 ? ` · ${st.connectedPeers} 台手机在线` : ""}</span>`
-          : `<span class="relay-status-pill">${cfg.relayUrl ? "正在连接公网中继…" : "未填写中继地址"}</span>`
-        : st?.running
-          ? `<span class="relay-status-pill ok">● 局域网服务运行中 (端口 ${st.port})</span>`
-          : `<span class="relay-status-pill">正在启动局域网服务…</span>`;
-
-    return `
-      <div class="modal-backdrop" id="modal-backdrop">
-        <div class="${modalBoxCls}" style="max-width:560px">
-          <div class="modal-head">
-            <span>${ICO.phone} 手机互联 · Muse Relay</span>
-            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
-          </div>
-          <div class="modal-body" style="gap:14px">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-              <div>
-                <div style="font-weight:650;font-size:14px">启用手机端远程连接</div>
-                <div class="hint-text">电脑保持开机时，手机浏览器扫码即可像 App 一样控制所有 Muse 账号与群聊</div>
-              </div>
-              <button class="btn sm ${cfg.enabled ? "primary" : ""}" id="btn-relay-toggle">
-                ${cfg.enabled ? "已开启 · 点击关闭" : "立即开启"}
-              </button>
-            </div>
-
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <div class="seg-group">
-                <button class="seg-btn ${rm.tab === "lan" ? "active" : ""}" id="btn-relay-tab-lan">局域网 / Tailscale 直连</button>
-                <button class="seg-btn ${rm.tab === "remote" ? "active" : ""}" id="btn-relay-tab-remote">公网加密中继 (4G/5G)</button>
-              </div>
-              ${statusBadge}
-            </div>
-
-            ${st?.error ? `<div class="msg-err">${esc(st.error)}</div>` : ""}
-
-            ${
-              rm.tab === "lan"
-                ? `
-              ${
-                cfg.enabled && activeLanPairUrl
-                  ? `
-                <div class="relay-qr-wrap">
-                  <div class="relay-qr-box">${makeQrSvg(activeLanPairUrl)}</div>
-                  <div class="relay-qr-info">
-                    <div style="font-weight:650;font-size:13.5px">手机相机扫码即用（可添加到主屏幕）</div>
-                    ${
-                      lanUrls.length > 1
-                        ? `<div class="field" style="margin:0">
-                            <select id="m-relay-lan-select" class="input" style="padding:5px 8px;font-size:12px">
-                              ${lanUrls
-                                .map(
-                                  (u, i) =>
-                                    `<option value="${i}" ${i === safeIdx ? "selected" : ""}>${esc(u)}${u.includes("100.") ? " (Tailscale)" : ""}</option>`
-                                )
-                                .join("")}
-                            </select>
-                          </div>`
-                        : ""
-                    }
-                    <div class="relay-url-box">${esc(activeLanPairUrl)}</div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap">
-                      <button class="btn sm primary" id="btn-copy-lan-pair">复制配对链接</button>
-                      <button class="btn sm" id="btn-open-lan-preview">本机浏览器预览</button>
-                    </div>
-                  </div>
-                </div>
-              `
-                  : `<div class="hint-text" style="padding:18px;text-align:center;background:var(--panel-subtle);border-radius:12px">点击上方「立即开启」后，将自动生成局域网 / Tailscale 扫码配对二维码。</div>`
-              }
-              <div class="field" style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:0">
-                <label style="margin:0;white-space:nowrap">监听端口</label>
-                <input id="m-relay-port" class="input" type="number" min="1024" max="65535" value="${esc(rm.portInput)}" style="width:110px" />
-                <button class="btn sm" id="btn-save-relay-port">应用端口</button>
-                <span class="hint-text">手机需与电脑在同一 Wi-Fi 或 Tailscale 虚拟局域网</span>
-              </div>
-            `
-                : `
-              <div class="field" style="margin:0">
-                <label>Cloudflare Worker 中继地址（AES-256-GCM 端到端加密，服务器看不到明文）</label>
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="例如：wss://muse-switcher-relay.your-name.workers.dev" style="flex:1;min-width:220px" />
-                  <button class="btn sm" id="btn-test-relay-url" ${rm.testing ? "disabled" : ""}>${rm.testing ? "检测中…" : "测试中继"}</button>
-                  <button class="btn sm primary" id="btn-save-relay-url" ${rm.testing ? "disabled" : ""}>保存并连接</button>
-                </div>
-                <div class="hint-text">
-                  免费自建（每天 10 万次免费请求，支持直接粘贴 https:// 或 wss://）：
-                  <a href="#" data-open-url="https://github.com/lucaisgrowing/muse-switcher/tree/main/relay-worker">查看 1 分钟部署说明</a>
-                </div>
-              </div>
-
-              ${
-                rm.diagResult
-                  ? `<div class="relay-diag-card ${rm.diagResult.ok ? "ok" : "err"}">
-                      <div class="relay-diag-head">
-                        <span>${rm.diagResult.ok ? "✅" : "❌"} ${esc(rm.diagResult.summary)}</span>
-                      </div>
-                      <div class="relay-diag-steps">
-                        ${rm.diagResult.steps
-                          .map(
-                            (step) => `
-                            <div class="relay-diag-step ${step.ok ? "ok" : "err"}">
-                              <span class="relay-diag-dot">${step.ok ? "✓" : "✕"}</span>
-                              <span class="relay-diag-lbl">${esc(step.label)}</span>
-                              <span class="relay-diag-det">${esc(step.detail)}</span>
-                            </div>`
-                          )
-                          .join("")}
-                      </div>
-                      ${rm.diagResult.hint ? `<div class="relay-diag-hint">💡 ${esc(rm.diagResult.hint)}</div>` : ""}
-                    </div>`
-                  : ""
-              }
-
-              <div class="relay-trouble-box">
-                <button class="relay-trouble-toggle" id="btn-toggle-troubleshoot" type="button">
-                  <span>🔧 部署报错 / 不确定好没好？粘贴终端输出一键排障</span>
-                  <span>${rm.troubleshootOpen ? "▴" : "▾"}</span>
-                </button>
-                ${
-                  rm.troubleshootOpen
-                    ? `<div class="relay-trouble-body">
-                        <textarea id="m-relay-troubleshoot" class="input textarea mono" rows="3" placeholder="把终端的报错信息（如 ✘ [ERROR] ...）或部署后打印的网址整段粘贴到这里…">${esc(rm.troubleshootInput || "")}</textarea>
-                        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
-                          <span class="hint-text">自动识别常见部署报错，或自动提取网址并实测连通性</span>
-                          <button class="btn sm primary" id="btn-run-troubleshoot" ${rm.testing ? "disabled" : ""}>立即诊断</button>
-                        </div>
-                        ${
-                          rm.troubleshootOutcome
-                            ? `<div class="relay-diag-card ${rm.troubleshootOutcome.status}">
-                                <div class="relay-diag-head">${
-                                  rm.troubleshootOutcome.status === "ok"
-                                    ? "✅"
-                                    : rm.troubleshootOutcome.status === "warn"
-                                      ? "⚠️"
-                                      : "❌"
-                                } ${esc(rm.troubleshootOutcome.title)}</div>
-                                <div class="relay-diag-hint" style="margin-top:4px"><strong>原因：</strong>${esc(rm.troubleshootOutcome.reason)}</div>
-                                <div class="relay-diag-hint" style="margin-top:4px"><strong>解决：</strong>${esc(rm.troubleshootOutcome.solution)}</div>
-                                ${
-                                  rm.troubleshootOutcome.fixCommand
-                                    ? `<div class="relay-cmd-row">
-                                        <code>${esc(rm.troubleshootOutcome.fixCommand)}</code>
-                                        <button class="btn sm" id="btn-copy-fix-cmd" data-cmd="${esc(rm.troubleshootOutcome.fixCommand)}">复制命令</button>
-                                      </div>`
-                                    : ""
-                                }
-                              </div>`
-                            : ""
-                        }
-                      </div>`
-                    : ""
-                }
-              </div>
-              ${
-                cfg.enabled && remotePairUrl
-                  ? `
-                <div class="relay-qr-wrap">
-                  <div class="relay-qr-box">${makeQrSvg(remotePairUrl)}</div>
-                  <div class="relay-qr-info">
-                    <div style="font-weight:650;font-size:13.5px">4G / 5G 外网端到端加密配对码</div>
-                    <div class="hint-text">加密密钥仅保存在二维码与本地设备中，中继服务器仅转发密文。</div>
-                    <div class="relay-url-box">${esc(remotePairUrl)}</div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap">
-                      <button class="btn sm primary" id="btn-copy-remote-pair">复制外网配对链接</button>
-                    </div>
-                  </div>
-                </div>
-              `
-                  : `<div class="hint-text" style="padding:16px;text-align:center;background:var(--panel-subtle);border-radius:12px">填入你的 Cloudflare Worker 中继地址并开启服务后，这里会生成外网端到端加密配对二维码。</div>`
-              }
-            `
-            }
-          </div>
-          <div class="modal-foot" style="justify-content:space-between">
-            <button class="btn sm" id="btn-reset-relay-secrets" title="立即作废旧二维码与已配对手机">重置配对密钥</button>
-            <button class="btn primary" id="btn-cancel-modal">完成</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
 
   if (modal.kind === "downloads") {
     const items = snapshot.downloads || [];
@@ -2996,7 +2621,6 @@ function renderModal(): string {
       { id: "tasks", label: t("cmdTasksOpen", languagePref), hint: "" },
       { id: "best", label: t("cmdBestQuota", languagePref), hint: "" },
       { id: "handoff", label: t("cmdHandoff", languagePref), hint: "" },
-      { id: "relay", label: t("cmdRelay", languagePref), hint: "" },
       { id: "zoom_in", label: t("cmdZoomIn", languagePref), hint: "⌘+" },
       { id: "zoom_out", label: t("cmdZoomOut", languagePref), hint: "⌘-" },
       { id: "zoom_reset", label: t("cmdZoomReset", languagePref), hint: "⌘0" },
@@ -3232,14 +2856,6 @@ function bindEvents(): void {
     };
   });
 
-  document.querySelectorAll<HTMLElement>("[data-open-url]").forEach((el) => {
-    el.onclick = (e) => {
-      e.preventDefault();
-      const url = el.dataset.openUrl;
-      if (url) void runAction(() => api.openExternalUrl(url));
-    };
-  });
-
   document.getElementById("btn-back-workspace")?.addEventListener("click", () => {
     void runAction(() => api.setSection("accounts"));
   });
@@ -3411,7 +3027,6 @@ function bindEvents(): void {
         else if (act === "tasks") await openTasksModal();
         else if (act === "best") await runAction(() => api.switchToBestQuotaAccount());
         else if (act === "handoff") await runAction(() => api.continueConversationOnBestAccount());
-        else if (act === "relay") document.getElementById("btn-open-relay-modal")?.click();
         else if (act === "zoom_in") {
           const r = await api.setActiveMuseZoom(0.1);
           showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`);
@@ -3488,22 +3103,6 @@ function bindEvents(): void {
       else if (skillsTab === "sync_hub") document.getElementById("btn-cap-send-audit")?.click();
       else void openModal({ kind: "plugin_install", rawJson: "" });
     }
-  });
-
-  document.getElementById("btn-open-relay-modal")?.addEventListener("click", () => {
-    const cfg = snapshot?.settings.relay;
-    void openModal({
-      kind: "relay",
-      tab: cfg?.relayUrl ? "remote" : "lan",
-      selectedLanIdx: 0,
-      portInput: String(cfg?.port || 17420),
-      relayUrlInput: cfg?.relayUrl || "",
-      testing: false,
-      diagResult: null,
-      troubleshootOpen: false,
-      troubleshootInput: "",
-      troubleshootOutcome: null,
-    });
   });
 
   document.getElementById("btn-open-update-modal")?.addEventListener("click", () => {
@@ -4312,142 +3911,6 @@ function bindEvents(): void {
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target === e.currentTarget) closeCurrentModal();
   });
-
-  if (modal?.kind === "relay") {
-    const rm = modal;
-    const cfg = snapshot?.settings.relay;
-    document.getElementById("btn-relay-toggle")?.addEventListener("click", () => {
-      const nextEnabled = !(cfg?.enabled);
-      void runAction(() => api.updateRelayConfig({ enabled: nextEnabled }));
-    });
-    document.getElementById("btn-relay-tab-lan")?.addEventListener("click", () => {
-      rm.tab = "lan";
-      render();
-    });
-    document.getElementById("btn-relay-tab-remote")?.addEventListener("click", () => {
-      rm.tab = "remote";
-      render();
-    });
-    document.getElementById("m-relay-lan-select")?.addEventListener("change", (e) => {
-      rm.selectedLanIdx = Number((e.target as HTMLSelectElement).value) || 0;
-      render();
-    });
-    document.getElementById("m-relay-port")?.addEventListener("input", (e) => {
-      rm.portInput = (e.target as HTMLInputElement).value;
-    });
-    document.getElementById("btn-save-relay-port")?.addEventListener("click", () => {
-      const p = Number(rm.portInput);
-      if (!Number.isFinite(p) || p < 1024 || p > 65535) {
-        showToast("端口范围需在 1024 ~ 65535 之间", true);
-        return;
-      }
-      void runAction(() => api.updateRelayConfig({ port: Math.round(p) }));
-    });
-    const runRelayTest = async (targetUrl: string): Promise<void> => {
-      const clean = targetUrl.trim();
-      if (!clean) {
-        rm.diagResult = {
-          ok: false,
-          normalizedUrl: "",
-          summary: "请先输入中继地址",
-          hint: "填好 Cloudflare Worker 地址后再点测试，或点下方排障助手粘贴部署日志。",
-          steps: [],
-        };
-        render();
-        return;
-      }
-      rm.testing = true;
-      render();
-      try {
-        const res = await api.testRelayEndpoint(clean);
-        rm.diagResult = res;
-        if (res.normalizedUrl) {
-          rm.relayUrlInput = res.normalizedUrl;
-        }
-        showToast(res.ok ? res.summary : `检测未通过：${res.summary}`, !res.ok);
-      } catch (err) {
-        rm.diagResult = {
-          ok: false,
-          normalizedUrl: clean,
-          summary: "检测执行失败",
-          hint: String((err as Error)?.message || err),
-          steps: [],
-        };
-      } finally {
-        rm.testing = false;
-        render();
-      }
-    };
-    document.getElementById("m-relay-url")?.addEventListener("input", (e) => {
-      rm.relayUrlInput = (e.target as HTMLInputElement).value;
-    });
-    document.getElementById("btn-test-relay-url")?.addEventListener("click", () => {
-      void runRelayTest(rm.relayUrlInput);
-    });
-    document.getElementById("btn-save-relay-url")?.addEventListener("click", () => {
-      const url = rm.relayUrlInput.trim();
-      void (async () => {
-        await runAction(() => api.updateRelayConfig({ relayUrl: url, enabled: true }));
-        if (url) {
-          await runRelayTest(url);
-        } else {
-          rm.diagResult = null;
-          render();
-        }
-      })();
-    });
-    document.getElementById("btn-toggle-troubleshoot")?.addEventListener("click", () => {
-      rm.troubleshootOpen = !rm.troubleshootOpen;
-      render();
-    });
-    document.getElementById("m-relay-troubleshoot")?.addEventListener("input", (e) => {
-      rm.troubleshootInput = (e.target as HTMLTextAreaElement).value;
-    });
-    document.getElementById("btn-run-troubleshoot")?.addEventListener("click", () => {
-      const outcome = diagnoseRelayLogText(rm.troubleshootInput || "");
-      rm.troubleshootOutcome = outcome;
-      if (outcome.extractedUrl) {
-        rm.relayUrlInput = outcome.extractedUrl;
-        render();
-        void runRelayTest(outcome.extractedUrl);
-      } else {
-        render();
-      }
-    });
-    document.getElementById("btn-copy-fix-cmd")?.addEventListener("click", (e) => {
-      const cmd = (e.currentTarget as HTMLElement).dataset.cmd || "";
-      if (cmd) {
-        void navigator.clipboard?.writeText(cmd).catch(() => {});
-        showToast("已复制修复命令到剪贴板");
-      }
-    });
-    document.getElementById("btn-copy-lan-pair")?.addEventListener("click", () => {
-      const lanUrls = snapshot?.relayState?.lanUrls || [];
-      const base = lanUrls[Math.min(rm.selectedLanIdx, Math.max(0, lanUrls.length - 1))] || "";
-      const link = base && cfg?.token ? `${base}/#pair=${cfg.token}` : snapshot?.relayState?.pairUrl || "";
-      if (link) {
-        void navigator.clipboard?.writeText(link).catch(() => {});
-        showToast("已复制局域网配对链接");
-      }
-    });
-    document.getElementById("btn-open-lan-preview")?.addEventListener("click", () => {
-      const lanUrls = snapshot?.relayState?.lanUrls || [];
-      const base = lanUrls[Math.min(rm.selectedLanIdx, Math.max(0, lanUrls.length - 1))] || "";
-      const link = base && cfg?.token ? `${base}/#pair=${cfg.token}` : snapshot?.relayState?.pairUrl || "";
-      if (link) void runAction(() => api.openExternalUrl(link));
-    });
-    document.getElementById("btn-copy-remote-pair")?.addEventListener("click", () => {
-      const link = snapshot?.relayState?.remotePairUrl || "";
-      if (link) {
-        void navigator.clipboard?.writeText(link).catch(() => {});
-        showToast("已复制公网加密配对链接");
-      }
-    });
-    document.getElementById("btn-reset-relay-secrets")?.addEventListener("click", () => {
-      if (!confirm("确定要重置配对密钥吗？旧二维码与已配对的手机将立即断开，需要重新扫码。")) return;
-      void runAction(() => api.resetRelaySecrets());
-    });
-  }
 
   if (modal?.kind === "downloads") {
     document.querySelectorAll<HTMLElement>("[data-cancel-download]").forEach((el) => {

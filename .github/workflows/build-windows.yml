@@ -40,7 +40,6 @@ jobs:
         run: |
           npm ci
           npm run build:ui
-          npm run build:mobile
 
       - name: Build Windows NSIS installer
         shell: pwsh

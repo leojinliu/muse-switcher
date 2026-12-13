@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   /* Muse Atelier — Warm Ivory Paper & Cobalt Ink */
   --chrome-bg: #f9f8f5;
   --chrome-border: #e7e3db;
@@ -46,6 +47,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --chrome-bg: #0a0c10;
   --chrome-border: #1e242e;
   --sidebar-bg: #0d1016;
@@ -443,18 +445,6 @@ html, body, #app {
   background: var(--chrome-bg);
 }
 
-.gh-dock {
-  margin: 0 11px 9px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  box-shadow: 0 1px 2px rgba(20, 23, 31, 0.03);
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
 /* Telegram-style Bottom-Left Download Progress Pill */
 .dl-pill {
   position: relative;
@@ -600,53 +590,6 @@ html, body, #app {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.gh-dock-btn {
-  flex: 1;
-  height: 27px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-sub);
-  font-size: 11.5px;
-  font-weight: 550;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 140ms var(--ease-out);
-}
-
-.gh-dock-btn:active {
-  transform: scale(0.97);
-}
-
-.gh-dock-btn:hover {
-  background: var(--panel-subtle);
-  color: var(--text-main);
-}
-
-.gh-dock-btn.star:hover .gh-dock-ico {
-  color: var(--text-main);
-}
-
-.gh-dock-btn.issue:hover .gh-dock-ico {
-  color: var(--primary);
-}
-
-.gh-dock-ico {
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-muted);
-  transition: color 0.14s ease;
-}
-
-.gh-dock-sep {
-  width: 1px;
-  height: 14px;
-  background: var(--border);
-  flex-shrink: 0;
 }
 
 .notice-bar {
@@ -956,6 +899,7 @@ html, body, #app {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .acc-avatar-wrap {
@@ -1222,6 +1166,7 @@ html, body, #app {
 }
 
 .prompt-bar {
+  color: var(--text-main);
   height: 34px;
   min-height: 34px;
   padding: 0 14px;
@@ -1240,7 +1185,7 @@ html, body, #app {
   gap: 4px;
   font-size: 11px;
   font-weight: 650;
-  color: var(--text-muted);
+  color: var(--text-sub);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1268,7 +1213,7 @@ html, body, #app {
   border-radius: 99px;
   border: 1px solid var(--border);
   background: var(--card-bg);
-  color: var(--text-sub);
+  color: var(--text-main);
   font-size: 11.5px;
   font-weight: 550;
   white-space: nowrap;
@@ -1292,10 +1237,12 @@ html, body, #app {
 
 .prompt-pill.manage {
   border-style: dashed;
-  color: var(--text-muted);
+  color: var(--text-sub);
 }
 
 .prompt-skill-select {
+  background: var(--input-bg);
+  color: var(--text-main);
   width: 158px;
   height: 24px;
   padding: 0 8px;
@@ -1438,19 +1385,28 @@ html, body, #app {
   display: flex;
 }
 
-.acc-card.compact:hover .kbd {
+.acc-card.compact:hover .kbd,
+.acc-card.compact:hover .compact-expiry,
+.acc-card.compact:hover .compact-warm-pill {
   display: none;
+}
+
+.compact-hover-ops .icon-op {
+  flex-shrink: 0;
 }
 
 .acc-main {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .acc-name-row {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .acc-name {
@@ -1459,6 +1415,8 @@ html, body, #app {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .acc-sub {
@@ -1489,6 +1447,8 @@ html, body, #app {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
   padding: 2px 7px;
   border-radius: 99px;
   font-size: 10.5px;
@@ -1545,6 +1505,7 @@ html, body, #app {
 
 .acc-ops {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding-top: 6px;
@@ -1554,6 +1515,7 @@ html, body, #app {
 /* ==================== Buttons & Controls ==================== */
 button {
   font: inherit;
+  color: inherit;
   cursor: pointer;
 }
 
@@ -1664,6 +1626,11 @@ button {
   font: inherit;
   font-size: 13px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.select option {
+  background: var(--panel-bg);
+  color: var(--text-main);
 }
 
 .input:focus, .textarea:focus, .select:focus {
@@ -2230,205 +2197,6 @@ code {
   border-radius: 5px;
   background: var(--panel-subtle);
   border: 1px solid var(--border);
-}
-
-.top-icon-btn.has-online-dot {
-  position: relative;
-}
-.top-icon-btn.has-online-dot::after {
-  content: "";
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 7px;
-  height: 7px;
-  border-radius: 99px;
-  background: #16a34a;
-  box-shadow: 0 0 0 2px var(--panel-bg);
-}
-
-.relay-qr-wrap {
-  display: flex;
-  gap: 18px;
-  align-items: center;
-  padding: 14px;
-  border-radius: 14px;
-  background: var(--panel-subtle);
-  border: 1px solid var(--border);
-}
-.relay-qr-box {
-  width: 164px;
-  height: 164px;
-  padding: 10px;
-  border-radius: 12px;
-  background: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.relay-qr-box svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-.relay-qr-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.relay-url-box {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  word-break: break-all;
-  color: var(--text-sub);
-  max-height: 76px;
-  overflow-y: auto;
-}
-.relay-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 99px;
-  background: var(--panel-subtle);
-  color: var(--text-sub);
-}
-.relay-status-pill.ok {
-  background: rgba(22, 163, 74, 0.12);
-  color: #15803d;
-}
-[data-theme="dark"] .relay-status-pill.ok {
-  color: #4ade80;
-}
-
-.relay-diag-card {
-  padding: 11px 13px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--panel-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 12.5px;
-}
-.relay-diag-card.ok {
-  border-color: rgba(22, 163, 74, 0.35);
-  background: rgba(22, 163, 74, 0.07);
-}
-.relay-diag-card.warn {
-  border-color: rgba(217, 119, 6, 0.35);
-  background: rgba(217, 119, 6, 0.08);
-}
-.relay-diag-card.err {
-  border-color: rgba(220, 38, 38, 0.35);
-  background: rgba(220, 38, 38, 0.07);
-}
-.relay-diag-head {
-  font-weight: 650;
-  font-size: 13px;
-  color: var(--text-main);
-}
-.relay-diag-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.relay-diag-step {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  font-size: 12px;
-  line-height: 1.45;
-}
-.relay-diag-dot {
-  width: 16px;
-  height: 16px;
-  border-radius: 99px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10.5px;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-.relay-diag-step.ok .relay-diag-dot {
-  background: rgba(22, 163, 74, 0.16);
-  color: #15803d;
-}
-.relay-diag-step.err .relay-diag-dot {
-  background: rgba(220, 38, 38, 0.16);
-  color: #dc2626;
-}
-[data-theme="dark"] .relay-diag-step.ok .relay-diag-dot { color: #4ade80; }
-[data-theme="dark"] .relay-diag-step.err .relay-diag-dot { color: #f87171; }
-.relay-diag-lbl {
-  font-weight: 600;
-  color: var(--text-main);
-  white-space: nowrap;
-}
-.relay-diag-det {
-  color: var(--text-sub);
-  word-break: break-word;
-}
-.relay-diag-hint {
-  font-size: 12px;
-  color: var(--text-sub);
-  line-height: 1.5;
-}
-.relay-trouble-box {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--panel-subtle);
-  overflow: hidden;
-}
-.relay-trouble-toggle {
-  width: 100%;
-  border: none;
-  background: transparent;
-  padding: 9px 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-sub);
-  cursor: pointer;
-}
-.relay-trouble-toggle:hover {
-  color: var(--text-main);
-}
-.relay-trouble-body {
-  padding: 0 12px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.relay-cmd-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  margin-top: 4px;
-}
-.relay-cmd-row code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  color: var(--text-main);
-  word-break: break-all;
 }
 
 @media (prefers-reduced-motion: reduce) {

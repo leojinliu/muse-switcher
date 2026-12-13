@@ -291,28 +291,6 @@ export interface WebDavConfig {
   filename: string;
 }
 
-export interface RelayConfig {
-  enabled: boolean;
-  port: number;
-  token: string;
-  relayUrl: string;
-  roomId: string;
-  e2eeKey: string;
-  mobileBaseUrl: string;
-}
-
-export interface RelayState {
-  running: boolean;
-  port: number;
-  lanUrls: string[];
-  pairUrl: string | null;
-  remoteConnected: boolean;
-  remotePairUrl: string | null;
-  lastClientAtMs: number | null;
-  connectedPeers: number;
-  error: string | null;
-}
-
 export interface AppSettings {
   theme: ThemeMode;
   language?: LanguageMode;
@@ -328,7 +306,6 @@ export interface AppSettings {
   capabilitySourceDir?: string;
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
-  relay?: RelayConfig;
 }
 
 export type UpdateStatusKind =
@@ -455,7 +432,6 @@ export interface ManagerSnapshot {
   skillsDir: string;
   updateState?: UpdateState;
   downloads?: DownloadItemRecord[];
-  relayState?: RelayState;
   scannedCapabilities?: LocalCapabilityPackage[];
   capabilitySyncRecords?: Record<string, Record<string, CapabilityAccountSyncRecord>>;
 }

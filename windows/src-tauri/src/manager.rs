@@ -13,12 +13,12 @@ use crate::group_engine::{
   EligibleMember,
 };
 use crate::models::{
-  ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store_with_dirty,
+  ensure_builtin_plugins, load_store_with_dirty,
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
   AccountPageError, BackupPayload, CapabilityAccountSyncRecord, CookieSpec, DownloadItemRecord,
   ExternalAgentRecord, LocalCapabilityPackage,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
-  MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
+  MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
   WebDavConfig,
 };
@@ -39,6 +39,22 @@ const TOP_BAR_HEIGHT: f64 = 44.0;
 const ACCOUNT_SUBBAR_HEIGHT: f64 = 78.0;
 const MAX_WARM_VIEWS: usize = 8;
 const AUTO_ROUTE_COOLDOWN_MS: i64 = 45_000;
+
+/// New-window requests (window.open / target=_blank) inside account and
+/// external web views. Without a handler Tauri/wry denies them, so links
+/// and "new page" actions inside Muse silently did nothing on Windows
+/// (macOS already creates a popup webview). Allow http/https/about:blank
+/// popups so WebView2 opens them in the same profile; hand other schemes
+/// (mailto:, tel:, ...) to the OS and deny the in-app popup.
+fn handle_new_window_request(url: Url) -> tauri::webview::NewWindowResponse {
+  match url.scheme() {
+    "http" | "https" | "about" => tauri::webview::NewWindowResponse::Allow,
+    _ => {
+      let _ = open::that_detached(url.as_str());
+      tauri::webview::NewWindowResponse::Deny
+    }
+  }
+}
 
 struct WarmEntry {
   account_id: String,
@@ -79,7 +95,6 @@ struct InnerState {
   group_context_synced: HashMap<String, String>,
   downloads: Vec<DownloadItemRecord>,
   pending_dl_by_url: HashMap<String, VecDeque<(String, PathBuf)>>,
-  relay_state: RelayState,
 }
 
 pub struct AppManager {
@@ -153,7 +168,6 @@ impl AppManager {
         group_context_synced: HashMap::new(),
         downloads: Vec::new(),
         pending_dl_by_url: HashMap::new(),
-        relay_state: RelayState::idle(17420),
       }),
     }
   }
@@ -220,7 +234,6 @@ impl AppManager {
       skills_dir: st.skills_dir.to_string_lossy().to_string(),
       update_state: st.update_state.clone(),
       downloads: st.downloads.clone(),
-      relay_state: st.relay_state.clone(),
       scanned_capabilities: st.store.scanned_capabilities.clone(),
       capability_sync_records: st.store.capability_sync_records.clone(),
     }
@@ -503,7 +516,8 @@ impl AppManager {
       tauri::WebviewUrl::External(url),
     )
     .data_directory(profile_dir)
-    .focused(true);
+    .focused(true)
+    .on_new_window(|url, _features| handle_new_window_request(url));
     let mgr_dl = Arc::clone(self);
     let app_dl = app.clone();
     builder = builder.on_download(move |_wv, event| {
@@ -811,6 +825,8 @@ impl AppManager {
     builder = builder.on_download(move |_wv, event| {
       mgr_dl.handle_download_event(&app_dl, event)
     });
+
+    builder = builder.on_new_window(|url, _features| handle_new_window_request(url));
 
     let mgr_load = Arc::clone(self);
     let app_load = app.clone();
@@ -1214,19 +1230,15 @@ impl AppManager {
   }
 
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
-    let (active, relay_cfg) = {
+    let active = {
       let st = self.inner.lock().await;
-      (st.active_account_id.clone(), st.store.settings.relay.clone())
+      st.active_account_id.clone()
     };
     if let Some(aid) = active {
       let _ = self.ensure_account_view(app, &aid, true).await;
     }
     // 恢复上次的分屏：第二账号视图也要建出来，布局才会左右各半。
     self.ensure_split_second_view(app).await;
-    if relay_cfg.enabled {
-      crate::relay::apply_relay_config(Arc::clone(self), app.clone(), relay_cfg);
-    }
-
     // 5s live probe loop (foreground + lightweight background needs_auth check)
     let mgr_probe = Arc::clone(self);
     let app_probe = app.clone();
@@ -2324,76 +2336,6 @@ impl AppManager {
           st.downloads.retain(|d| d.status == "downloading");
         }
         Ok(serde_json::to_value(self.emit_snapshot(app).await).unwrap())
-      }
-
-      "updateRelayConfig" => {
-        let cfg = {
-          let mut st = self.inner.lock().await;
-          if let Some(en) = arg0.get("enabled").and_then(|v| v.as_bool()) {
-            st.store.settings.relay.enabled = en;
-          }
-          if let Some(p) = arg0.get("port").and_then(|v| v.as_u64()) {
-            if (1024..=65535).contains(&p) {
-              st.store.settings.relay.port = p as u16;
-            }
-          }
-          if let Some(u) = arg0.get("relayUrl").and_then(|v| v.as_str()) {
-            let trimmed = u.trim();
-            if trimmed.is_empty() {
-              st.store.settings.relay.relay_url.clear();
-            } else if let Some((ws_base, _)) = crate::relay::normalize_relay_base_url(trimmed) {
-              st.store.settings.relay.relay_url = ws_base;
-            } else {
-              st.store.settings.relay.relay_url = trimmed.to_string();
-            }
-          }
-          if let Some(m) = arg0.get("mobileBaseUrl").and_then(|v| v.as_str()) {
-            let trimmed = m.trim();
-            st.store.settings.relay.mobile_base_url = if trimmed.is_empty() {
-              "https://lucaisgrowing.github.io/muse-switcher/mobile/".into()
-            } else {
-              trimmed.to_string()
-            };
-          }
-          st.notice = Some(if st.store.settings.relay.enabled {
-            "已开启手机互联（Muse Relay）".into()
-          } else {
-            "已关闭手机互联".into()
-          });
-          st.store.settings.relay.clone()
-        };
-        crate::relay::apply_relay_config(Arc::clone(self), app.clone(), cfg);
-        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
-      }
-
-      "testRelayEndpoint" => {
-        let raw_url = arg0
-          .as_str()
-          .map(|s| s.trim().to_string())
-          .filter(|s| !s.is_empty())
-          .unwrap_or_else(|| {
-            // fallback handled below if empty
-            String::new()
-          });
-        let target = if raw_url.is_empty() {
-          self.inner.lock().await.store.settings.relay.relay_url.clone()
-        } else {
-          raw_url
-        };
-        Ok(crate::relay::test_relay_endpoint(&target).await)
-      }
-
-      "resetRelaySecrets" => {
-        let cfg = {
-          let mut st = self.inner.lock().await;
-          st.store.settings.relay.token = generate_random_hex(16);
-          st.store.settings.relay.room_id = generate_random_hex(12);
-          st.store.settings.relay.e2ee_key = generate_relay_e2ee_key();
-          st.notice = Some("已重置配对密钥，旧设备需重新扫码配对".into());
-          st.store.settings.relay.clone()
-        };
-        crate::relay::apply_relay_config(Arc::clone(self), app.clone(), cfg);
-        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
       "injectTextToActiveMuse" => {
@@ -3900,796 +3842,4 @@ impl AppManager {
     None
   }
 
-  pub async fn set_relay_state(&self, app: &AppHandle, next: RelayState) {
-    {
-      let mut st = self.inner.lock().await;
-      st.relay_state = next;
-    }
-    self.emit_snapshot(app).await;
-  }
-
-  pub async fn update_relay_state<F>(&self, app: &AppHandle, f: F)
-  where
-    F: FnOnce(&mut RelayState),
-  {
-    {
-      let mut st = self.inner.lock().await;
-      f(&mut st.relay_state);
-    }
-    self.emit_snapshot(app).await;
-  }
-
-  pub async fn handle_relay_rpc(
-    self: &Arc<Self>,
-    app: &AppHandle,
-    method: &str,
-    params: Value,
-  ) -> Result<Value, String> {
-    match method {
-      "relay.snapshot" => {
-        let st = self.inner.lock().await;
-        let acc_list: Vec<Value> = st
-          .store
-          .accounts
-          .iter()
-          .map(|acc| {
-            json!({
-              "id": acc.id,
-              "alias": acc.alias,
-              "email": acc.email,
-              "avatarUrl": acc.avatar_url,
-              "authState": acc.auth_state,
-              "botState": st.account_bot_states.get(&acc.id).cloned().unwrap_or_else(|| "idle".into()),
-              "quotaText": acc.quota_text,
-              "quotaPercent": acc.quota_percent,
-              "quotaDetail": acc.quota_detail,
-              "pinned": acc.pinned,
-              "tags": acc.tags,
-              "warm": st.warm_pool.get(&acc.id).map(|w| w.ready).unwrap_or(false),
-            })
-          })
-          .collect();
-        let grp_list: Vec<Value> = st
-          .store
-          .group_chats
-          .iter()
-          .map(|g| {
-            let members: Vec<Value> = g
-              .members
-              .iter()
-              .map(|m| {
-                let name = if m.kind == "muse" {
-                  st.store.accounts.iter().find(|a| a.id == m.id).map(|a| a.alias.clone()).unwrap_or_else(|| "Muse".into())
-                } else {
-                  st.store.external_agents.iter().find(|e| e.id == m.id).map(|e| e.name.clone()).unwrap_or_else(|| m.id.clone())
-                };
-                json!({ "kind": m.kind, "id": m.id, "name": name })
-              })
-              .collect();
-            let last_preview: String = g
-              .messages
-              .last()
-              .map(|m| m.content.trim().chars().take(80).collect())
-              .unwrap_or_default();
-            json!({
-              "id": g.id,
-              "name": g.name,
-              "workflowMode": g.workflow_mode,
-              "members": members,
-              "messageCount": g.messages.len(),
-              "lastPreview": last_preview,
-            })
-          })
-          .collect();
-        let qp_list: Vec<Value> = st
-          .store
-          .quick_prompts
-          .iter()
-          .map(|qp| json!({ "id": qp.id, "label": qp.label, "content": qp.content }))
-          .collect();
-        let host_name = std::env::var("COMPUTERNAME")
-          .or_else(|_| std::env::var("HOSTNAME"))
-          .unwrap_or_else(|_| "Windows PC".into());
-        Ok(json!({
-          "hostName": host_name,
-          "platform": "win32",
-          "appVersion": st.update_state.current_version,
-          "activeAccountId": st.active_account_id,
-          "accounts": acc_list,
-          "groups": grp_list,
-          "quickPrompts": qp_list,
-          "ts": now_ms(),
-        }))
-      }
-
-      "relay.getChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let label = self.ensure_account_view(app, acc_id, false).await?;
-        for _ in 0..24 {
-          let ready = self.inner.lock().await.warm_pool.get(acc_id).map(|e| e.ready).unwrap_or(false);
-          if ready {
-            break;
-          }
-          tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
-        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
-        let mut obj = json!({});
-        for attempt in 0..6 {
-          obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
-            .await
-            .unwrap_or_else(|| json!({}));
-          let has_msgs = obj.get("messages").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
-          let has_comp = obj.get("hasComposer").and_then(|v| v.as_bool()).unwrap_or(false);
-          let body_len = obj.get("bodyLen").and_then(|v| v.as_u64()).unwrap_or(0);
-          if has_msgs || (has_comp && body_len >= 80 && attempt >= 2) {
-            break;
-          }
-          if attempt < 5 {
-            tokio::time::sleep(Duration::from_millis(450)).await;
-          }
-        }
-        let bot_state = self
-          .inner
-          .lock()
-          .await
-          .account_bot_states
-          .get(acc_id)
-          .cloned()
-          .unwrap_or_else(|| "idle".into());
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        Ok(json!({
-          "accountId": acc_id,
-          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
-          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
-          "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
-          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
-        }))
-      }
-
-      "relay.loadEarlierChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
-        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
-        let _ = Self::eval_json(&wv, muse_scripts::RELAY_SCROLL_EARLIER_JS).await;
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        let obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let bot_state = self
-          .inner
-          .lock()
-          .await
-          .account_bot_states
-          .get(acc_id)
-          .cloned()
-          .unwrap_or_else(|| "idle".into());
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        Ok(json!({
-          "accountId": acc_id,
-          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
-          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
-          "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
-          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
-        }))
-      }
-
-      "relay.sendChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
-        if text.is_empty() {
-          return Err("消息内容不能为空".into());
-        }
-        let label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
-        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
-        let overrides = self.inner.lock().await.store.site_adapter_overrides.clone();
-        let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
-        let adapter = resolve_adapter_for_host(&overrides, &host);
-        let job_id = format!("relay_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, text);
-        let mut ok_sent = false;
-        let mut last_err = "发送失败，请确认账号已登录且页面加载完成".to_string();
-        for attempt in 0..8 {
-          if let Some(v) = Self::eval_json(&wv, &send_js).await {
-            if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-              ok_sent = true;
-              break;
-            }
-            let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            if let Some(e) = v.get("error").and_then(|s| s.as_str()) {
-              last_err = e.to_string();
-            }
-            if st != "no_composer" && st != "retry_soon" {
-              break;
-            }
-          }
-          if attempt < 7 {
-            tokio::time::sleep(Duration::from_millis(450)).await;
-          }
-        }
-        if !ok_sent {
-          return Err(last_err);
-        }
-        {
-          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
-        }
-        self.emit_snapshot(app).await;
-        Ok(json!({ "sent": true, "accountId": acc_id }))
-      }
-
-      "relay.newChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let label = self.ensure_account_view(app, acc_id, false).await?;
-        if let Some(wv) = app.get_webview(&label) {
-          let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
-        }
-        Ok(json!({ "ok": true }))
-      }
-
-      "relay.listThreads" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
-        let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let need_open = obj
-          .get("threads")
-          .and_then(|v| v.as_array())
-          .map(|a| a.is_empty() || (a.len() == 1 && a[0].get("isSideChat").and_then(|b| b.as_bool()) != Some(true)))
-          .unwrap_or(true);
-        if need_open {
-          if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await {
-            if op.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
-              tokio::time::sleep(Duration::from_millis(550)).await;
-              if let Some(o2) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
-                obj = o2;
-              }
-              if obj.get("threads").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if let Some(o3) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
-                  obj = o3;
-                }
-              }
-            }
-          }
-        }
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        Ok(json!({
-          "accountId": acc_id,
-          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
-          "threads": obj.get("threads").cloned().unwrap_or_else(|| json!([])),
-          "sideChats": obj.get("sideChats").cloned().unwrap_or_else(|| json!([])),
-          "spaces": obj.get("spaces").cloned().unwrap_or_else(|| json!([])),
-          "navTabs": obj.get("navTabs").cloned().unwrap_or_else(|| json!([])),
-          "newSideChatLabel": obj.get("newSideChatLabel").and_then(|v| v.as_str()).unwrap_or(""),
-          "newSpaceLabel": obj.get("newSpaceLabel").and_then(|v| v.as_str()).unwrap_or(""),
-        }))
-      }
-
-      "relay.listSpaces" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
-        let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let mut empty_spaces = obj.get("spaces").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true);
-        if empty_spaces {
-          let clicked_sp = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SPACES_JS)
-            .await
-            .and_then(|v| v.get("clicked").and_then(|b| b.as_bool()))
-            .unwrap_or(false);
-          if clicked_sp {
-            tokio::time::sleep(Duration::from_millis(550)).await;
-            if let Some(o2) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
-              obj = o2;
-              empty_spaces = obj.get("spaces").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true);
-            }
-          }
-        }
-        if empty_spaces {
-          let clicked_side = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS)
-            .await
-            .and_then(|v| v.get("clicked").and_then(|b| b.as_bool()))
-            .unwrap_or(false);
-          if clicked_side {
-            tokio::time::sleep(Duration::from_millis(550)).await;
-            if let Some(o3) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
-              obj = o3;
-            }
-          }
-        }
-        let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        Ok(json!({
-          "accountId": acc_id,
-          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("空间"),
-          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "spaces": obj.get("spaces").cloned().unwrap_or_else(|| json!([])),
-          "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
-          "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
-          "navTabs": obj.get("navTabs").cloned().or_else(|| view_obj.get("navTabs").cloned()).unwrap_or_else(|| json!([])),
-          "newSpaceLabel": obj.get("newSpaceLabel").and_then(|v| v.as_str()).unwrap_or(""),
-          "summaryText": view_obj.get("summaryText").and_then(|v| v.as_str()).unwrap_or(""),
-          "hasIframe": view_obj.get("hasIframe").and_then(|v| v.as_bool()).unwrap_or(false),
-        }))
-      }
-
-      "relay.openSpace" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let href = params.get("href").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
-        if href.is_some() || label_txt.is_some() {
-          let click_js = muse_scripts::build_relay_click_item_js(href, label_txt);
-          let mut ok_click = Self::eval_json(&wv, &click_js)
-            .await
-            .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
-            .unwrap_or(false);
-          if !ok_click {
-            let clicked_sp = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SPACES_JS)
-              .await
-              .and_then(|v| v.get("clicked").and_then(|b| b.as_bool()))
-              .unwrap_or(false);
-            if !clicked_sp {
-              let _ = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            ok_click = Self::eval_json(&wv, &click_js)
-              .await
-              .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
-              .unwrap_or(false);
-          }
-          if !ok_click {
-            if let Some(h) = href {
-              if let Ok(u) = Url::parse(h) {
-                if let Some(host) = u.host_str() {
-                  if host == "muse.ai" || host.ends_with(".muse.ai") {
-                    let _ = wv.navigate(u);
-                  }
-                }
-              }
-            }
-          }
-          tokio::time::sleep(Duration::from_millis(700)).await;
-        } else {
-          tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        let mut html_obj = json!({});
-        for attempt in 0..8 {
-          if let Some(o) = Self::eval_json(&wv, muse_scripts::RELAY_CAPTURE_SPACE_HTML_JS).await {
-            html_obj = o;
-            let tlen = html_obj.get("textLen").and_then(|v| v.as_u64()).unwrap_or(0);
-            if tlen >= 25 && attempt >= 1 {
-              break;
-            }
-          }
-          if attempt < 7 {
-            tokio::time::sleep(Duration::from_millis(450)).await;
-          }
-        }
-        let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let chat_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        let title_str = label_txt
-          .or_else(|| view_obj.get("title").and_then(|v| v.as_str()))
-          .unwrap_or("空间");
-        let summary_str = html_obj
-          .get("summaryText")
-          .and_then(|v| v.as_str())
-          .filter(|s| !s.is_empty())
-          .or_else(|| view_obj.get("summaryText").and_then(|v| v.as_str()))
-          .unwrap_or("");
-        Ok(json!({
-          "accountId": acc_id,
-          "title": title_str,
-          "url": view_obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "tabs": view_obj.get("tabs").cloned().unwrap_or_else(|| json!([])),
-          "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
-          "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
-          "summaryText": summary_str,
-          "spaceHtml": html_obj.get("html").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceCss": html_obj.get("css").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceLinks": html_obj.get("links").cloned().unwrap_or_else(|| json!([])),
-          "spaceBaseUrl": html_obj.get("baseUrl").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "spaceHtmlClass": html_obj.get("htmlClass").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceHtmlTheme": html_obj.get("htmlTheme").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceHtmlStyle": html_obj.get("htmlStyle").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceIsFullDoc": html_obj.get("isFullDoc").and_then(|v| v.as_bool()).unwrap_or(false),
-          "visibleTextLen": html_obj.get("visibleTextLen").and_then(|v| v.as_u64()).unwrap_or(0),
-          "spaceBg": html_obj.get("bodyBg").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceColor": html_obj.get("bodyColor").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceSource": html_obj.get("sourceKind").and_then(|v| v.as_str()).unwrap_or("main"),
-          "hasIframe": view_obj.get("hasIframe").and_then(|v| v.as_bool()).unwrap_or(false),
-          "hasCrossOriginIframe": view_obj.get("hasCrossOriginIframe").and_then(|v| v.as_bool()).unwrap_or(false),
-          "cropRect": view_obj.get("cropRect").cloned().unwrap_or(serde_json::Value::Null),
-          "hasComposer": chat_obj.get("hasComposer").and_then(|v| v.as_bool()).unwrap_or(false),
-          "isGenerating": chat_obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(false),
-          "messages": chat_obj.get("messages").cloned().unwrap_or_else(|| json!([])),
-        }))
-      }
-
-      "relay.interactSpace" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("refresh").to_lowercase();
-        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
-        let crop = params.get("cropRect");
-        let cx = crop.and_then(|c| c.get("x")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let cy = crop.and_then(|c| c.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let cw = crop.and_then(|c| c.get("w")).and_then(|v| v.as_f64()).unwrap_or(900.0);
-        let ch = crop.and_then(|c| c.get("h")).and_then(|v| v.as_f64()).unwrap_or(700.0);
-        if action == "clickact" {
-          let act_id = params.get("actId").and_then(|v| v.as_str()).unwrap_or("");
-          let act_lbl = params.get("label").and_then(|v| v.as_str()).unwrap_or("");
-          let js = muse_scripts::build_relay_click_act_js(act_id, act_lbl);
-          let _ = Self::eval_json(&wv, &js).await;
-          tokio::time::sleep(Duration::from_millis(600)).await;
-        } else if action == "tap" {
-          let rx = params.get("rx").and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0);
-          let ry = params.get("ry").and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0);
-          let js = muse_scripts::build_relay_tap_point_js(cx + rx * cw, cy + ry * ch);
-          let _ = Self::eval_json(&wv, &js).await;
-          tokio::time::sleep(Duration::from_millis(550)).await;
-        } else if action == "scroll" {
-          let dy = params.get("deltaY").and_then(|v| v.as_f64()).unwrap_or(420.0);
-          let js = muse_scripts::build_relay_scroll_space_js(cx + cw * 0.5, cy + ch * 0.5, dy);
-          let _ = Self::eval_json(&wv, &js).await;
-          tokio::time::sleep(Duration::from_millis(350)).await;
-        } else {
-          tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        let html_obj = Self::eval_json(&wv, muse_scripts::RELAY_CAPTURE_SPACE_HTML_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let chat_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        let title_str = params
-          .get("title")
-          .and_then(|v| v.as_str())
-          .filter(|s| !s.trim().is_empty())
-          .or_else(|| view_obj.get("title").and_then(|v| v.as_str()))
-          .unwrap_or("空间");
-        let summary_str = html_obj
-          .get("summaryText")
-          .and_then(|v| v.as_str())
-          .filter(|s| !s.is_empty())
-          .or_else(|| view_obj.get("summaryText").and_then(|v| v.as_str()))
-          .unwrap_or("");
-        Ok(json!({
-          "accountId": acc_id,
-          "title": title_str,
-          "url": view_obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "tabs": view_obj.get("tabs").cloned().unwrap_or_else(|| json!([])),
-          "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
-          "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
-          "summaryText": summary_str,
-          "spaceHtml": html_obj.get("html").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceCss": html_obj.get("css").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceLinks": html_obj.get("links").cloned().unwrap_or_else(|| json!([])),
-          "spaceBaseUrl": html_obj.get("baseUrl").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "spaceHtmlClass": html_obj.get("htmlClass").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceHtmlTheme": html_obj.get("htmlTheme").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceHtmlStyle": html_obj.get("htmlStyle").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceIsFullDoc": html_obj.get("isFullDoc").and_then(|v| v.as_bool()).unwrap_or(false),
-          "visibleTextLen": html_obj.get("visibleTextLen").and_then(|v| v.as_u64()).unwrap_or(0),
-          "spaceBg": html_obj.get("bodyBg").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceColor": html_obj.get("bodyColor").and_then(|v| v.as_str()).unwrap_or(""),
-          "spaceSource": html_obj.get("sourceKind").and_then(|v| v.as_str()).unwrap_or("main"),
-          "hasIframe": view_obj.get("hasIframe").and_then(|v| v.as_bool()).unwrap_or(false),
-          "hasCrossOriginIframe": view_obj.get("hasCrossOriginIframe").and_then(|v| v.as_bool()).unwrap_or(false),
-          "cropRect": view_obj.get("cropRect").cloned().unwrap_or(serde_json::Value::Null),
-          "hasComposer": chat_obj.get("hasComposer").and_then(|v| v.as_bool()).unwrap_or(false),
-          "isGenerating": chat_obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(false),
-          "messages": chat_obj.get("messages").cloned().unwrap_or_else(|| json!([])),
-        }))
-      }
-
-      "relay.selectThread" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let href = params.get("href").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
-        let click_js = muse_scripts::build_relay_click_item_js(href, label_txt);
-        let mut ok_click = Self::eval_json(&wv, &click_js)
-          .await
-          .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
-          .unwrap_or(false);
-        if !ok_click {
-          if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await {
-            if op.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
-              tokio::time::sleep(Duration::from_millis(500)).await;
-              ok_click = Self::eval_json(&wv, &click_js)
-                .await
-                .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
-                .unwrap_or(false);
-            }
-          }
-        }
-        if !ok_click {
-          if let Some(h) = href {
-            if let Ok(u) = Url::parse(h) {
-              if let Some(host) = u.host_str() {
-                if host == "muse.ai" || host.ends_with(".muse.ai") {
-                  let _ = wv.navigate(u);
-                }
-              }
-            }
-          }
-        }
-        tokio::time::sleep(Duration::from_millis(850)).await;
-        let obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        let bot_state = self.inner.lock().await.account_bot_states.get(acc_id).cloned().unwrap_or_else(|| "idle".into());
-        Ok(json!({
-          "accountId": acc_id,
-          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
-          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
-          "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
-          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
-        }))
-      }
-
-      "relay.navigateSection" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let section = params.get("section").and_then(|v| v.as_str()).unwrap_or("spaces").to_lowercase();
-        let custom_url = params.get("url").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let click_label = params.get("clickLabel").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-
-        if section == "focusdesktop" {
-          {
-            let mut st = self.inner.lock().await;
-            st.active_account_id = Some(acc_id.to_string());
-            st.store.last_active_account_id = Some(acc_id.to_string());
-            st.active_section = "accounts".into();
-          }
-          let _ = self.ensure_account_view(app, acc_id, true).await;
-          let _ = self.persist_and_emit(app).await;
-          return Ok(json!({ "ok": true, "section": section }));
-        }
-
-        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
-        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
-        let cur_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
-        match section.as_str() {
-          "reload" => {
-            let _ = wv.eval("location.reload();");
-            tokio::time::sleep(Duration::from_millis(900)).await;
-          }
-          "chat" => {
-            let _ = Self::eval_json(&wv, muse_scripts::RELAY_CLOSE_OVERLAY_JS).await;
-            if cur_url.contains("/spaces") || cur_url.contains("/settings") {
-              let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
-              tokio::time::sleep(Duration::from_millis(850)).await;
-            }
-          }
-          "spaces" => {
-            let _ = Self::eval_json(&wv, muse_scripts::RELAY_CLOSE_OVERLAY_JS).await;
-            if !cur_url.contains("/spaces") {
-              let js = muse_scripts::build_relay_click_item_js(Some("https://muse.ai/spaces"), Some("Spaces"));
-              let _ = Self::eval_json(&wv, &js).await;
-              tokio::time::sleep(Duration::from_millis(900)).await;
-            }
-          }
-          "settings" => {
-            if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_MUSE_SETTINGS_JS).await {
-              if op.get("needsSecondClick").and_then(|v| v.as_bool()) == Some(true) {
-                tokio::time::sleep(Duration::from_millis(420)).await;
-                let ok1 = Self::eval_json(&wv, &muse_scripts::build_relay_click_item_js(None, Some("设置")))
-                  .await
-                  .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
-                  .unwrap_or(false);
-                if !ok1 {
-                  let _ = Self::eval_json(&wv, &muse_scripts::build_relay_click_item_js(None, Some("Settings"))).await;
-                }
-              }
-            }
-            tokio::time::sleep(Duration::from_millis(750)).await;
-          }
-          "openitem" => {
-            let js = muse_scripts::build_relay_click_item_js(custom_url, click_label);
-            let _ = Self::eval_json(&wv, &js).await;
-            tokio::time::sleep(Duration::from_millis(700)).await;
-          }
-          _ => {
-            if let Some(u_str) = custom_url {
-              if let Ok(u) = Url::parse(u_str) {
-                if let Some(host) = u.host_str() {
-                  if host == "muse.ai" || host.ends_with(".muse.ai") {
-                    let _ = wv.navigate(u);
-                    tokio::time::sleep(Duration::from_millis(850)).await;
-                  }
-                }
-              }
-            }
-          }
-        }
-        let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
-          .await
-          .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        Ok(json!({
-          "accountId": acc_id,
-          "section": section,
-          "isDialog": view_obj.get("isDialog").and_then(|v| v.as_bool()).unwrap_or(false),
-          "title": view_obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
-          "url": view_obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
-          "tabs": view_obj.get("tabs").cloned().unwrap_or_else(|| json!([])),
-          "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
-          "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
-          "navTabs": view_obj.get("navTabs").cloned().unwrap_or_else(|| json!([])),
-          "summaryText": view_obj.get("summaryText").and_then(|v| v.as_str()).unwrap_or(""),
-        }))
-      }
-
-      "relay.approvePending" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let label = self
-          .inner
-          .lock()
-          .await
-          .warm_pool
-          .get(acc_id)
-          .map(|e| e.webview_label.clone())
-          .ok_or("该账号尚未预热")?;
-        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
-        let obj = Self::eval_json(&wv, muse_scripts::RELAY_APPROVE_PENDING_JS)
-          .await
-          .unwrap_or_else(|| json!({ "ok": true, "approved": false }));
-        if obj.get("approved").and_then(|v| v.as_bool()) == Some(true) {
-          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
-          self.emit_snapshot(app).await;
-        }
-        Ok(obj)
-      }
-
-      "relay.switchBest" => {
-        let current_id = params.get("currentAccountId").and_then(|v| v.as_str()).map(String::from);
-        let handoff = params.get("handoff").and_then(|v| v.as_bool()).unwrap_or(false);
-        let best = {
-          let st = self.inner.lock().await;
-          let mut cands: Vec<MuseAccountRecord> = st
-            .store
-            .accounts
-            .iter()
-            .filter(|a| a.auth_state != "logged_out" && (!handoff || Some(a.id.as_str()) != current_id.as_deref()))
-            .cloned()
-            .collect();
-          cands.sort_by(|a, b| {
-            let qa = evaluate_account_quota(a);
-            let qb = evaluate_account_quota(b);
-            qa.depleted
-              .cmp(&qb.depleted)
-              .then(qa.tier.cmp(&qb.tier))
-              .then(qa.effective_used_percent.cmp(&qb.effective_used_percent))
-          });
-          cands.into_iter().next().or_else(|| st.store.accounts.first().cloned())
-        }
-        .ok_or("暂无可用账号")?;
-
-        if handoff {
-          if let Some(src_id) = current_id {
-            let src_label = self.inner.lock().await.warm_pool.get(&src_id).map(|e| e.webview_label.clone());
-            if let Some(lbl) = src_label {
-              if let Some(src_wv) = app.get_webview(&lbl) {
-                if let Some(obj) = Self::eval_json(&src_wv, muse_scripts::RELAY_READ_CHAT_JS).await {
-                  if let Some(arr) = obj.get("messages").and_then(|v| v.as_array()) {
-                    let start = arr.len().saturating_sub(6);
-                    let tail: Vec<String> = arr[start..]
-                      .iter()
-                      .map(|m| {
-                        let role = if m.get("role").and_then(|v| v.as_str()) == Some("user") { "用户" } else { "Muse" };
-                        let txt: String = m.get("content").and_then(|v| v.as_str()).unwrap_or("").chars().take(600).collect();
-                        format!("[{role}] {txt}")
-                      })
-                      .collect();
-                    if !tail.is_empty() {
-                      let prompt = format!(
-                        "以下是我在上一个账号刚聊到一半的对话背景，请直接衔接继续：\n\n{}\n\n请先确认已理解上下文，准备继续下一步。",
-                        tail.join("\n")
-                      );
-                      if let Ok(dest_lbl) = self.ensure_account_view(app, &best.id, false).await {
-                        if let Some(dest_wv) = app.get_webview(&dest_lbl) {
-                          let js = muse_scripts::build_inject_composer_js(&prompt, false);
-                          let _ = Self::eval_json(&dest_wv, &js).await;
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        } else {
-          let _ = self.ensure_account_view(app, &best.id, false).await;
-        }
-        Ok(json!({ "accountId": best.id, "alias": best.alias }))
-      }
-
-      "relay.getGroup" => {
-        let gid = params.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?;
-        let st = self.inner.lock().await;
-        let g = st.store.group_chats.iter().find(|x| x.id == gid).ok_or("群聊不存在")?;
-        let members: Vec<Value> = g
-          .members
-          .iter()
-          .map(|m| {
-            let name = if m.kind == "muse" {
-              st.store.accounts.iter().find(|a| a.id == m.id).map(|a| a.alias.clone()).unwrap_or_else(|| "Muse".into())
-            } else {
-              st.store.external_agents.iter().find(|e| e.id == m.id).map(|e| e.name.clone()).unwrap_or_else(|| m.id.clone())
-            };
-            json!({ "kind": m.kind, "id": m.id, "name": name })
-          })
-          .collect();
-        let start = g.messages.len().saturating_sub(80);
-        let msgs: Vec<Value> = g.messages[start..]
-          .iter()
-          .map(|m| {
-            json!({
-              "id": m.id,
-              "role": m.role,
-              "senderName": m.sender_name,
-              "content": m.content,
-              "status": m.status,
-              "error": m.error,
-              "createdAtMs": m.created_at_ms,
-            })
-          })
-          .collect();
-        Ok(json!({
-          "id": g.id,
-          "name": g.name,
-          "workflowMode": g.workflow_mode,
-          "members": members,
-          "messageCount": g.messages.len(),
-          "lastPreview": "",
-          "messages": msgs,
-        }))
-      }
-
-      "relay.sendGroup" => {
-        let gid = params.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?;
-        let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
-        if text.is_empty() {
-          return Err("消息内容不能为空".into());
-        }
-        let payload = json!({ "groupId": gid, "content": text });
-        let _ = Box::pin(self.dispatch(app, "sendGroupMessage", vec![payload])).await?;
-        Ok(json!({ "ok": true }))
-      }
-
-      "relay.refreshQuota" => {
-        let ids: Vec<String> = self.inner.lock().await.warm_pool.keys().cloned().collect();
-        for id in ids {
-          self.probe_account_view(app, &id).await;
-        }
-        Ok(json!({ "ok": true }))
-      }
-
-      _ => Err(format!("未知 Relay 指令：{method}")),
-    }
-  }
 }

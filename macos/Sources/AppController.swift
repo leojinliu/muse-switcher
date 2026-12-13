@@ -535,7 +535,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     setupNotifications()
     setupMainWindow()
     startTimers()
-    setupRelayService()
+    // Mobile Relay removed: service is never started.
 
     if let accId = activeAccountId {
       Task { @MainActor in
