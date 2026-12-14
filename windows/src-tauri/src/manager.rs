@@ -34,6 +34,35 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
 use tokio::sync::Mutex;
 use url::Url;
 
+// Only scan_account owns this log, under SCAN. Do not serialize scan replies,
+// account records, WebView errors or unfiltered URLs here.
+struct ScanLog {
+  file: fs::File,
+  account: String,
+  started: std::time::Instant,
+}
+
+impl ScanLog {
+  fn open(base: &std::path::Path, id: &str) -> Result<Self,String> {
+    use sha2::{Digest, Sha256};
+    let path = base.join("debug.log");
+    if path.metadata().is_ok_and(|m| m.len() >= 10 * 1024 * 1024) {
+      let _ = fs::rename(&path, base.join("debug.log.1"));
+    }
+    let file = fs::OpenOptions::new().create(true).append(true).open(path)
+      .map_err(|_| "无法打开 debug.log，请检查数据目录权限".to_owned())?;
+    let account = format!("{:x}", Sha256::digest(id.as_bytes()))[..12].to_owned();
+    Ok(Self { file, account, started: std::time::Instant::now() })
+  }
+
+  fn event(&mut self, action: &str, event: &str, details: Value) {
+    use std::io::Write;
+    let line = json!({"timeMs":now_ms(),"account":self.account,"action":action,
+      "elapsedMs":self.started.elapsed().as_millis(),"event":event,"details":details});
+    if writeln!(self.file, "{line}").is_err() { eprintln!("debug.log write failed"); }
+  }
+}
+
 const SIDEBAR_WIDTH: f64 = 284.0;
 const TOP_BAR_HEIGHT: f64 = 44.0;
 const ACCOUNT_SUBBAR_HEIGHT: f64 = 44.0;
@@ -668,20 +697,32 @@ impl AppManager {
     Self::apply_layout_locked(app, &mut st);
   }
 
-  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, seconds: u64) -> Result<Value,String> {
-    let js = format!("({})({})", include_str!("history.js"), json!({"action":action,"path":path}));
-    let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
+  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, seconds: u64, log: &mut ScanLog) -> Result<Value,String> {
+    let js = format!("({})({})", include_str!("history.js"), json!({"action":action,"path":path,"debug":true}));
+    let start = tokio::time::Instant::now();
+    let until = start + Duration::from_secs(seconds);
     let mut stage = "页面未响应".to_owned();
     while tokio::time::Instant::now() < until {
       tokio::time::sleep(Duration::from_millis(500)).await;
-      if let Some(reply) = Self::eval_json(wv, &js).await {
-        if !reply["data"].is_null() { return Ok(reply); }
+      let response = Self::eval_json(wv, &js).await;
+      let waited = start.elapsed().as_millis();
+      if let Some(mut reply) = response.filter(Value::is_object) {
+        let done = !reply["data"].is_null();
+        let snapshot = reply["debug"].take();
+        if !snapshot.is_null() || done || reply["waiting"] != true {
+          log.event(action, if done {"ready"} else {"probe"}, json!({"waitMs":waited,
+            "stage":reply["error"],"page":snapshot,"rows":reply["data"].as_array().map(Vec::len)}));
+        }
+        if done { return Ok(reply); }
         if let Some(error) = reply["error"].as_str() {
           stage = error.to_owned();
           if reply["waiting"] != true { return Err(stage); }
         }
+      } else {
+        log.event(action,"noResponse",json!({"waitMs":waited}));
       }
     }
+    log.event(action,"timeout",json!({"waitMs":start.elapsed().as_millis(),"stage":stage}));
     Err(format!("{action} · {stage} · 超时"))
   }
 
@@ -690,11 +731,19 @@ impl AppManager {
   async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
     static SCAN: Mutex<()> = Mutex::const_new(());
     let _guard = SCAN.lock().await;
-    let (acc, dir) = {
+    let (acc, dir, base) = {
       let st = self.inner.lock().await;
       let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?.clone();
-      (acc, st.user_data_dir.join("profiles").join(id))
+      (acc, st.user_data_dir.join("profiles").join(id), st.user_data_dir.clone())
     };
+    let mut log = ScanLog::open(&base, id)?;
+    log.event(action, "start", Value::Null);
+    let result = self.scan_view(app, acc, dir, action, &mut log).await;
+    log.event(action, if result.is_ok() {"finish"} else {"failed"}, Value::Null);
+    result
+  }
+
+  async fn scan_view(&self, app: &AppHandle, acc: MuseAccountRecord, dir: PathBuf, action: &str, log: &mut ScanLog) -> Result<Value,String> {
     let mut url = Url::parse(acc.url.as_deref().unwrap_or("https://muse.ai/").trim()).map_err(|_| "账号网址无效")?;
     if url.scheme() != "https" || !url.host_str().is_some_and(|h| h=="muse.ai" || h.ends_with(".muse.ai")) {
       return Err("不是 Muse 账号".into());
@@ -702,6 +751,11 @@ impl AppManager {
     url.set_query(None);
     url.set_fragment(None);
     url.set_path(if action=="spaces" { "/spaces" } else { "/" });
+    let host = match url.host_str() {
+      Some(h @ ("muse.ai" | "www.muse.ai" | "app.muse.ai")) => h,
+      _ => "*.muse.ai",
+    }.to_owned();
+    log.event(action,"navigate",json!({"before":"about:blank","target":format!("https://{host}{}",url.path())}));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut builder = tauri::webview::WebviewBuilder::new(
       format!("scan-{}",uuid::Uuid::new_v4()),tauri::WebviewUrl::External(url.clone()),
@@ -717,7 +771,7 @@ impl AppManager {
     ).map_err(|e| format!("创建后台视图失败：{e}"))?;
     let _ = wv.hide();
     let result = async {
-      let mut reply = Self::wait_for_dom(&wv,action,"",45).await?;
+      let mut reply = Self::wait_for_dom(&wv,action,"",90,log).await?;
       if action != "history" { return Ok(reply); }
       let mut warnings = Vec::new();
       if let Some(s) = reply["warning"].as_str().filter(|s| !s.is_empty()) { warnings.push(s.to_owned()); }
@@ -729,8 +783,13 @@ impl AppManager {
         if tokio::time::Instant::now() >= until { warnings.push("正文抓取达到 5 分钟上限".into()); break; }
         let path = row["path"].as_str().ok_or("缺少对话链接")?.to_owned();
         url.set_path(&path);
-        if let Err(e) = wv.navigate(url.clone()) { first_error.get_or_insert(e.to_string()); continue; }
-        match Self::wait_for_dom(&wv,"detail",&path,18).await {
+        log.event("detail","navigate",json!({"target":format!("https://{host}/:conversation/:id")}));
+        if let Err(e) = wv.navigate(url.clone()) {
+          log.event("detail","navigateFailed",Value::Null);
+          first_error.get_or_insert(e.to_string());
+          continue;
+        }
+        match Self::wait_for_dom(&wv,"detail",&path,30,log).await {
           Ok(detail) => { row["body"] = detail["data"].clone(); found+=1; }
           Err(e) => { first_error.get_or_insert(e); }
         }

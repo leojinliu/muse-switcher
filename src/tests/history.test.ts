@@ -63,3 +63,18 @@ test('mail only clicks a matching navigation control',()=>{
   assert.equal(count,1);
   assert.match(scan('mail').error,/邮箱/);
 });
+
+test('scan diagnostics retain only UI labels, route templates and network status',()=>{
+  const href='https://muse.ai/spaces/privateId?token=privateToken#privateFragment';
+  const v=view('/spaces',[element('privateName','/spaces/privateId')]);
+  Object.assign(v.location,{href});
+  Object.assign(v.document,{title:'privateTitle'});
+  Object.assign(v.document.body,{innerText:'Spaces\nprivateBody\nkey=privateKey'});
+  const performance={getEntriesByType:()=>[{name:href,responseStatus:403}]};
+  const {debug}=runInNewContext(`(${script})({action:'spaces',debug:true})`,{...v,URL,window:{},performance});
+  assert.equal(debug.network[0].status,403);
+  assert.equal(debug.hrefs[0],'https://muse.ai/spaces/:id');
+  assert.equal(debug.counts['a[href]'],0);
+  assert.match(debug.body500,/Spaces/);
+  assert.doesNotMatch(JSON.stringify(debug),/private|token=|key=/);
+});

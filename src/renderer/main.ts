@@ -1932,6 +1932,7 @@ function renderSettingsStage(): string {
 
           <div class="panel-card">
             <div class="panel-card-title">本地数据目录</div>
+            ${isWinPlatform() ? '<button class="btn" id="btn-export-debug">导出调试日志</button> <span class="hint-text">复制 debug.log 路径（首次抓取后生成）</span>' : ''}
             <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
           </div>
         </div>
@@ -3031,6 +3032,11 @@ function bindEvents(): void {
 
   document.getElementById("btn-open-update-modal")?.addEventListener("click", () => {
     void openModal({ kind: "update" });
+  });
+  document.getElementById("btn-export-debug")?.addEventListener("click", () => {
+    if (!snapshot) return;
+    const path = snapshot.userDataDir + "\\debug.log";
+    void runAction(async () => { await navigator.clipboard.writeText(path); }, "已复制调试日志路径");
   });
   document.getElementById("btn-open-update-modal-settings")?.addEventListener("click", () => {
     void openModal({ kind: "update" });
