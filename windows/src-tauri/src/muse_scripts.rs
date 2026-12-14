@@ -328,6 +328,30 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         }
       };
 
+      const scanReadRefs = (src) => {
+        // Keep references from actual initial and lazy chunks. IDs change on deploy.
+        const readRef = /createServerReference\)?\(\s*["']([0-9a-f]{32,64})["'][^)]{0,400}?["']((?:list|get|fetch)[A-Za-z0-9_]{1,85}Action)["']\s*\)/g;
+        for (const [,id,name] of src.matchAll(readRef)) {
+          if (/Space|Schedul|Automat|Cron|Chat|Conversation|Thread|History|Message/i.test(name)) {
+            (window.__museReadRefs ??= new Map()).set(name,id);
+          }
+        }
+      };
+      // When initialization missed a chunk, scan cached Next script sources once.
+      if (isMuseHost) {
+        const scanned = new Set();
+        window.__museScanReadRefs = async () => {
+          for (const el of document.querySelectorAll('script[src*="/_next/static/"]')) {
+            if (!el.src || scanned.has(el.src) || new URL(el.src).origin !== location.origin) continue;
+            scanned.add(el.src);
+            try {
+              const resp = await origFetch.call(window, el.src, {cache:'force-cache', redirect:'error'});
+              if (resp.ok) scanReadRefs(await resp.text());
+            } catch (_) { scanned.delete(el.src); }
+          }
+        };
+      }
+
       const scanTpChunk = (chunk) => {
         if (!Array.isArray(chunk)) return;
         for (let i = 0; i < chunk.length; i++) {
@@ -345,6 +369,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
               if (mPre) window.__musePreloadModId = parseInt(mPre[1], 10);
             }
             if (src.includes('createServerReference')) {
+              scanReadRefs(src);
               const reProf = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"((?:fetch|get)(?:User|Account|Profile|Viewer|Settings|Email|Identity|Me|CurrentUser|HatchUser|HatchProfile|HatchSettings|HatchEmail)[A-Za-z0-9_]*Action)"\)/g;
               let mp;
               while ((mp = reProf.exec(src)) !== null) {

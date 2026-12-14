@@ -16,7 +16,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     invoke<T>('pageSearch', {id: g.id, action, ...extra});
 
   let building = false;
-  let summary = '已加载历史 · 增量';
+  let summary = '';
   let latest: ManagerSnapshot;
   const diagnostics:string[] = [];
   const failed = new Set<string>();
@@ -38,8 +38,6 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     diagnostics.length = 0;
     const btn = document.querySelector<HTMLButtonElement>('#build-history');
     if (btn) btn.disabled = true;
-    let successes = 0;
-    let count = 0;
     for (const [i,a] of accounts.entries()) {
       const key = profile(a);
       const label = `${i+1}/${accounts.length} ${a.alias}`;
@@ -48,16 +46,13 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       try {
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         const prior = await indexStore(key) ?? [];
-        stage = '读取页面状态和 DOM';
+        stage = '读取 Muse 历史';
         progress(`${label} · ${stage}`);
-        const {entries,accepted,bodies} = mergeHistory(await historyRequest(a.id,''), prior);
+        const {entries} = mergeHistory(await historyRequest(a.id,''), prior);
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         stage = '保存索引';
         await indexStore(key, entries);
-        diagnostics.push(`${a.alias} · 页面已加载 ${accepted} 条，含正文 ${bodies} 条，非全量`);
         failed.delete(key);
-        successes++;
-        count += entries.length;
       } catch (e) {
         failed.add(key);
         diagnostics.push(`${a.alias} · ${stage}: ${e}`);
@@ -66,8 +61,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       if (errors) errors.textContent = diagnostics.join('\n');
     }
     building = false;
-    progress(`${successes}/${accounts.length} 账号 · ${count} 对话` +
-      (successes < accounts.length ? ' · 失败账号降级为页面搜索' : ''));
+    progress('');
     if (term) search(latest);
     else render();
   }
@@ -172,6 +166,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
         groups = [];
         term = '';
         failed.clear();
+        diagnostics.length=0;
         progress('已清除本机索引');
         render();
       };

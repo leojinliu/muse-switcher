@@ -23,16 +23,17 @@ export async function indexStore(key:string, entries?:Entry[]):Promise<Entry[]|u
 type Reply = {error?:string; waiting?:boolean; data?:any; ok?:boolean};
 export async function historyRequest(id:string, path:string, jump=false, probe?:'unread'|'spaces'|'tasks'|'mail') {
   const action = jump ? 'jump' : probe ?? 'history';
-  const deadline = Date.now() + 15000;
+  const requestId=crypto.randomUUID();
+  const deadline = Date.now() + (action==='history'?120000:20000);
   let stage = '打开账号';
-  let retries = 0;
+  const discoveryDeadline=Date.now()+12000;
   while (Date.now() < deadline) {
-    const reply = await invoke<Reply>('museHistory', {id,action,path});
+    const reply = await invoke<Reply>('museHistory', {id,action,path,requestId});
     if (!reply) throw new Error('WebView 脚本无返回');
     if (reply.ok || reply.data != null) return reply.data;
     stage = reply.error || '页面无数据';
-    if (!reply.waiting || (stage.includes('无可识别记录') && ++retries >= 5)) throw new Error(stage);
+    if (!reply.waiting || (Date.now()>discoveryDeadline && /未发现只读|callServer 未就绪/.test(stage))) throw new Error(stage);
     await new Promise(resolve => setTimeout(resolve, 750));
   }
-  throw new Error(stage + '超时 (15s)');
+  throw new Error(stage + ' · 超时');
 }

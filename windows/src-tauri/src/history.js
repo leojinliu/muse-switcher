@@ -1,4 +1,4 @@
-({action, path}) => {
+({action, path, requestId}) => {
   if (location.protocol !== 'https:' || !/(^|\.)muse\.ai$/.test(location.hostname)) return {waiting:true, error:'未进入 Muse'};
   if (document.readyState === 'loading') return {waiting:true,error:'文档加载中'};
   if (action === 'jump') {
@@ -22,88 +22,100 @@
     else return {waiting:true,error:'未找到 Muse 个人邮箱入口，请先打开账号侧栏'};
     return {ok:true};
   }
-  const rows = new Map();
-  const space = /^\/spaces?\/[\w-]+\/?$/;
-  const chat = /^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/;
-  const clean = s => typeof s === 'string' ? s.trim() : '';
-  const current = chat.test(location.pathname) ? location.pathname : location.pathname === '/' ? '/' : '';
-  function text(v, depth=0) {
-    if (!v || depth>8) return '';
+  // WebView2 ExecuteScript returns synchronously. Poll a request-specific job,
+  // rather than returning a Promise or starting the same Action repeatedly.
+  const kinds = {
+    spaces: /^(?:Spaces|SpaceList)$/,
+    tasks: /^(?:ScheduledTasks|Schedules|ScheduledJobs|Automations|CronJobs|ScheduledTaskList)$/,
+    history: /^(?:(?:Side)?Chats|Conversations|Threads|ChatHistory|ConversationList|ChatList)$/,
+    detail: /^(?:Chat|SideChat|Conversation|Thread)(?:Messages|Details|ById)?$|^Messages$/
+  };
+  if (!Object.hasOwn(kinds,action) || action==='detail') return {error:'未知操作'};
+  const jobs = window.__museReadJobs ??= new Map();
+  const prior = jobs.get(action);
+  if (prior && prior.id===requestId) {
+    if (!prior.reply) return {waiting:true,error:prior.stage};
+    jobs.delete(action);
+    return prior.reply;
+  }
+  const modules = window.__museTp?.c;
+  let call;
+  for (const m of modules?.values?.() ?? []) {
+    if (typeof m?.exports?.callServer==='function') { call=m.exports.callServer; break; }
+  }
+  if (!call) return {waiting:true,error:'Next.js callServer 未就绪'};
+  const refs = window.__museReadRefs ?? new Map();
+  function find(kind) {
+    for (const [name,id] of refs) {
+      const noun = name.replace(/^(?:fetch|get|list)(?:My|User|All|Hatch|Viewer)?/,'').replace(/Action$/,'');
+      if (kinds[kind].test(noun)) return {name,id};
+    }
+  }
+  const list = find(action);
+  if (!list || (action==='history' && !find('detail'))) window.__museScanReadRefs?.();
+  if (!list) return {waiting:true,error:`${action} 未发现只读列表 Action；bundle 相关名称：${[...refs.keys()].slice(0,12).join(', ')||'无'}`};
+  const job = {id:requestId,stage:list.name};
+  jobs.set(action,job);
+  const fields = {spaces:['spaces'],tasks:['scheduledTasks','scheduled_tasks','schedules','tasks','automations','jobs'],
+    history:['conversations','chats','threads','sideChats'],detail:['messages','turns']};
+  async function pages(ref,kind,input) {
+    const result=[], seen=new Set();
+    let cursor;
+    do {
+      if (jobs.get(action)!==job || Date.now()-job.started>110000) throw Error('读取已中止');
+      job.stage=ref.name;
+      const res=await call(ref.id,[cursor==null?input:{...input,cursor}]);
+      if (!res || res.error || res.success===false || res.ok===false) {
+        const code=res?.status ?? res?.error?.code;
+        throw Error(`请求失败 ${/^[\w-]{1,40}$/.test(String(code??''))?code:'返回为空或被拒绝'}`);
+      }
+      let data=res.data ?? res.result ?? res;
+      if (kind==='detail') data=data.conversation ?? data.thread ?? data.chat ?? data;
+      const key=fields[kind].find(k=>data[k]!=null);
+      const group=key?data[key]:data;
+      const rows=Array.isArray(group)?group:group.items ?? group.nodes ?? group.edges;
+      if (!Array.isArray(rows)) throw Error('未识别列表结构');
+      for (const row of rows) result.push(row?.node ?? row);
+      const meta=group.pageInfo ?? data.pageInfo ?? data.pagination ?? data;
+      const more=meta.hasNextPage ?? meta.hasMore ?? meta.has_more;
+      cursor=more===false?null:meta.nextCursor ?? meta.next_cursor ?? (more?meta.endCursor:null);
+      if ((more && !cursor) || (cursor && seen.has(cursor))) throw Error('分页游标缺失或重复');
+      seen.add(cursor);
+    } while(cursor);
+    return result;
+  }
+  function text(v,depth=0) {
+    if (depth>10 || !v) return '';
+    if (typeof v==='string') return v.trim();
     if (Array.isArray(v)) return v.map(x=>text(x,depth+1)).filter(Boolean).join('\n');
-    if (typeof v !== 'object') return clean(v);
     return text(v.text ?? v.body ?? v.content ?? v.parts ?? v.message ?? v.value,depth+1);
   }
-  function add(r,field) {
-    if (!r || typeof r!=='object') return;
-    const id = r.id ?? r.spaceId ?? r.space_id ?? r.slug ?? r.conversationId ?? r.conversation_id ?? r.threadId ?? r.chatId;
-    const title = clean(r.title) || clean(r.name) || clean(r.label);
-    if (action==='tasks') {
-      const schedule = r.schedule ?? r.cron ?? r.recurrence ?? r.scheduled_at ?? r.next_run_at ?? r.nextRunAt ?? r.frequency;
-      if (!title || (!schedule && !/scheduledtasks|scheduled_tasks|schedules/i.test(field))) return;
-      const key = String(id ?? title+JSON.stringify(schedule));
-      rows.set(key,{id:key,title,schedule:typeof schedule==='object'?JSON.stringify(schedule):String(schedule??''),status:clean(r.status)||clean(r.state)});
-      return;
-    }
-    const fallback = id != null && /^[\w-]+$/.test(id) ? `${action==='spaces'?'/spaces':'/c'}/${id}` : '';
-    const link = r.path || r.url || r.permalink || r.href || fallback;
-    if (!link) return;
-    let u;
-    try { u = new URL(link, location.origin); } catch { return; }
-    if (u.origin!==location.origin) return;
-    const path = u.pathname.replace(/\/$/,'') || '/';
-    const prev = rows.get(path);
-    if (action==='spaces' && space.test(path)) {
-      rows.set(path,{path,title:title||prev?.title||path,icon:clean(r.emoji)||clean(r.icon)||clean(r.iconUrl)||prev?.icon});
-    } else if (action==='history' && (chat.test(path)||path==='/')) {
-      const body = text(r.messages ?? r.turns);
-      if (!body && !title) return;
-      rows.set(path,{path,title:title||prev?.title||'',body:body.length>(prev?.body.length||0)?body:prev?.body||''});
-    }
-  }
-  const fields = {spaces:/^(?:spaces|mySpaces|userSpaces)$/i,tasks:/^(?:scheduled_?tasks|schedules|tasks|automations|cronJobs)$/i,
-    history:/^(?:conversations?|chats?|threads?|sideChats|messages|turns)$/i}[action];
-  if (!fields) return {error:'未知页面操作'};
-  const seen = new WeakSet();
-  let budget = 40000;
-  function walk(v, depth=0, parent='') {
-    if (!v || typeof v!=='object' || seen.has(v) || depth>24 || --budget<0) return;
-    seen.add(v);
-    if (Array.isArray(v)) {
-      for (const item of v) { if (budget<0) break; walk(item,depth+1,parent); }
-      return;
-    }
-    for (const [k,x] of Object.entries(v)) {
-      if (fields.test(k) && x && typeof x==='object') {
-        const list = Array.isArray(x) ? x : x.items ?? x.nodes ?? x.edges ?? x.results ?? x.data ?? [x];
-        if (Array.isArray(list)) {
-          if (/^(messages|turns)$/i.test(k)) {
-            if (current && !/^(conversations?|chats?|threads?)$/i.test(parent)) add({path:current,messages:list},k);
-          } else for (const item of list) add(item?.node ?? item,k);
-        }
+  async function read() {
+    job.started=Date.now();
+    const rows=await pages(list,action,{});
+    const result=[];
+    for (const row of rows) {
+      if (!row || typeof row!=='object') throw Error('列表记录格式错误');
+      if (action!=='history') { result.push(row); continue; }
+      const id=row.id ?? row.conversationId ?? row.threadId ?? row.chatId;
+      const link=row.path || row.url || row.href || (id?`/c/${id}`:'');
+      const u=new URL(link,location.origin);
+      if (u.origin!==location.origin || !/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/.test(u.pathname)) throw Error('对话链接格式不支持');
+      let messages=row.messages ?? row.turns;
+      if (!Array.isArray(messages) || !messages.length || row.hasMoreMessages) {
+        const detail=find('detail');
+        if (!detail || !id) throw Error('缺少正文或未找到对话详情 Action');
+        const key=/Thread/.test(detail.name)?'threadId':/Chat/.test(detail.name)?'chatId':'conversationId';
+        messages=await pages(detail,'detail',{[key]:id});
       }
-      if (!/^(messages|turns|content|body|parts)$/i.test(k)) walk(x,depth+1,k);
+      const body=text(messages);
+      if (messages.length && !body) throw Error('无法解析正文');
+      result.push({path:u.pathname,title:row.title||row.name||'',body});
     }
+    return result;
   }
-  try {
-    for (const state of [window.__NEXT_DATA__,window.__INITIAL_STATE__,window.__PRELOADED_STATE__,window.__APOLLO_STATE__]) walk(state);
-    const parse = raw => { try { walk(JSON.parse(raw)); } catch {} };
-    for (const el of all('script[type="application/json"]')) parse(el.textContent);
-    // Flight records can span chunks; parse JSON only, never execute page scripts.
-    if (Array.isArray(window.__next_f)) {
-      const stream = window.__next_f.filter(x=>x?.[0]===1).map(x=>x[1]).join('');
-      for (const line of stream.split('\n')) parse(line.replace(/^[\da-f]+:[IJ]?/i,''));
-    }
-    if (action==='tasks') {
-      for (const el of all('[data-schedule], [data-cron], [data-testid*="scheduled-task" i], [class*="schedule" i] li, [data-testid*="schedule" i] [role="listitem"]')) {
-        const lines = clean(el.innerText).split('\n').map(clean).filter(Boolean);
-        const schedule = el.dataset.schedule || el.dataset.cron || lines.slice(1).find(s=>/每天|每日|每周|每月|每隔|每小时|定时|daily|weekly|monthly|hourly|cron|every\s|\d+:\d+/i.test(s));
-        if (lines.length<=8 && schedule) add({id:el.dataset.taskId,title:lines[0],schedule,status:lines.find(s=>/暂停|启用|active|paused|disabled/i.test(s))},'tasks');
-      }
-    } else {
-      for (const a of links) if ((action==='spaces'?space:chat).test(a.pathname)) add({path:a.pathname,title:a.innerText||a.title,icon:a.querySelector('img')?.src});
-      if (action==='history' && current) add({path:current,messages:all('[data-message-id], [data-message-author-role], user-query, model-response').map(el=>el.innerText)});
-    }
-  } catch (e) { return {error:`读取页面状态失败: ${e.message}`}; }
-  if (!rows.size) return {waiting:true,error:`${({spaces:'Spaces',tasks:'定时任务',history:'对话'})[action]}：页面状态和 DOM 均无可识别记录（为空或尚未加载）`};
-  return {data:[...rows.values()]};
+  read().then(data=>{job.reply={data};},e=>{
+    job.reply={error:`${job.stage} · ${String(e?.message||'调用失败').slice(0,140)}`};
+  });
+  return {waiting:true,error:job.stage};
 }

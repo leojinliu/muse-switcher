@@ -37,7 +37,7 @@ function notify(title:string) {
   if (snapshot?.settings.desktopNotifications !== false)
     void invoke('desktopNotice',title).catch(()=>showToast('Windows 通知发送失败',true));
 }
-const fourWay = createFourWay(render,notify);
+const fourWay = createFourWay(render,notify,()=>snapshot?.accounts ?? []);
 const unread = new Map<string,number>();
 async function checkUnread() {
   const state = snapshot;
@@ -603,7 +603,7 @@ function renderTopBar(): string {
           ${ICO.puzzle}
           <span>${t("navSkills", languagePref)}</span>
         </button>
-        ${isWinPlatform()?`<button class="nav-pill" id="btn-spaces">Spaces</button>`:''}
+        ${isWinPlatform()?`<button class="nav-pill" id="btn-spaces">${ICO.layers}<span>Spaces</span></button>`:''}
         <button class="nav-pill" id="btn-open-tasks-modal" title="${t("tasksTitle", languagePref)}">${ICO.calendar}<span>${t("tasksTitle", languagePref)}</span></button>
       </nav>
 
@@ -2534,7 +2534,7 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box" style="max-width:560px">
           <div class="modal-head">
-            <span>${ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
+            <span>${spaces?ICO.layers:ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body" style="max-height:420px;overflow-y:auto">
@@ -2543,7 +2543,6 @@ function renderModal(): string {
                 ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已登录账号…", "Scanning signed-in accounts…")}</div>`
                 : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${spaces?"未发现 Space":bi("未发现定时任务","No scheduled tasks found")}</div>`
             }
-            ${isWinPlatform() ? `<p class="hint-text">仅显示各账号页面已加载的内容，可能不完整。</p>` : ""}
             ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
           </div>
           <div class="modal-foot">

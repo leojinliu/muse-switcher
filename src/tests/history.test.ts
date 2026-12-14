@@ -10,19 +10,43 @@ function scan(action:string, window={},links:object[]=[],querySelectorAll=(_s:st
   return runInNewContext(`(${script})({action})`,{URL,action,window,location,document:{links,querySelectorAll}});
 }
 
-test('nested state, split Flight records and schedule filtering without network',()=>{
-  const window = {__NEXT_DATA__:{props:{spaces:[{id:'alpha',name:'A'}],tasks:[{title:'not scheduled'},{title:'run',cron:'0 8 * * *'}]}},
-    __next_f:[[1,'1:{"chats":[{"path":"/c/a","mess'],[1,'ages":[{"parts":[{"text":"hello"}]}]}]}\n']]};
-  assert.equal(scan('spaces',window).data[0].path,'/spaces/alpha');
-  assert.equal(scan('tasks',window).data.length,1);
-  assert.equal(scan('history',window).data[0].body,'hello');
+function fixture(names:string[],callServer:Function) {
+  const window:any = {__museTp:{c:new Map([[0,{exports:{callServer}}]])}};
+  const src=names.map((name,i)=>`(0,e.createServerReference)("${String(i+1).repeat(42)}",a,b,c,"${name}")`).join(';');
+  const hooks=readFileSync('windows/src-tauri/src/muse_scripts.rs','utf8');
+  runInNewContext(hooks.slice(hooks.indexOf('const readRef ='),hooks.indexOf('};',hooks.indexOf('const readRef ='))),{window,src});
+  return window;
+}
+async function read(action:string,window:object) {
+  assert.equal(scan(action,window).waiting,true);
+  await new Promise(resolve=>setImmediate(resolve));
+  return scan(action,window);
+}
+test('bundle references only, no DOM or embedded state fallback',async()=>{
+  const w=fixture(['deleteSpaceAction','fetchSpacesAction','listScheduledTasksAction'],(id:string)=>
+    id.startsWith('2')?{data:{spaces:[{name:'A'}]}}:{scheduledTasks:[{title:'run',cron:'0 8 * * *'}]});
+  assert.equal((await read('spaces',w)).data[0].name,'A');
+  assert.equal((await read('tasks',w)).data[0].title,'run');
+  assert.match(scan('history',w).error,/未发现/);
+  assert.equal(w.__museReadRefs.size,2);
 });
 
-test('DOM fallback, no foreign links or silent empty results',()=>{
-  const link = {origin:'https://muse.ai',pathname:'/c/abc',innerText:'chat',querySelector:()=>null};
-  assert.equal(scan('history',{},[link]).data[0].title,'chat');
-  assert.match(scan('history',{},[{...link,origin:'https://example.org'}]).error,/无可识别/);
-  assert.equal(scan('tasks',{},[],s=>s.includes('cron')?[{dataset:{},innerText:'Daily report\n每天 10:00'}]:[]).data[0].schedule,'每天 10:00');
+test('paginated list and detail through callServer, with no duplicate requests',async()=>{
+  let n=0;
+  const w=fixture(['listConversationsAction','getConversationMessagesAction'],(id:string,[arg]:any[])=>{
+    n++;
+    if (id.startsWith('2')) return {messages:[{parts:[{text:arg.conversationId}]}]};
+    return {conversations:[{id:arg.cursor||'one'}],nextCursor:arg.cursor?null:'two'};
+  });
+  const reply=await read('history',w);
+  assert.equal(reply.data[1].body,'two');
+  assert.equal(n,4);
+});
+
+test('refuse repeated cursors and unknown replies',async()=>{
+  const w=fixture(['getChatsAction','getSpacesAction'],(id:string)=>id.startsWith('1')?{chats:[],nextCursor:'x'}:'<html>');
+  assert.match((await read('history',w)).error,/游标/);
+  assert.match((await read('spaces',w)).error,/getSpacesAction.*结构/);
 });
 
 test('partial snapshots retain cached bodies and unseen conversations, reject external paths',()=>{

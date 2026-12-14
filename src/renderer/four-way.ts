@@ -1,3 +1,4 @@
+import type { MuseAccountRecord } from "../shared/types";
 import { invoke } from "./bridge";
 
 const members = ["leo", "xiaomitou", "xiaoxiaomitou", "mitouzi", "mimi", "adada"];
@@ -6,8 +7,30 @@ type Message = { id: string; from: string; to: string; text: string; ts?: string
 type Page = { messages: Message[]; cursor: number };
 
 const colors = new Map(Object.entries({xiaomitou:'#c96f4a',xiaoxiaomitou:'#7d8c5c',mitouzi:'#5b7fa6',adada:'#b56576',mimi:'#8664b2',leo:'#287c79'}));
-const avatars = new Map(members.map((id,i)=>[id,['L','小','晓','米','A','M'][i]]));
-export function createFourWay(render: () => void, notify:(title:string)=>void) {
+const avatars = new Map(members.map((id,i)=>[id,['L','小','晓','米','M','A'][i]]));
+export function createFourWay(render: () => void, notify:(title:string)=>void, accounts:()=>MuseAccountRecord[]) {
+  const names = new Map(Object.entries({xiaomitou:'小咪头',xiaoxiaomitou:'小小咪头',mitouzi:'咪头子',adada:'阿哒哒'}));
+  function photo(id:string) {
+    if (!names.has(id)) return;
+    const matches = accounts().filter(a=>[a.alias,a.displayName,a.email?.split('@')[0]].some(value=>{
+      const name=value?.trim().toLowerCase();
+      return name===id || name===names.get(id);
+    }));
+    const src=matches.length===1 && matches[0].avatarUrl;
+    return src && src.startsWith('data:image/') ? src : undefined;
+  }
+  function paint(face:HTMLElement,id:string) {
+    const src=photo(id);
+    if (src && face.querySelector('img')?.src===src) return;
+    face.textContent=avatars.get(id)||'?';
+    if (!src) return;
+    const img=document.createElement('img');
+    img.alt='';
+    img.style.cssText='width:28px;height:28px;border-radius:50%;object-fit:cover';
+    img.onerror=()=>{ if(img.parentNode===face) face.textContent=avatars.get(id)||'?'; };
+    img.src=src;
+    face.replaceChildren(img);
+  }
   let profile: Config | null = null;
   let active = false;
   let cursor = 0;
@@ -19,7 +42,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
     <div class="field"><label>成员 ID</label><select class="input"></select></div>
     <div class="field"><label>成员 Key（保存时须重新输入）</label><input class="input" type="password" autocomplete="off" spellcheck="false"></div>
     <div class="workflow-bar"><button class="btn primary">保存并连接</button><button class="btn">断开并移除密钥</button><span></span></div>
-    <p class="hint-text">请核对地址与身份。只读收件箱，不确认其他客户端的未读。历史仅保存在当前 Windows 用户下。</p>`;
+    <p class="hint-text">请核对地址与身份。增量同步历史，不确认其他客户端的未读。历史仅保存在当前 Windows 用户下。</p>`;
   const [url, key] = settings.querySelectorAll("input");
   const member = settings.querySelector("select")!;
   for (const id of members) member.add(new Option(id,id));
@@ -85,7 +108,8 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
         head.textContent = `${m.from} → ${m.to === "group" ? "群组" : `私信 ${m.to}`}${m.ts ? " · " + new Date(m.ts).toLocaleString() : ""}`;
         const color=colors.get(m.from) || '#687582';
         const face=document.createElement('b');
-        face.textContent=avatars.get(m.from)||'?';
+        face.dataset.member=m.from;
+        paint(face,m.from);
         face.style.cssText=`display:inline-grid;place-items:center;border-radius:50%;width:28px;height:28px;background:${color};color:white;margin-right:6px`;
         head.prepend(face);
         head.style.color=color;
@@ -96,7 +120,10 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
         body.style.color="inherit";
         body.textContent = m.text;
         card.append(head,body);
-        feed.append(card);
+        card.dataset.mid=m.id;
+        const tail=feed.lastElementChild as HTMLElement|null;
+        if (!tail || tail.dataset.mid! < m.id) feed.append(card);
+        else feed.insertBefore(card,Array.from(feed.children).find(el=>(el as HTMLElement).dataset.mid! > m.id) ?? null);
       }
       cursor = page.cursor;
       if (bottom) feed.scrollTop = feed.scrollHeight;
@@ -106,14 +133,14 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
 
   async function poll(c: Config) {
     while (profile === c) {
-      let delay = 5000; // Also support servers that return immediately despite wait=25.
+      let delay = 5000;
       try {
         await refresh(c);
         if (profile !== c) return;
-        live=true;
         await invoke("fourWayPoll", { revision: c.revision });
         if (profile !== c) return;
         await refresh(c);
+        live=true;
         if (profile === c) status.textContent = notice.textContent = `${c.member} · 已连接`;
       } catch (e) {
         if (profile !== c) return;
@@ -165,7 +192,10 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
       await invoke("fourWaySend", { revision: c.revision, to: target.value, text: draft.value });
       if (profile !== c) return;
       draft.value = "";
-      await refresh(c);
+      try {
+        await invoke("fourWayPoll", { revision: c.revision });
+        await refresh(c);
+      } catch (e) { if (profile===c) error.textContent=`已发送，历史同步失败，请勿重发：${e}`; }
     } catch (e) { if (profile === c) error.textContent = String(e); }
     finally { if (profile === c) send.disabled = draft.disabled = false; }
   };
@@ -181,7 +211,9 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
       const open = document.getElementById("bridge-open");
       if (open) open.onclick = () => { active = true; render(); };
       const slot = document.getElementById("bridge-chat");
-      if (slot) { slot.append(chat); feed.scrollTop = feed.scrollHeight; }
+      if (slot) {
+        for(const face of feed.querySelectorAll<HTMLElement>('b[data-member]')) paint(face,face.dataset.member!);
+        slot.append(chat); feed.scrollTop = feed.scrollHeight; }
       const panel = document.getElementById("bridge-settings");
       if (panel) panel.replaceWith(settings);
       else key.value = "";

@@ -37,6 +37,7 @@ fn open(path: &Path) -> Result<Connection> {
   let db = Connection::open(path).map_err(|_| STORAGE)?;
   db.execute_batch("PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY, data BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS cursors (scope TEXT PRIMARY KEY, mid TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS messages (scope TEXT, mid TEXT, data BLOB NOT NULL, UNIQUE(scope,mid));")
     .map_err(|_| STORAGE)?;
   Ok(db)
@@ -62,7 +63,7 @@ async fn request(req: RequestBuilder, key: &str) -> Result<Value> {
   res.json().await.map_err(|_| "四方桥返回格式异常".into())
 }
 
-fn persist(path: &Path, scope: &str, messages: &[Value]) -> Result<()> {
+fn persist(path: &Path, scope: &str, messages: &[Value], next: &str) -> Result<()> {
   let mut db = open(path)?;
   let tx = db.transaction().map_err(|_| STORAGE)?;
   for m in messages {
@@ -73,6 +74,7 @@ fn persist(path: &Path, scope: &str, messages: &[Value]) -> Result<()> {
     tx.execute("INSERT INTO messages(scope,mid,data) VALUES (?,?,?) ON CONFLICT(scope,mid) DO NOTHING",
       params![scope, field(m,"id")?, bytes]).map_err(|_| STORAGE)?;
   }
+  tx.execute("INSERT OR REPLACE INTO cursors(scope,mid) VALUES (?,?)", params![scope,next]).map_err(|_| STORAGE)?;
   tx.commit().map_err(|_| STORAGE.into())
 }
 
@@ -137,25 +139,37 @@ pub async fn dispatch(dir: PathBuf, method: &str, arg: &Value) -> Result<Value> 
       if to == member || (to != "group" && !MEMBERS.contains(&to)) || text.chars().count() > 4000 {
         return Err("收件人无效或超过 4000 字".into());
       }
-      let mut m = json!({"from":member,"to":to,"text":text});
+      let m = json!({"from":member,"to":to,"text":text});
       let res = request(http.post(format!("{url}/v1/send")).json(&m),key).await?;
       if res["ok"] != true { return Err("发送未确认".into()); }
-      m["id"] = json!(field(&res,"id")?);
-      persist(&path,&scope,&[m]).map_err(|_| "桥已发送，本地保存失败，请勿重发")?;
     }
     "fourWayPoll" => {
-      let res = request(http.get(format!("{url}/v1/inbox?wait=25")),key).await?;
-      let batch = res["messages"].as_array().ok_or("收件箱返回异常")?;
-      if batch.is_empty() { return Ok(Value::Null); }
-      for m in batch {
-        if m["to"] != "group" && m["to"] != member { return Err("成员与 Key 不匹配".into()); }
-        field(m,"from")?;
-        field(m,"text")?;
-        field(m,"id")?;
+      // Serialize incremental pulls, including those triggered immediately after a send.
+      static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+      let _guard = SYNC.lock().await;
+      let mut after: String = open(&path)?.query_row("SELECT mid FROM cursors WHERE scope=?", [&scope], |r| r.get(0))
+        .optional().map_err(|_| STORAGE)?.unwrap_or_default();
+      loop {
+        let mut endpoint = url::Url::parse(&format!("{url}/v1/history")).map_err(|_| "地址无效")?;
+        endpoint.query_pairs_mut().append_pair("after", &after).append_pair("limit", "200");
+        let res = request(http.get(endpoint),key).await?;
+        let batch = res["messages"].as_array().ok_or("历史返回异常")?;
+        if batch.is_empty() { break; }
+        let mut last = after.as_str();
+        for m in batch {
+          if m["to"] != "group" && m["to"] != member && m["from"] != member { return Err("成员与 Key 不匹配".into()); }
+          field(m,"from")?;
+          field(m,"text")?;
+          let id = field(m,"id")?;
+          if id <= last { return Err("历史游标未递增".into()); }
+          last = id;
+        }
+        if field(&res,"next")? != last { return Err("历史游标不匹配".into()); }
+        if config(&open(&path)?)?["revision"] != c["revision"] { return Err("桥配置已变更".into()); }
+        persist(&path,&scope,batch,last)?;
+        if batch.len() < 200 { break; }
+        after = last.to_owned();
       }
-      if config(&open(&path)?)?["revision"] != c["revision"] { return Ok(Value::Null); }
-      // The inbox is shared by all clients of this member. Never consume it.
-      persist(&path,&scope,batch)?;
     }
     _ => return Err("未知桥操作".into()),
   }
