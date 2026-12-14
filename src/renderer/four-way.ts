@@ -30,8 +30,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
   chat.innerHTML = `
     <div class="subbar"><strong>四方桥</strong><span></span><button class="btn sm">返回本地群聊</button></div>
     <div class="chat-feed"></div>
-    <div class="workflow-bar" style="flex-wrap:wrap"><span class="mentions"></span></div>
-    <div class="workflow-bar"><label>发送给 <select class="input"></select></label>
+    <div class="workflow-bar bridge-compose"><label>发送给 <select class="input"></select></label>
       <textarea class="input" rows="2" style="flex:1" placeholder="输入消息（最多 4000 字）"></textarea>
       <button class="btn primary">发送</button><button class="btn" title="单文件 10 MB">附件</button><input type="file" hidden><small></small></div>`;
   const feed = chat.querySelector<HTMLElement>(".chat-feed")!;
@@ -45,14 +44,6 @@ export function createFourWay(render: () => void, notify:(title:string)=>void) {
     draft.setRangeText(text,draft.selectionStart,draft.selectionEnd,'end');
     draft.focus();
   };
-  for (const id of members) {
-    const button = document.createElement('button');
-    button.className='btn sm';
-    button.textContent='@'+id;
-    button.style.color=colors.get(id)!;
-    button.onclick=()=>insert('@'+id+' ');
-    chat.querySelector('.mentions')!.append(button);
-  }
   async function upload(file:File) {
     const c=profile;
     if (!c || attach.disabled || send.disabled) return;

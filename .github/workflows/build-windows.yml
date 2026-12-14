@@ -3,6 +3,10 @@ name: Build Windows Client
 on:
   workflow_dispatch:
     inputs:
+      api_portable:
+        description: "Allow portable download via GitHub Git Blobs API without following artifact redirects"
+        type: boolean
+        default: false
       release_tag:
         description: "Optional existing GitHub Release tag (e.g. v1.5.0) to attach the Windows installer to"
         required: false
@@ -20,6 +24,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -94,14 +100,32 @@ jobs:
           Write-Host "Portable: $outPath"
           Write-Host "SHA256: $hash"
 
+      # The normal artifact ZIP endpoint redirects outside api.github.com. For
+      # API-only clients also make an unreferenced blob, never a commit or release.
+      - name: Stage portable for API-only download
+        if: inputs.api_portable
+        id: portable_api
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const file = fs.readdirSync('dist-portable').find(f => f.endsWith('-portable.exe'));
+            const path = `dist-portable/${file}`;
+            const hash = fs.readFileSync(path + '.sha256', 'ascii').slice(0,64);
+            const {data} = await github.rest.git.createBlob({
+              ...context.repo, content: fs.readFileSync(path).toString('base64'), encoding: 'base64'
+            });
+            core.setOutput('suffix', `-${data.sha}-${hash}`);
+
       - name: Upload Windows portable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: muse-switcher-windows-x64-portable
+          name: muse-switcher-windows-x64-portable${{ steps.portable_api.outputs.suffix }}
           path: dist-portable/*
           if-no-files-found: error
 
       - name: Upload to GitHub Release (if release exists)
+        if: github.ref_type == 'tag' || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

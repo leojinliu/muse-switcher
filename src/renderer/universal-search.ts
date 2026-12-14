@@ -1,5 +1,5 @@
 import { invoke, type MuseDesktopApi } from './bridge';
-import { syncHistory } from '../shared/history';
+import { mergeHistory } from '../shared/history';
 import { historyRequest, indexStore } from './history-store';
 import type { ManagerSnapshot, MuseAccountRecord } from '../shared/types';
 
@@ -16,7 +16,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     invoke<T>('pageSearch', {id: g.id, action, ...extra});
 
   let building = false;
-  let summary = '首次全量 · 后续增量';
+  let summary = '已加载历史 · 增量';
   let latest: ManagerSnapshot;
   const diagnostics:string[] = [];
   const failed = new Set<string>();
@@ -47,16 +47,14 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       progress(label);
       try {
         if (!valid(key)) throw new Error('未登录或账号发生变化');
-        const entries = await syncHistory(async path => {
-          if (!valid(key)) throw new Error('未登录或账号发生变化');
-          stage = path.split('?')[0];
-          progress(`${label} · ${stage}`);
-          return historyRequest(a.id, path);
-        }, await indexStore(key) ?? [], (n,total) => progress(`${label} · ${n}/${total}`));
+        const prior = await indexStore(key) ?? [];
+        stage = '读取页面状态和 DOM';
+        progress(`${label} · ${stage}`);
+        const {entries,accepted,bodies} = mergeHistory(await historyRequest(a.id,''), prior);
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         stage = '保存索引';
         await indexStore(key, entries);
-        if (entries.length===1 && entries[0].path==='/') diagnostics.push(`${a.alias} · 仅主聊天消息流，未取得对话目录`);
+        diagnostics.push(`${a.alias} · 页面已加载 ${accepted} 条，含正文 ${bodies} 条，非全量`);
         failed.delete(key);
         successes++;
         count += entries.length;
@@ -97,7 +95,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     try {
       let reason = '未建立索引';
       if (pageOnly) reason = '站内搜索';
-      else if (failed.has(g.key) || !valid(g.key)) reason = '接口、登录或索引异常';
+      else if (failed.has(g.key) || !valid(g.key)) reason = '页面、登录或索引异常';
       else {
         const entries = await indexStore(g.key).catch(() => undefined);
         if (!current(g)) return;

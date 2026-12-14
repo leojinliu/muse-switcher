@@ -603,12 +603,12 @@ function renderTopBar(): string {
           ${ICO.puzzle}
           <span>${t("navSkills", languagePref)}</span>
         </button>
+        ${isWinPlatform()?`<button class="nav-pill" id="btn-spaces">Spaces</button>`:''}
+        <button class="nav-pill" id="btn-open-tasks-modal" title="${t("tasksTitle", languagePref)}">${ICO.calendar}<span>${t("tasksTitle", languagePref)}</span></button>
       </nav>
 
       <div class="topbar-right">
         ${updateBtnHtml}
-        ${isWinPlatform()?`<button class="btn sm" id="btn-spaces" data-no-drag="1">Spaces</button>`:''}
-        <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
         <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
         ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
@@ -839,7 +839,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         <div class="spacer"></div>
         <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="复制 Cookie (Netscape)">${ICO.cookie}</button>
-        <button class="icon-op" data-meta-center="${esc(acc.id)}" title="打开 Meta 账户中心识别邮箱">${ICO.mail}</button>
+        <button class="icon-op" data-muse-mail="${esc(acc.id)}" title="打开此账号的 Muse 个人邮箱 (@muse.ai)">${ICO.mail}</button>
         <button class="icon-op" data-clear-account="${esc(acc.id)}" title="清理容器并重新登录">${ICO.logout}</button>
         <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
       </div>
@@ -1155,6 +1155,7 @@ function renderAccountsStage(): string {
   return `
     <main class="stage account-stage">
       <div class="subbar">
+        <div class="account-tools">
         <div class="nav-icon-group">
           <button class="icon-op" id="btn-muse-back" title="后退">${ICO.arrowLeft}</button>
           <button class="icon-op" id="btn-muse-forward" title="前进">${ICO.arrowRight}</button>
@@ -1162,6 +1163,8 @@ function renderAccountsStage(): string {
         </div>
         <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
         <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
+        </div>
+        <div class="account-center">
         <div class="account-label">
         <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${avatarStyleFor(acc)}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
@@ -1169,6 +1172,7 @@ function renderAccountsStage(): string {
         <span class="subbar-title" title="${esc(acc.alias)}">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
         </div>
         ${renderSplitViewPanel()}
+        </div>
         ${acc.proxyUrl ? `<span class="badge muted proxy-badge" title="${esc(acc.proxyUrl)}">${esc(acc.proxyUrl)}</span>` : ""}
       </div>
       ${snapshot.splitViewEnabled
@@ -2539,6 +2543,7 @@ function renderModal(): string {
                 ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已登录账号…", "Scanning signed-in accounts…")}</div>`
                 : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${spaces?"未发现 Space":bi("未发现定时任务","No scheduled tasks found")}</div>`
             }
+            ${isWinPlatform() ? `<p class="hint-text">仅显示各账号页面已加载的内容，可能不完整。</p>` : ""}
             ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
           </div>
           <div class="modal-foot">
@@ -3160,9 +3165,14 @@ function bindEvents(): void {
     };
   });
 
-  document.querySelectorAll<HTMLElement>("[data-meta-center]").forEach((el) => {
+  document.querySelectorAll<HTMLElement>("[data-muse-mail]").forEach((el) => {
     el.onclick = () => {
-      void runAction(() => api.openMetaAccountCenter(el.dataset.metaCenter!));
+      void runAction(async () => {
+        const id = el.dataset.museMail!;
+        await api.selectAccount(id);
+        if (isWinPlatform()) await historyRequest(id, '', false, 'mail');
+        else await invoke('openMuseMail', id);
+      });
     };
   });
 

@@ -1,34 +1,18 @@
-import { invoke } from './bridge';
 import { historyRequest } from './history-store';
-import { pages } from '../shared/history';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
 export type BoardItem = ScheduledTaskItem & { path?:string; icon?:string };
 export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, current:()=>boolean) {
   const items:BoardItem[] = [], warnings:string[] = [];
-  const fields = spaces ? ['spaces'] : ['scheduledTasks','scheduled_tasks','schedules','tasks','automations'];
-  const paths = spaces ? ['spaces'] : ['scheduled-tasks','schedules','scheduled_tasks','automations','tasks'];
   for (const a of accounts) {
     if (!current()) break;
-    if (a.authState === 'logged_out') continue;
-    const errors:string[] = [];
-    let rows:Record<string,any>[]|undefined;
-    for (const path of paths) {
-      try {
-        rows = await pages(p=>historyRequest(a.id,p), '/api/'+path, fields);
-        if (path === 'tasks') rows = rows.filter(r=>r && (r.schedule || r.cron || r.recurrence || r.next_run_at || r.scheduled_at || r.nextRunAt));
-        break;
-      } catch (e) {
-        errors.push(`${path}: ${e}`);
-        if (!current() || !/HTTP (404|405|400|200|422)|缺少列表/.test(String(e))) break;
-      }
-    }
-    if (!rows && current()) {
-      try {
-        rows = spaces ? await historyRequest(a.id,'',false,'spacesDom') :
-          (await invoke<{tasks:Record<string,any>[]}>('museHistory',{id:a.id,action:'taskDom'})).tasks;
-      } catch (e) { errors.push(String(e)); }
-      warnings.push(`${a.alias} · 仅页面扫描，可能不完整 · ${errors.join('; ')}`);
+    if (a.authState === 'logged_out') { warnings.push(`${a.alias} · 未登录`); continue; }
+    let rows:Record<string,any>[];
+    try {
+      rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks');
+    } catch (e) {
+      warnings.push(`${a.alias} · ${e}`);
+      continue;
     }
     const seen = new Set<string>();
     for (const r of rows ?? []) {

@@ -1,52 +1,41 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { syncHistory } from '../shared/history';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { mergeHistory } from '../shared/history';
 
-const noop = () => {};
-test('paginate conversations and messages; only read changed bodies; remove deleted rows', async () => {
-  const base = '/api/conversations';
-  const fixtures:Record<string,any> = {
-    [base]:{conversations:[{id:'a',updated_at:1,path:'/c/a'}], next_cursor:'b&2'},
-    [base+'?cursor=b%262']:{items:[{id:'b',updated_at:2}]},
-    [base+'/a/messages']:{messages:[{content:[{text:'first'}]}],next_cursor:'2'},
-    [base+'/a/messages?cursor=2']:{messages:[{content:'last'}]},
-    [base+'/b/messages']:[{text:'old'}]
-  };
-  const get = async (p:string) => fixtures[p];
-  const all = await syncHistory(get,[],noop);
-  assert.equal(all[0].text,'first\nlast');
-  assert.equal(all[0].path,'/c/a');
-  delete fixtures[base+'/a/messages'];
-  fixtures[base+'?cursor=b%262'].items[0].updated_at = 3;
-  fixtures[base+'/b/messages'] = [{text:'new'}];
-  const delta = await syncHistory(get,all,noop);
-  assert.equal(delta[1].text,'new');
-  fixtures[base].next_cursor = null;
-  assert.deepEqual(await syncHistory(get,delta,noop),[all[0]]);
-});
-test('incompatible API, cursor loop and cross-origin permalink fail closed', async () => {
-  for (const body of [{error:'expired'}, {items:[{id:1}],has_more:true},
-    {items:[{id:1}],next_cursor:'same'}, {items:[{id:1,url:'https://example.org/c/1'}]}]) {
-    await assert.rejects(syncHistory(async p => p.endsWith('/messages') ? [] : body, [], noop));
-  }
+const script = readFileSync('windows/src-tauri/src/history.js','utf8');
+function scan(action:string, window={},links:object[]=[],querySelectorAll=(_s:string):object[]=>[]) {
+  const location = {protocol:'https:',hostname:'muse.ai',origin:'https://muse.ai',pathname:'/'};
+  return runInNewContext(`(${script})({action})`,{URL,action,window,location,document:{links,querySelectorAll}});
+}
+
+test('nested state, split Flight records and schedule filtering without network',()=>{
+  const window = {__NEXT_DATA__:{props:{spaces:[{id:'alpha',name:'A'}],tasks:[{title:'not scheduled'},{title:'run',cron:'0 8 * * *'}]}},
+    __next_f:[[1,'1:{"chats":[{"path":"/c/a","mess'],[1,'ages":[{"parts":[{"text":"hello"}]}]}]}\n']]};
+  assert.equal(scan('spaces',window).data[0].path,'/spaces/alpha');
+  assert.equal(scan('tasks',window).data.length,1);
+  assert.equal(scan('history',window).data[0].body,'hello');
 });
 
-test('timeline-only Muse profiles page messages without replacing a directory',async()=>{
-  const get=async (path:string)=>{
-    if(path==='/api/messages') return {messages:[{body:'one'}],hasMore:true,nextCursor:'n'};
-    if(path==='/api/messages?cursor=n') return {messages:[{parts:[{text:'two'}]}]};
-    throw Object.assign(new Error('HTTP 404'),{status:404});
-  };
-  const entries=await syncHistory(get,[],noop);
-  assert.equal(entries[0].text,'one\ntwo');
-  await assert.rejects(syncHistory(get,[{...entries[0],path:'/c/foo'}],noop));
+test('DOM fallback, no foreign links or silent empty results',()=>{
+  const link = {origin:'https://muse.ai',pathname:'/c/abc',innerText:'chat',querySelector:()=>null};
+  assert.equal(scan('history',{},[link]).data[0].title,'chat');
+  assert.match(scan('history',{},[{...link,origin:'https://example.org'}]).error,/无可识别/);
+  assert.equal(scan('tasks',{},[],s=>s.includes('cron')?[{dataset:{},innerText:'Daily report\n每天 10:00'}]:[]).data[0].schedule,'每天 10:00');
 });
 
-test('auth failure stops fallback and identifies the endpoint',async()=>{
-  let calls=0;
-  await assert.rejects(syncHistory(async()=>{
-    calls++;
-    throw Object.assign(new Error('HTTP 401'),{status:401});
-  },[],noop),/conversations.*401/);
-  assert.equal(calls,1);
+test('partial snapshots retain cached bodies and unseen conversations, reject external paths',()=>{
+  const rows = [{path:'/c/a',title:'a',body:'old'},{path:'/c/b',title:'b',body:'two'}];
+  const initial=mergeHistory(rows,[]).entries;
+  assert.deepEqual(mergeHistory([{...rows[0],body:''}],initial).entries,initial);
+  assert.throws(()=>mergeHistory([{...rows[0],path:'https://example.org/c/a'}],initial));
+});
+
+test('mail only clicks a matching navigation control',()=>{
+  let count=0;
+  const result=scan('mail',{},[],()=>[{innerText:'收件箱',getAttribute:()=>'',click:()=>count++}]);
+  assert.equal(result.ok,true);
+  assert.equal(count,1);
+  assert.match(scan('mail').error,/邮箱/);
 });

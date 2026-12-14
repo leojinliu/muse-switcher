@@ -2080,6 +2080,7 @@ code {
 
 /* ==================== Mini Companion Bar, Command Palette & Privacy Lock ==================== */
 .mini-topbar {
+  grid-template-columns: minmax(0,1fr) auto;
   gap: 8px;
   padding-right: 10px;
 }
@@ -2447,10 +2448,26 @@ code {
 .page-hit:hover { background: var(--border); }
 
 .account-stage .subbar { overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; min-width:0; }
-.account-label { margin-left:auto; display:flex; align-items:center; gap:5px; flex:none; }
+.account-stage .subbar { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
+.account-tools, .account-center { display:flex; align-items:center; gap:5px; }
+.account-tools { overflow-x:auto; scrollbar-width:none; }
+.account-tools > * { flex:none; }
+.account-stage .proxy-badge { justify-self:end; }
+.account-label { display:flex; align-items:center; gap:5px; flex:none; }
 .account-label .acc-avatar { display:flex; }
 .account-label .subbar-title { display:block; max-width:110px; }
-.split-controls { flex:none; padding-right:8px; }
+.split-controls { flex:none; }
+.bridge-compose label { display:flex; align-items:center; gap:6px; white-space:nowrap; }
+.bridge-compose select.input { width:auto; }
+.topbar-nav { white-space:nowrap; overflow-x:auto; scrollbar-width:none; min-width:0; }
+.topbar-nav .nav-pill { flex:none; }
+@media (max-width: 1380px) {
+  .topbar-nav .nav-pill { padding-inline:6px; }
+  .topbar:not(.mini-topbar) { grid-template-columns:auto minmax(0,max-content) auto; justify-content:space-between; }
+}
+@media (max-width: 1120px) {
+  .topbar .brand-name, .topbar-nav .nav-count { display:none; }
+}
 .unread-count:not(:empty) { position:absolute; z-index:2; top:-5px; right:-5px; padding:1px 4px; border-radius:12px; color:white; background:#cf3946; font-size:11px; }
 #index-errors:not(:empty) { white-space:pre-line; overflow:auto; overflow-wrap:anywhere; max-height:145px; flex:none; padding:6px; font-size:12px; }
 .sidebar.collapsed #index-errors {display:none}

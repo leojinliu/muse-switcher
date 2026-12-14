@@ -2468,6 +2468,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       notice = "已删除常用指令"
       return try toJsonObj(persistAndEmit())
 
+    case "openMuseMail":
+      guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
+      let entry = try await ensureAccountView(id, foreground: true)
+      let script = #"""
+      (() => {
+        if (location.origin !== 'https://muse.ai') return false;
+        const mail = [...document.links].find(a => a.origin === location.origin && /^\/(?:mail|email|inbox|mailbox)(?:\/inbox)?\/?$/i.test(a.pathname));
+        if (!mail) return false;
+        location.assign(mail.href);
+        return true;
+      })()
+      """#
+      guard (try? await entry.webView.evaluateJavaScript(script)) as? Bool == true else {
+        throw AppError("未找到 Muse 个人邮箱入口，请先打开账号侧栏")
+      }
+      return try toJsonObj(persistAndEmit())
+
     case "openMetaAccountCenter":
       guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
       if let idx = store.accounts.firstIndex(where: { $0.id == id }) {
