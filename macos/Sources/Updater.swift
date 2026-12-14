@@ -388,7 +388,7 @@ func downloadAndPrepareAutoUpdate(
   if currentPath.hasSuffix(".app") && !currentPath.hasPrefix("/Volumes/") && FileManager.default.isWritableFile(atPath: currentParent) {
     targetAppPath = currentPath
   } else if FileManager.default.isWritableFile(atPath: "/Applications") {
-    targetAppPath = "/Applications/Muse Switcher.app"
+    targetAppPath = "/Applications/Muse Space.app"
   } else {
     try? FileManager.default.removeItem(at: workDir)
     throw AppError("当前目录无写入权限，请点击「前往 GitHub 下载」手动覆盖安装")

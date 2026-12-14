@@ -7,6 +7,35 @@
   // Emit only fixed UI vocabulary, never arbitrary text, IDs or URL parameters.
   function diagnostics() {
     const labels = new Set(['Muse','Muse AI','Spaces','My Spaces','Tasks','Scheduled Tasks','Schedules','Automations','History','Chats','All chats','Conversations','Settings','Log in','Sign in','Loading','Loading...','New chat','空间','我的空间','定时任务','计划任务','历史记录','所有对话','设置','登录','加载中','新对话']);
+    for (const label of ['Chat history','All Chats','New Chat','Create space','New space','New task','Create task','Load more','Show more','More','Search','Menu','Close','Open','Back','Next','Save','Cancel','Edit','Delete','Send','Retry','Help','Notifications','定時任務','全部对话','对话历史','对话列表','新建空间','创建空间','新建任务','创建任务','加载更多','显示更多','更多','搜索','菜单','关闭','打开','返回','下一步','保存','取消','编辑','删除','发送','重试','帮助','通知']) labels.add(label);
+    const buttons = Array.from(document.querySelectorAll('button,[role="button"],input[type="button"],input[type="submit"],input[type="reset"],input[type="image"]'), el => {
+      if (el.closest(messageSelectors.join(','))) return '[omitted]';
+      const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || el.alt || '').trim();
+      return !text || labels.has(text) ? text : '[redacted]';
+    });
+    // Never serialize raw innerHTML: text, comments, custom tag names and even
+    // class/id values can contain account or message data.
+    const tags = new Set('html head title meta base link style script noscript body main header footer aside nav section article address div span p br hr a button input select option optgroup textarea form fieldset legend label output datalist progress meter h1 h2 h3 h4 h5 h6 ul ol li dl dt dd menu table thead tbody tfoot tr th td caption col colgroup details summary dialog template slot iframe img picture source video audio canvas figure figcaption time b i u em strong small code pre blockquote mark sub sup kbd s del ins wbr svg path circle rect line polygon polyline ellipse g use defs symbol mask clippath'.split(' '));
+    const tag = el => tags.has(el.localName) ? el.localName : 'other';
+    const tagCounts = {};
+    for (const el of document.querySelectorAll('*')) {
+      const name = tag(el);
+      tagCounts[name] = (tagCounts[name] || 0) + 1;
+    }
+    const empty = new Set('br hr img input meta link base source col wbr'.split(' '));
+    let bodyHtml2000 = '';
+    let el = document.body?.firstElementChild;
+    while (el && bodyHtml2000.length < 2000) {
+      bodyHtml2000 += `<${tag(el)}${el.hasAttribute('class')?' class':''}${el.hasAttribute('id')?' id':''}>`;
+      if (el.firstElementChild) { el = el.firstElementChild; continue; }
+      while (el && el !== document.body && bodyHtml2000.length < 2000) {
+        if (!empty.has(tag(el))) bodyHtml2000 += `</${tag(el)}>`;
+        if (el.nextElementSibling) { el = el.nextElementSibling; break; }
+        el = el.parentElement;
+      }
+      if (el === document.body) break;
+    }
+    bodyHtml2000 = bodyHtml2000.slice(0,2000);
     const preview = value => value.slice(0,500).split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
       .map(s=>labels.has(s)?s:'…').join('\n').slice(0,500);
     const routes = new Set('api v1 v2 auth login sign-in settings spaces space schedules scheduled-tasks automations cron-jobs tasks task history chats chat side-chat side-chats threads thread conversations conversation session c messages graphql assets'.split(' '));
@@ -27,7 +56,7 @@
     const hrefs = [...new Set(Array.from(document.links,a=>safeUrl(a.href)))].slice(0,60);
     const network = ['navigation','resource'].flatMap(type=>performance.getEntriesByType(type).slice(-40)
       .map(e=>({url:safeUrl(e.name),status:Number.isInteger(e.responseStatus) && e.responseStatus>0 ? e.responseStatus : null})));
-    return {before:safeUrl(before),after:safeUrl(location.href),target:safeUrl(target),ready:document.readyState,title:preview(document.title),body500:action==='detail'?'[omitted]':preview(document.body?.innerText||''),counts,hrefs,network};
+    return {tagCounts,buttons,bodyHtml2000,before:safeUrl(before),after:safeUrl(location.href),target:safeUrl(target),ready:document.readyState,title:preview(document.title),body500:action==='detail'?'[omitted]':preview(document.body?.innerText||''),counts,hrefs,network};
   }
   const before = location.href;
   let target = path || location.href;

@@ -132,9 +132,11 @@ pub struct AppManager {
 
 impl AppManager {
   pub fn new(app_version: &str) -> Self {
-    let base = dirs::data_dir()
-      .unwrap_or_else(|| PathBuf::from("."))
-      .join("MuseSwitcher");
+    // Keep WebView2 profiles and the account store together at their original path.
+    let roaming = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let current = roaming.join("MuseSpace");
+    let legacy = roaming.join("MuseSwitcher");
+    let base = if !current.exists() && legacy.is_dir() { legacy } else { current };
     let skills_dir = base.join("skills");
     let _ = fs::create_dir_all(&skills_dir);
     let store_path = base.join("muse-switcher-store.json");
@@ -697,12 +699,10 @@ impl AppManager {
     Self::apply_layout_locked(app, &mut st);
   }
 
-  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, seconds: u64, log: &mut ScanLog) -> Result<Value,String> {
+  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, log: &mut ScanLog) -> Result<Value,String> {
     let js = format!("({})({})", include_str!("history.js"), json!({"action":action,"path":path,"debug":true}));
     let start = tokio::time::Instant::now();
-    let until = start + Duration::from_secs(seconds);
-    let mut stage = "页面未响应".to_owned();
-    while tokio::time::Instant::now() < until {
+    loop {
       tokio::time::sleep(Duration::from_millis(500)).await;
       let response = Self::eval_json(wv, &js).await;
       let waited = start.elapsed().as_millis();
@@ -715,35 +715,36 @@ impl AppManager {
         }
         if done { return Ok(reply); }
         if let Some(error) = reply["error"].as_str() {
-          stage = error.to_owned();
-          if reply["waiting"] != true { return Err(stage); }
+          if reply["waiting"] != true { return Err(error.to_owned()); }
         }
       } else {
         log.event(action,"noResponse",json!({"waitMs":waited}));
       }
     }
-    log.event(action,"timeout",json!({"waitMs":start.elapsed().as_millis(),"stage":stage}));
-    Err(format!("{action} · {stage} · 超时"))
   }
 
   // Never navigate, suspend or evict an interactive view. The temporary child
   // shares the account's WebView2 profile, but not its navigation stack.
   async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
     static SCAN: Mutex<()> = Mutex::const_new(());
-    let _guard = SCAN.lock().await;
+    // Queueing, initial navigation, polling and all detail pages share one budget.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let _guard = tokio::time::timeout_at(deadline, SCAN.lock()).await
+      .map_err(|_| format!("{action} · 排队超时（15 秒）"))?;
     let (acc, dir, base) = {
-      let st = self.inner.lock().await;
+      let st = tokio::time::timeout_at(deadline, self.inner.lock()).await
+        .map_err(|_| format!("{action} · 读取账号超时（15 秒）"))?;
       let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?.clone();
       (acc, st.user_data_dir.join("profiles").join(id), st.user_data_dir.clone())
     };
     let mut log = ScanLog::open(&base, id)?;
     log.event(action, "start", Value::Null);
-    let result = self.scan_view(app, acc, dir, action, &mut log).await;
+    let result = self.scan_view(app, acc, dir, action, deadline, &mut log).await;
     log.event(action, if result.is_ok() {"finish"} else {"failed"}, Value::Null);
     result
   }
 
-  async fn scan_view(&self, app: &AppHandle, acc: MuseAccountRecord, dir: PathBuf, action: &str, log: &mut ScanLog) -> Result<Value,String> {
+  async fn scan_view(&self, app: &AppHandle, acc: MuseAccountRecord, dir: PathBuf, action: &str, deadline: tokio::time::Instant, log: &mut ScanLog) -> Result<Value,String> {
     let mut url = Url::parse(acc.url.as_deref().unwrap_or("https://muse.ai/").trim()).map_err(|_| "账号网址无效")?;
     if url.scheme() != "https" || !url.host_str().is_some_and(|h| h=="muse.ai" || h.ends_with(".muse.ai")) {
       return Err("不是 Muse 账号".into());
@@ -770,17 +771,15 @@ impl AppManager {
       builder,LogicalPosition::new(-4096.0,-4096.0),LogicalSize::new(1280.0,900.0),
     ).map_err(|e| format!("创建后台视图失败：{e}"))?;
     let _ = wv.hide();
-    let result = async {
-      let mut reply = Self::wait_for_dom(&wv,action,"",90,log).await?;
+    let result = tokio::time::timeout_at(deadline, async {
+      let mut reply = Self::wait_for_dom(&wv,action,"",log).await?;
       if action != "history" { return Ok(reply); }
       let mut warnings = Vec::new();
       if let Some(s) = reply["warning"].as_str().filter(|s| !s.is_empty()) { warnings.push(s.to_owned()); }
       let rows = reply["data"].as_array_mut().ok_or("对话列表格式错误")?;
-      let until = tokio::time::Instant::now()+Duration::from_secs(300);
       let mut found = 0;
       let mut first_error = None;
       for row in rows.iter_mut() {
-        if tokio::time::Instant::now() >= until { warnings.push("正文抓取达到 5 分钟上限".into()); break; }
         let path = row["path"].as_str().ok_or("缺少对话链接")?.to_owned();
         url.set_path(&path);
         log.event("detail","navigate",json!({"target":format!("https://{host}/:conversation/:id")}));
@@ -789,7 +788,7 @@ impl AppManager {
           first_error.get_or_insert(e.to_string());
           continue;
         }
-        match Self::wait_for_dom(&wv,"detail",&path,30,log).await {
+        match Self::wait_for_dom(&wv,"detail",&path,log).await {
           Ok(detail) => { row["body"] = detail["data"].clone(); found+=1; }
           Err(e) => { first_error.get_or_insert(e); }
         }
@@ -798,7 +797,11 @@ impl AppManager {
       warnings.push(format!("已抓取正文 {found}/{}，仅覆盖页面可加载内容",rows.len()));
       reply["warning"] = json!(warnings.join(" · "));
       Ok::<Value,String>(reply)
-    }.await;
+    }).await.unwrap_or_else(|_| {
+      log.event(action,"timeout",json!({"limitMs":15000}));
+      Err(format!("{action} · 扫描超时（15 秒）"))
+    });
+    // Cleanup must run even when timeout_at cancels a pending eval.
     wv.close().map_err(|e| format!("关闭后台视图失败：{e}"))?;
     result
   }

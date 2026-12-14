@@ -2,11 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_PATH="${1:-$ROOT_DIR/dist/Muse Switcher.app}"
+APP_PATH="${1:-$ROOT_DIR/dist/Muse Space.app}"
 VER="${2:-$(node -p "require('$ROOT_DIR/package.json').version")}"
 ARCH="$(uname -m)"
-OUT_DMG="${3:-$ROOT_DIR/dist/release-${VER}/Muse-Switcher-${VER}-macOS-${ARCH}.dmg}"
-VOL_NAME="Muse Switcher"
+OUT_DMG="${3:-$ROOT_DIR/dist/release-${VER}/Muse-Space-${VER}-macOS-${ARCH}.dmg}"
+VOL_NAME="Muse Space"
 
 if [ ! -d "$APP_PATH" ]; then
   echo "App bundle not found: $APP_PATH" >&2
@@ -32,7 +32,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$STAGE_DIR/.background"
-cp -R "$APP_PATH" "$STAGE_DIR/Muse Switcher.app"
+cp -R "$APP_PATH" "$STAGE_DIR/Muse Space.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 cp "$BG_PNG" "$STAGE_DIR/.background/bg.png"
 if [ -f "$ROOT_DIR/icons/AppIcon.icns" ]; then
@@ -69,7 +69,7 @@ tell application "Finder"
     set icon size of viewOptions to 104
     set text size of viewOptions to 13
     set background picture of viewOptions to file ".background:bg.png"
-    set position of item "Muse Switcher.app" of container window to {180, 198}
+    set position of item "Muse Space.app" of container window to {180, 198}
     set position of item "Applications" of container window to {480, 198}
     close
     open

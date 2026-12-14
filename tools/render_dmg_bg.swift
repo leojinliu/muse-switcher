@@ -84,7 +84,7 @@ while gx < widthPt {
   gx += 20
 }
 
-// 3. Top header pill ("Muse Switcher · macOS Native")
+// 3. Top header pill ("Muse Space · macOS Native")
 let pillW: CGFloat = versionLabel.isEmpty ? 210 : 254
 let pillH: CGFloat = 30
 let pillRect = CGRect(x: (widthPt - pillW) / 2, y: 30, width: pillW, height: pillH)
@@ -130,7 +130,7 @@ func drawCenteredText(_ text: String, at center: CGPoint, font: NSFont, color: N
   ctx.restoreGState()
 }
 
-let titleText = versionLabel.isEmpty ? "Muse Switcher · macOS" : "Muse Switcher  v\(versionLabel)"
+let titleText = versionLabel.isEmpty ? "Muse Space · macOS" : "Muse Space  v\(versionLabel)"
 drawCenteredText(
   titleText,
   at: CGPoint(x: pillRect.midX + 12, y: pillRect.midY),
@@ -212,13 +212,13 @@ drawCenteredText(
 
 // 6. Crisp footer instruction
 drawCenteredText(
-  "将左侧 Muse Switcher 拖入右侧「应用程序」即可完成安装",
+  "将左侧 Muse Space 拖入右侧「应用程序」即可完成安装",
   at: CGPoint(x: widthPt / 2, y: 344),
   font: NSFont.systemFont(ofSize: 13.5, weight: .medium),
   color: NSColor(calibratedRed: 0.22, green: 0.26, blue: 0.34, alpha: 0.95)
 )
 drawCenteredText(
-  "Drag Muse Switcher into Applications to install",
+  "Drag Muse Space into Applications to install",
   at: CGPoint(x: widthPt / 2, y: 366),
   font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
   color: NSColor(calibratedRed: 0.42, green: 0.46, blue: 0.54, alpha: 0.85)

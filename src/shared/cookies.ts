@@ -239,7 +239,7 @@ export function formatCookiesAsHeader(cookies: CookieSpec[], targetHost = "muse.
 }
 
 export function formatCookiesAsNetscape(cookies: CookieSpec[]): string {
-  const lines = ["# Netscape HTTP Cookie File", "# Exported by Muse Switcher"];
+  const lines = ["# Netscape HTTP Cookie File", "# Exported by Muse Space"];
   for (const c of cookies) {
     const prefix = c.httpOnly ? "#HttpOnly_" : "";
     const includeSub = !c.hostOnly && c.domain.startsWith(".") ? "TRUE" : "FALSE";

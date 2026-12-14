@@ -78,3 +78,28 @@ test('scan diagnostics retain only UI labels, route templates and network status
   assert.match(debug.body500,/Spaces/);
   assert.doesNotMatch(JSON.stringify(debug),/private|token=|key=/);
 });
+
+test('structure snapshot preserves only known tags, attribute presence and safe button labels',()=>{
+  const v=view('/spaces');
+  const button={...element('Spaces'),localName:'button',hasAttribute:(name:string)=>name==='id'};
+  const custom={localName:'private-token',hasAttribute:()=>false};
+  const root={localName:'div',hasAttribute:(name:string)=>name==='class',firstElementChild:button,parentElement:v.document.body};
+  Object.assign(button,{parentElement:root,nextElementSibling:custom});
+  Object.assign(custom,{parentElement:root});
+  Object.assign(v.document.body,{firstElementChild:root,innerHTML:'<div class="private">secret</div>'});
+  Object.assign(v.document,{title:'',querySelectorAll:(s:string)=>s==='*'?[root,button,custom]:s.startsWith('button,')?
+    [button,element('token=private'),{...button,closest:()=>root}]:[]});
+  const sample=()=>runInNewContext(`(${script})({action:'spaces',debug:true})`,{...v,URL,window:{},performance:{getEntriesByType:()=>[]}}).debug;
+  const debug=sample();
+  assert.equal(debug.tagCounts.button,1);
+  assert.deepEqual([...debug.buttons],['Spaces','[redacted]','[omitted]']);
+  assert.equal(debug.bodyHtml2000,'<div class><button id></button><other></other></div>');
+  assert.doesNotMatch(JSON.stringify(debug),/private|secret/);
+  let tail=custom;
+  for(let i=0;i<200;i++) {
+    const next={...custom};
+    Object.assign(tail,{nextElementSibling:next});
+    tail=next;
+  }
+  assert.equal(sample().bodyHtml2000.length,2000);
+});

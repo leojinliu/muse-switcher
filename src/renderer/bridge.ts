@@ -222,7 +222,7 @@ export async function invoke<T>(method: string, ...args: unknown[]): Promise<T> 
   if (tauriInvoke) {
     return await tauriInvoke<T>("muse_dispatch", { method, args });
   }
-  throw new Error("请在 Muse Switcher 桌面客户端中运行");
+  throw new Error("请在 Muse Space 桌面客户端中运行");
 }
 
 export function createNativeMuseApi(): MuseDesktopApi {

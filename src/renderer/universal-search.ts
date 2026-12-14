@@ -56,6 +56,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       } catch (e) {
         failed.add(key);
         diagnostics.push(`${a.alias} · ${stage}: ${e}`);
+        if (String(e).includes('超时')) break;
       }
       const errors = document.getElementById('index-errors');
       if (errors) errors.textContent = diagnostics.join('\n');

@@ -23,17 +23,28 @@ export async function indexStore(key:string, entries?:Entry[]):Promise<Entry[]|u
 type Reply = {warning?:string;error?:string; waiting?:boolean; data?:any; ok?:boolean};
 export async function historyRequest(id:string, path:string, jump=false, probe?:'unread'|'spaces'|'tasks'|'mail', warn?:(message:string)=>void) {
   const action = jump ? 'jump' : probe ?? 'history';
-  const deadline = Date.now() + (action==='history'?120000:20000);
+  const scanning = ['history','spaces','tasks'].includes(action);
+  const deadline = Date.now() + (scanning ? 15000 : 20000);
   let stage = '打开账号';
 
   while (Date.now() < deadline) {
-    const reply = await invoke<Reply>('museHistory', {id,action,path});
+    // The native bridge may never settle. Bound the call itself, not just retries.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reply: Reply;
+    try {
+      reply = await Promise.race([
+        invoke<Reply>('museHistory', {id,action,path}),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${action} · ${stage} · 超时`)), deadline - Date.now());
+        })
+      ]);
+    } finally { clearTimeout(timer); }
     if (!reply) throw new Error('WebView 脚本无返回');
     if (reply.warning) warn?.(reply.warning);
     if (reply.ok || reply.data != null) return reply.data;
     stage = reply.error || '页面无数据';
     if (!reply.waiting) throw new Error(stage);
-    await new Promise(resolve => setTimeout(resolve, 750));
+    await new Promise(resolve => setTimeout(resolve, Math.min(750, deadline - Date.now())));
   }
   throw new Error(stage + ' · 超时');
 }

@@ -37,7 +37,7 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   st.checked_at_ms = Some(now_ms());
   let client = match reqwest::Client::builder()
     .timeout(Duration::from_secs(15))
-    .user_agent("Muse-Switcher-Windows")
+    .user_agent("Muse-Space-Windows")
     .build()
   {
     Ok(c) => c,
@@ -212,7 +212,7 @@ async fn verify_installer_sha256(
 ) -> Result<(), String> {
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(30))
-    .user_agent("Muse-Switcher-Windows")
+    .user_agent("Muse-Space-Windows")
     .build()
     .map_err(|e| format!("下载 SHA256 校验文件失败：{e}"))?;
   let resp = client
@@ -259,7 +259,7 @@ where
       "当前 Release 未提供 SHA256 校验文件，为安全起见已中止自动安装，请点「前往 GitHub」手动下载"
         .to_string()
     })?;
-  let out_path = std::env::temp_dir().join(format!("Muse-Switcher-Update-{}.exe", now_ms()));
+  let out_path = std::env::temp_dir().join(format!("Muse-Space-Update-{}.exe", now_ms()));
   let mut last_err = String::from("下载更新包失败");
   let mut downloaded_ok = false;
 
@@ -272,7 +272,7 @@ where
     let client = match reqwest::Client::builder()
       .timeout(Duration::from_secs(300))
       .http1_only()
-      .user_agent("Muse-Switcher-Windows")
+      .user_agent("Muse-Space-Windows")
       .build()
     {
       Ok(c) => c,

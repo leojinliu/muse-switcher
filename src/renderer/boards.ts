@@ -12,6 +12,7 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
       rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>warnings.push(`${a.alias} · ${message}`));
     } catch (e) {
       warnings.push(`${a.alias} · ${e}`);
+      if (String(e).includes('超时')) break;
       continue;
     }
     const seen = new Set<string>();

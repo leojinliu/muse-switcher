@@ -614,7 +614,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     completionHandler: @escaping @MainActor () -> Void
   ) {
     let alert = NSAlert()
-    alert.messageText = "Muse Switcher"
+    alert.messageText = "Muse Space"
     alert.informativeText = message
     alert.alertStyle = .informational
     alert.addButton(withTitle: "确定")
@@ -666,15 +666,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let mainMenu = NSMenu()
 
     let appMenuItem = NSMenuItem()
-    let appMenu = NSMenu(title: "Muse Switcher")
-    appMenu.addItem(withTitle: "关于 Muse Switcher", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    let appMenu = NSMenu(title: "Muse Space")
+    appMenu.addItem(withTitle: "关于 Muse Space", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     let checkUpdItem = NSMenuItem(title: "检查更新…", action: #selector(handleMenuCheckUpdates), keyEquivalent: "")
     checkUpdItem.target = self
     appMenu.addItem(checkUpdItem)
     appMenu.addItem(.separator())
-    appMenu.addItem(withTitle: "隐藏 Muse Switcher", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    appMenu.addItem(withTitle: "隐藏 Muse Space", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     appMenu.addItem(.separator())
-    let quitItem = NSMenuItem(title: "退出 Muse Switcher", action: #selector(quitApp), keyEquivalent: "q")
+    let quitItem = NSMenuItem(title: "退出 Muse Space", action: #selector(quitApp), keyEquivalent: "q")
     quitItem.target = self
     appMenu.addItem(quitItem)
     appMenuItem.submenu = appMenu
@@ -866,16 +866,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = makeVectorTrayIcon()
     item.button?.imageScaling = .scaleProportionallyDown
-    item.button?.toolTip = "Muse Switcher"
+    item.button?.toolTip = "Muse Space"
     let menu = NSMenu()
-    let toggleItem = NSMenuItem(title: "显示 / 隐藏 Muse Switcher", action: #selector(toggleWindow), keyEquivalent: "")
+    let toggleItem = NSMenuItem(title: "显示 / 隐藏 Muse Space", action: #selector(toggleWindow), keyEquivalent: "")
     toggleItem.target = self
     menu.addItem(toggleItem)
     let updateItem = NSMenuItem(title: "检查更新…", action: #selector(handleMenuCheckUpdates), keyEquivalent: "")
     updateItem.target = self
     menu.addItem(updateItem)
     menu.addItem(.separator())
-    let quitItem = NSMenuItem(title: "退出 Muse Switcher", action: #selector(quitApp), keyEquivalent: "q")
+    let quitItem = NSMenuItem(title: "退出 Muse Space", action: #selector(quitApp), keyEquivalent: "q")
     quitItem.target = self
     menu.addItem(quitItem)
     item.menu = menu
@@ -1095,7 +1095,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       backing: .buffered,
       defer: false
     )
-    window.title = "Muse Switcher"
+    window.title = "Muse Space"
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     window.minSize = NSSize(width: 980, height: 640)
@@ -1879,7 +1879,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func updateTrayTooltip() {
     let pendingCount = accountBotStates.values.filter { $0 == "needs_auth" }.count
-    statusItem?.button?.toolTip = pendingCount > 0 ? "Muse Switcher · \(pendingCount) 个账号等待确认" : "Muse Switcher"
+    statusItem?.button?.toolTip = pendingCount > 0 ? "Muse Space · \(pendingCount) 个账号等待确认" : "Muse Space"
   }
 
   private func probeBackgroundBotStatus(_ accountId: String) async {

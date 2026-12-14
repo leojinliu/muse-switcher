@@ -3,7 +3,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// Renders the Muse Switcher App Icon:
+// Renders the Muse Space App Icon:
 // 3 stacked warm-ivory Muse squircle cards with subtle depth shadows & Meta cobalt-blue handwritten cursive 'm'.
 
 let rootDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent()
@@ -235,4 +235,4 @@ for px in [16, 32, 48, 128, 256, 512] {
 }
 try renderTrayIcon(pixelSize: 18).write(to: iconsDir.appendingPathComponent("trayTemplate.png"))
 try renderTrayIcon(pixelSize: 36).write(to: iconsDir.appendingPathComponent("trayTemplate@2x.png"))
-print("Rendered stacked Muse Switcher icons into \(iconsDir.path)")
+print("Rendered stacked Muse Space icons into \(iconsDir.path)")

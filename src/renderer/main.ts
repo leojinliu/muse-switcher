@@ -578,7 +578,7 @@ function renderTopBar(): string {
         }
         <div class="brand-pill">
           <div class="brand-mark">${BRAND_LOGO_SVG}</div>
-          <span class="brand-name">Muse Switcher</span>
+          <span class="brand-name">Muse Space</span>
         </div>
       </div>
 
@@ -1766,7 +1766,7 @@ function renderSettingsStage(): string {
           <div class="canvas-header">
             <div>
               <h1>${t("settingsTitle", languagePref)}</h1>
-              <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
+              <p>Muse Space v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
             </div>
           </div>
           ${isWinPlatform() ? '<div id="bridge-settings"></div>' : ''}
@@ -2037,7 +2037,7 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
-            <span>软件更新 · Muse Switcher</span>
+            <span>软件更新 · Muse Space</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">

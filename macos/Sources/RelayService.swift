@@ -611,7 +611,7 @@ final class RelayService: @unchecked Sendable {
           "label": "中继服务可达性 (/health)",
           "ok": true,
           "ms": ms,
-          "detail": "已检测到 Muse Switcher 中继服务（\(ms)ms）",
+          "detail": "已检测到 Muse Space 中继服务（\(ms)ms）",
         ])
       } else if statusCode == 404 {
         steps.append([
