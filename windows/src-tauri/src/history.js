@@ -1,4 +1,4 @@
-({action, path, requestId}) => {
+({action, path}) => {
   if (location.protocol !== 'https:' || !/(^|\.)muse\.ai$/.test(location.hostname)) return {waiting:true, error:'未进入 Muse'};
   if (document.readyState === 'loading') return {waiting:true,error:'文档加载中'};
   if (action === 'jump') {
@@ -22,100 +22,103 @@
     else return {waiting:true,error:'未找到 Muse 个人邮箱入口，请先打开账号侧栏'};
     return {ok:true};
   }
-  // WebView2 ExecuteScript returns synchronously. Poll a request-specific job,
-  // rather than returning a Promise or starting the same Action repeatedly.
-  const kinds = {
-    spaces: /^(?:Spaces|SpaceList)$/,
-    tasks: /^(?:ScheduledTasks|Schedules|ScheduledJobs|Automations|CronJobs|ScheduledTaskList)$/,
-    history: /^(?:(?:Side)?Chats|Conversations|Threads|ChatHistory|ConversationList|ChatList)$/,
-    detail: /^(?:Chat|SideChat|Conversation|Thread)(?:Messages|Details|ById)?$|^Messages$/
-  };
-  if (!Object.hasOwn(kinds,action) || action==='detail') return {error:'未知操作'};
-  const jobs = window.__museReadJobs ??= new Map();
-  const prior = jobs.get(action);
-  if (prior && prior.id===requestId) {
-    if (!prior.reply) return {waiting:true,error:prior.stage};
-    jobs.delete(action);
-    return prior.reply;
+  // Each probe runs in a disposable profile view. A full navigation resets this
+  // document's accumulator; the native caller retains the conversation list.
+  const wait = error => ({waiting:true,error});
+  if (document.readyState !== 'complete') return wait('等待页面加载');
+  if (/^\/(login|sign-in|auth)(\/|$)/.test(location.pathname)) return {error:'需要重新登录'};
+  const visible = el => el.getClientRects().length > 0;
+  const text = el => el?.innerText?.trim() || el?.getAttribute('aria-label')?.trim() || '';
+  const state = window.__museDomScan ??= {rows:new Map(), stable:0};
+  const busy = all('main [aria-busy=true], [role=dialog] [aria-busy=true], [data-testid=loading]').some(visible);
+  function settle(value) {
+    const key = JSON.stringify(value);
+    state.stable = !busy && key===state.last ? state.stable+1 : 0;
+    state.last = key;
+    return state.stable>=3;
   }
-  const modules = window.__museTp?.c;
-  let call;
-  for (const m of modules?.values?.() ?? []) {
-    if (typeof m?.exports?.callServer==='function') { call=m.exports.callServer; break; }
+  function scroll(el,up=false) {
+    let box=el?.parentElement;
+    while (box && box!==document.scrollingElement && !(box.scrollHeight>box.clientHeight+2 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box=box.parentElement;
+    box ||= document.scrollingElement;
+    if (!box) return false;
+    const before=box.scrollTop;
+    box.scrollTop += (up?-1:1)*Math.max(1,Math.floor(box.clientHeight*0.85));
+    return before!==box.scrollTop;
   }
-  if (!call) return {waiting:true,error:'Next.js callServer 未就绪'};
-  const refs = window.__museReadRefs ?? new Map();
-  function find(kind) {
-    for (const [name,id] of refs) {
-      const noun = name.replace(/^(?:fetch|get|list)(?:My|User|All|Hatch|Viewer)?/,'').replace(/Action$/,'');
-      if (kinds[kind].test(noun)) return {name,id};
+  if (action==='detail') {
+    if (location.pathname!==path) return wait('对话跳转未到达');
+    const selectors=['[data-message-id]','[data-message-author-role]','[data-testid="message"]','[data-role="user"],[data-role="assistant"]','main article','main .markdown'];
+    const nodes=selectors.map(s=>all(s).filter(visible)).find(a=>a.length);
+    if (!nodes) return wait('未识别消息正文');
+    const body=nodes.map(text).filter(Boolean).join('\n');
+    for (const node of nodes) {
+      const line=text(node);
+      if (line) state.rows.set(node.getAttribute('data-message-id')||line,line);
+    }
+    if (scroll(nodes[0],true) || !body || !settle(body)) return wait('等待对话正文及更早消息');
+    return {data:[...state.rows.values()].join('\n')};
+  }
+  const config = {
+    spaces:[/^\/spaces\/?$/i,/^(?:spaces|空间|我的空间)$/i],
+    tasks:[/^\/(?:settings\/)?(?:scheduled-tasks|schedules|automations|cron-jobs|tasks)\/?$/i,/^(?:scheduled tasks|schedules|automations|定时任务|计划任务|定時任務)$/i],
+    history:[/^\/(?:history|chats|conversations|threads|side-chats)\/?$/i,/^(?:all chats|chats|history|conversations|chat history|所有对话|全部对话|对话历史|历史记录|对话列表)$/i]
+  }[action];
+  if (!config) return {error:'未知操作'};
+  const [route,label]=config;
+  const matches=el=>[text(el),el.title,el.getAttribute('aria-label')].some(s=>label.test(s?.trim()));
+  const heading=all('main h1,main h2,[role=dialog] h1,[role=dialog] h2,[role=heading],[role=tab][aria-selected=true]').find(el=>visible(el)&&matches(el));
+  let sidebar=false;
+  if (!route.test(location.pathname) && !heading) {
+    if (state.opened) return wait('已点击入口，等待目标页面');
+    const link=links.find(a=>route.test(a.pathname) && !a.search)
+      || links.find(a=>a.href!==location.href && a.closest('nav,aside,header,[role=navigation]') && matches(a));
+    const button=all('nav button, aside button, [role=navigation] [role=button], [role=tab], [role=menuitem], header button').find(el=>visible(el)&&matches(el));
+    if (link || button) {
+      state.opened=true;
+      if (link) location.assign(link.href); else button.click();
+      return wait('导航到列表');
+    }
+    if (action!=='history') return wait(action==='spaces'?'未到达 Spaces 页':'未找到定时任务入口');
+    sidebar=true; // Some layouts expose conversations only in the home sidebar.
+  }
+  const root=heading?.closest('[role=dialog],main') || document.querySelector('main,[role=main]') || document.body;
+  const scope=sidebar?document:root;
+  let last;
+  if (action==='tasks') {
+    const candidates=Array.from(root.querySelectorAll('[data-task-id],[data-testid*=task-row],li,article,tr,[role=listitem],[role=row],[class*=task-card i]'));
+    for (const el of candidates.filter(visible)) {
+      const lines=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
+      if (lines.length<2 || lines.length>12 || el.querySelector('th')) continue;
+      const [title,...rest]=lines;
+      const status=rest.find(s=>/^(active|paused|disabled|enabled|completed|已启用|已暂停|暂停|已完成|运行中)$/i.test(s));
+      const schedule=rest.filter(s=>s!==status).join(' · ');
+      if (!schedule) continue;
+      const id=el.getAttribute('data-task-id')||title+' '+schedule;
+      state.rows.set(id,{id,title,status,schedule}); last=el;
+    }
+  } else {
+    const pattern=action==='spaces'?/^\/spaces?\/[\w-]+\/?$/:/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/;
+    for (const a of links) {
+      if (!pattern.test(a.pathname) || !visible(a)) continue;
+      if (sidebar ? !a.closest('nav,aside,[role=navigation],[data-testid*=sidebar]') : !scope.contains(a)) continue;
+      const title=text(a).split('\n')[0] || a.title || a.pathname;
+      const icon=a.querySelector('img')?.src || title.match(/^\p{Extended_Pictographic}/u)?.[0];
+      state.rows.set(a.pathname,{path:a.pathname,title,icon,body:''}); last=a;
     }
   }
-  const list = find(action);
-  if (!list || (action==='history' && !find('detail'))) window.__museScanReadRefs?.();
-  if (!list) return {waiting:true,error:`${action} 未发现只读列表 Action；bundle 相关名称：${[...refs.keys()].slice(0,12).join(', ')||'无'}`};
-  const job = {id:requestId,stage:list.name};
-  jobs.set(action,job);
-  const fields = {spaces:['spaces'],tasks:['scheduledTasks','scheduled_tasks','schedules','tasks','automations','jobs'],
-    history:['conversations','chats','threads','sideChats'],detail:['messages','turns']};
-  async function pages(ref,kind,input) {
-    const result=[], seen=new Set();
-    let cursor;
-    do {
-      if (jobs.get(action)!==job || Date.now()-job.started>110000) throw Error('读取已中止');
-      job.stage=ref.name;
-      const res=await call(ref.id,[cursor==null?input:{...input,cursor}]);
-      if (!res || res.error || res.success===false || res.ok===false) {
-        const code=res?.status ?? res?.error?.code;
-        throw Error(`请求失败 ${/^[\w-]{1,40}$/.test(String(code??''))?code:'返回为空或被拒绝'}`);
-      }
-      let data=res.data ?? res.result ?? res;
-      if (kind==='detail') data=data.conversation ?? data.thread ?? data.chat ?? data;
-      const key=fields[kind].find(k=>data[k]!=null);
-      const group=key?data[key]:data;
-      const rows=Array.isArray(group)?group:group.items ?? group.nodes ?? group.edges;
-      if (!Array.isArray(rows)) throw Error('未识别列表结构');
-      for (const row of rows) result.push(row?.node ?? row);
-      const meta=group.pageInfo ?? data.pageInfo ?? data.pagination ?? data;
-      const more=meta.hasNextPage ?? meta.hasMore ?? meta.has_more;
-      cursor=more===false?null:meta.nextCursor ?? meta.next_cursor ?? (more?meta.endCursor:null);
-      if ((more && !cursor) || (cursor && seen.has(cursor))) throw Error('分页游标缺失或重复');
-      seen.add(cursor);
-    } while(cursor);
-    return result;
+  if (!state.rows.size && !sidebar && /^(?:no (?:scheduled tasks|spaces|chats|conversations)(?: yet)?|暂无(?:定时任务|空间|对话))[.!。]?$/im.test(text(root)) && settle([])) return {data:[]};
+  if (!state.rows.size) return wait(sidebar?'未找到对话列表或侧栏链接':'目标页无记录或列表结构未识别');
+  const more=Array.from((sidebar?last?.closest('nav,aside,[role=navigation]'):root)?.querySelectorAll('button')||[])
+    .find(el=>visible(el)&&!el.disabled&&/^(load more|show more|加载更多|显示更多)$/i.test(text(el)));
+  if (more && !busy && (more!==state.more || state.moreCount!==state.rows.size)) {
+    state.more=more;
+    state.moreCount=state.rows.size;
+    state.stable=0;
+    more.click();
+    return wait('加载更多');
   }
-  function text(v,depth=0) {
-    if (depth>10 || !v) return '';
-    if (typeof v==='string') return v.trim();
-    if (Array.isArray(v)) return v.map(x=>text(x,depth+1)).filter(Boolean).join('\n');
-    return text(v.text ?? v.body ?? v.content ?? v.parts ?? v.message ?? v.value,depth+1);
-  }
-  async function read() {
-    job.started=Date.now();
-    const rows=await pages(list,action,{});
-    const result=[];
-    for (const row of rows) {
-      if (!row || typeof row!=='object') throw Error('列表记录格式错误');
-      if (action!=='history') { result.push(row); continue; }
-      const id=row.id ?? row.conversationId ?? row.threadId ?? row.chatId;
-      const link=row.path || row.url || row.href || (id?`/c/${id}`:'');
-      const u=new URL(link,location.origin);
-      if (u.origin!==location.origin || !/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/.test(u.pathname)) throw Error('对话链接格式不支持');
-      let messages=row.messages ?? row.turns;
-      if (!Array.isArray(messages) || !messages.length || row.hasMoreMessages) {
-        const detail=find('detail');
-        if (!detail || !id) throw Error('缺少正文或未找到对话详情 Action');
-        const key=/Thread/.test(detail.name)?'threadId':/Chat/.test(detail.name)?'chatId':'conversationId';
-        messages=await pages(detail,'detail',{[key]:id});
-      }
-      const body=text(messages);
-      if (messages.length && !body) throw Error('无法解析正文');
-      result.push({path:u.pathname,title:row.title||row.name||'',body});
-    }
-    return result;
-  }
-  read().then(data=>{job.reply={data};},e=>{
-    job.reply={error:`${job.stage} · ${String(e?.message||'调用失败').slice(0,140)}`};
-  });
-  return {waiting:true,error:job.stage};
+  const rows=[...state.rows.values()];
+  if (scroll(last) || !settle(rows)) return wait(`列表加载中 · ${rows.length}`);
+  return {data:rows,warning:sidebar?'仅发现侧栏对话，可能不完整':more?'仍有更多记录，列表可能不完整':''};
 }

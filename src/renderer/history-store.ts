@@ -20,20 +20,24 @@ export async function indexStore(key:string, entries?:Entry[]):Promise<Entry[]|u
   });
 }
 
-type Reply = {error?:string; waiting?:boolean; data?:any; ok?:boolean};
-export async function historyRequest(id:string, path:string, jump=false, probe?:'unread'|'spaces'|'tasks'|'mail') {
+type Reply = {warning?:string;error?:string; waiting?:boolean; data?:any; ok?:boolean};
+export async function historyRequest(id:string, path:string, jump=false, probe?:'unread'|'spaces'|'tasks'|'mail', warn?:(message:string)=>void) {
   const action = jump ? 'jump' : probe ?? 'history';
-  const requestId=crypto.randomUUID();
   const deadline = Date.now() + (action==='history'?120000:20000);
   let stage = '打开账号';
-  const discoveryDeadline=Date.now()+12000;
+
   while (Date.now() < deadline) {
-    const reply = await invoke<Reply>('museHistory', {id,action,path,requestId});
+    const reply = await invoke<Reply>('museHistory', {id,action,path});
     if (!reply) throw new Error('WebView 脚本无返回');
+    if (reply.warning) warn?.(reply.warning);
     if (reply.ok || reply.data != null) return reply.data;
     stage = reply.error || '页面无数据';
-    if (!reply.waiting || (Date.now()>discoveryDeadline && /未发现只读|callServer 未就绪/.test(stage))) throw new Error(stage);
+    if (!reply.waiting) throw new Error(stage);
     await new Promise(resolve => setTimeout(resolve, 750));
   }
   throw new Error(stage + ' · 超时');
+}
+
+export function backgroundFirst<T extends {id:string}>(accounts:T[], active?:string|null) {
+  return [...accounts].sort((a,b)=>Number(a.id===active)-Number(b.id===active));
 }

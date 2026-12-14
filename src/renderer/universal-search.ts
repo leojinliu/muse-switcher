@@ -1,6 +1,6 @@
 import { invoke, type MuseDesktopApi } from './bridge';
 import { mergeHistory } from '../shared/history';
-import { historyRequest, indexStore } from './history-store';
+import { backgroundFirst, historyRequest, indexStore } from './history-store';
 import type { ManagerSnapshot, MuseAccountRecord } from '../shared/types';
 
 type Row = { text: string; path: string };
@@ -38,7 +38,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     diagnostics.length = 0;
     const btn = document.querySelector<HTMLButtonElement>('#build-history');
     if (btn) btn.disabled = true;
-    for (const [i,a] of accounts.entries()) {
+    for (const [i,a] of backgroundFirst(accounts,latest.activeAccountId).entries()) {
       const key = profile(a);
       const label = `${i+1}/${accounts.length} ${a.alias}`;
       let stage = '读取本地索引';
@@ -48,7 +48,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
         const prior = await indexStore(key) ?? [];
         stage = '读取 Muse 历史';
         progress(`${label} · ${stage}`);
-        const {entries} = mergeHistory(await historyRequest(a.id,''), prior);
+        const {entries} = mergeHistory(await historyRequest(a.id,'',false,undefined, message=>diagnostics.push(`${a.alias} · ${message}`)), prior);
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         stage = '保存索引';
         await indexStore(key, entries);

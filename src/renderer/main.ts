@@ -1,7 +1,7 @@
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
 import { scanBoard, type BoardItem } from './boards';
-import { historyRequest } from './history-store';
+import { backgroundFirst, historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
@@ -2856,7 +2856,7 @@ function bindEvents(): void {
     const board: ModalState = {kind:'tasks',spaces,loading:true,items:[]};
     await openModal(board);
     try {
-      const result = isWinPlatform() ? await scanBoard(snapshot?.accounts||[],spaces,()=>modal===board)
+      const result = isWinPlatform() ? await scanBoard(backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId),spaces,()=>modal===board)
         : {items:await api.scanScheduledTasks()};
       Object.assign(board,result);
     } catch (e) { board.warnings=[String(e)]; }

@@ -10,43 +10,43 @@ function scan(action:string, window={},links:object[]=[],querySelectorAll=(_s:st
   return runInNewContext(`(${script})({action})`,{URL,action,window,location,document:{links,querySelectorAll}});
 }
 
-function fixture(names:string[],callServer:Function) {
-  const window:any = {__museTp:{c:new Map([[0,{exports:{callServer}}]])}};
-  const src=names.map((name,i)=>`(0,e.createServerReference)("${String(i+1).repeat(42)}",a,b,c,"${name}")`).join(';');
-  const hooks=readFileSync('windows/src-tauri/src/muse_scripts.rs','utf8');
-  runInNewContext(hooks.slice(hooks.indexOf('const readRef ='),hooks.indexOf('};',hooks.indexOf('const readRef ='))),{window,src});
-  return window;
+function view(pathname:string, links:any[]=[], rows:any[]=[]) {
+  const window={};
+  const location={protocol:'https:',hostname:'muse.ai',origin:'https://muse.ai',pathname,assign:(href:string)=>location.pathname=new URL(href).pathname};
+  const root={contains:()=>true,querySelectorAll:(s:string)=>s==='button'?[]:rows};
+  const document={readyState:'complete',links,body:root,querySelector:()=>root,querySelectorAll:(s:string)=>s==='[data-message-id]'?rows:[]};
+  const poll=(action:string,path='')=>runInNewContext(`(${script})({action,path})`,{window,document,location,action,path});
+  return {document,location,poll};
 }
-async function read(action:string,window:object) {
-  assert.equal(scan(action,window).waiting,true);
-  await new Promise(resolve=>setImmediate(resolve));
-  return scan(action,window);
+function element(innerText:string,pathname='') {
+  return {innerText,pathname,origin:'https://muse.ai',href:'https://muse.ai'+pathname,getAttribute:()=>null,
+    getClientRects:()=>[{}],querySelector:()=>null,closest:()=>null};
 }
-test('bundle references only, no DOM or embedded state fallback',async()=>{
-  const w=fixture(['deleteSpaceAction','fetchSpacesAction','listScheduledTasksAction'],(id:string)=>
-    id.startsWith('2')?{data:{spaces:[{name:'A'}]}}:{scheduledTasks:[{title:'run',cron:'0 8 * * *'}]});
-  assert.equal((await read('spaces',w)).data[0].name,'A');
-  assert.equal((await read('tasks',w)).data[0].title,'run');
-  assert.match(scan('history',w).error,/未发现/);
-  assert.equal(w.__museReadRefs.size,2);
+test('spaces wait for load and stable DOM, reject external links',()=>{
+  const v=view('/spaces',[element('A','/spaces/a'),{...element('X','/spaces/x'),origin:'https://example.org'}]);
+  v.document.readyState='interactive';
+  assert.equal(v.poll('spaces').waiting,true);
+  v.document.readyState='complete';
+  for(let i=0;i<3;i++) assert.equal(v.poll('spaces').waiting,true);
+  const rows=v.poll('spaces').data;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].title,'A');
 });
-
-test('paginated list and detail through callServer, with no duplicate requests',async()=>{
-  let n=0;
-  const w=fixture(['listConversationsAction','getConversationMessagesAction'],(id:string,[arg]:any[])=>{
-    n++;
-    if (id.startsWith('2')) return {messages:[{parts:[{text:arg.conversationId}]}]};
-    return {conversations:[{id:arg.cursor||'one'}],nextCursor:arg.cursor?null:'two'};
-  });
-  const reply=await read('history',w);
-  assert.equal(reply.data[1].body,'two');
-  assert.equal(n,4);
+test('tasks navigate before reading the table',()=>{
+  const v=view('/',[element('Scheduled Tasks','/scheduled-tasks')],[element('test\nDaily\nActive')]);
+  assert.equal(v.poll('tasks').waiting,true);
+  assert.equal(v.location.pathname,'/scheduled-tasks');
+  for(let i=0;i<3;i++) v.poll('tasks');
+  assert.equal(v.poll('tasks').data[0].schedule,'Daily');
 });
-
-test('refuse repeated cursors and unknown replies',async()=>{
-  const w=fixture(['getChatsAction','getSpacesAction'],(id:string)=>id.startsWith('1')?{chats:[],nextCursor:'x'}:'<html>');
-  assert.match((await read('history',w)).error,/游标/);
-  assert.match((await read('spaces',w)).error,/getSpacesAction.*结构/);
+test('history lists links and waits for the matching conversation body',()=>{
+  const v=view('/chats',[element('test','/c/one')]);
+  for(let i=0;i<3;i++) v.poll('history');
+  const path=v.poll('history').data[0].path;
+  assert.equal(v.poll('detail',path).waiting,true);
+  const detail=view(path,[],[element('body')]);
+  for(let i=0;i<3;i++) detail.poll('detail',path);
+  assert.equal(detail.poll('detail',path).data,'body');
 });
 
 test('partial snapshots retain cached bodies and unseen conversations, reject external paths',()=>{

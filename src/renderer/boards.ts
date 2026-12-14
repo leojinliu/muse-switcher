@@ -9,7 +9,7 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
     if (a.authState === 'logged_out') { warnings.push(`${a.alias} · 未登录`); continue; }
     let rows:Record<string,any>[];
     try {
-      rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks');
+      rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>warnings.push(`${a.alias} · ${message}`));
     } catch (e) {
       warnings.push(`${a.alias} · ${e}`);
       continue;

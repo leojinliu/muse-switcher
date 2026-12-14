@@ -101,6 +101,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
       if (profile !== c || after !== cursor) return;
       const bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
       for (const m of page.messages) {
+        if (m.text.trimStart().startsWith("USAGE-REPORT")) continue;
         const card = document.createElement("div");
         card.className = "msg-card" + (m.from === c.member ? " user" : "");
         const head = document.createElement("div");

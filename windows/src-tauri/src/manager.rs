@@ -668,6 +668,82 @@ impl AppManager {
     Self::apply_layout_locked(app, &mut st);
   }
 
+  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, seconds: u64) -> Result<Value,String> {
+    let js = format!("({})({})", include_str!("history.js"), json!({"action":action,"path":path}));
+    let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let mut stage = "页面未响应".to_owned();
+    while tokio::time::Instant::now() < until {
+      tokio::time::sleep(Duration::from_millis(500)).await;
+      if let Some(reply) = Self::eval_json(wv, &js).await {
+        if !reply["data"].is_null() { return Ok(reply); }
+        if let Some(error) = reply["error"].as_str() {
+          stage = error.to_owned();
+          if reply["waiting"] != true { return Err(stage); }
+        }
+      }
+    }
+    Err(format!("{action} · {stage} · 超时"))
+  }
+
+  // Never navigate, suspend or evict an interactive view. The temporary child
+  // shares the account's WebView2 profile, but not its navigation stack.
+  async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
+    static SCAN: Mutex<()> = Mutex::const_new(());
+    let _guard = SCAN.lock().await;
+    let (acc, dir) = {
+      let st = self.inner.lock().await;
+      let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?.clone();
+      (acc, st.user_data_dir.join("profiles").join(id))
+    };
+    let mut url = Url::parse(acc.url.as_deref().unwrap_or("https://muse.ai/").trim()).map_err(|_| "账号网址无效")?;
+    if url.scheme() != "https" || !url.host_str().is_some_and(|h| h=="muse.ai" || h.ends_with(".muse.ai")) {
+      return Err("不是 Muse 账号".into());
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    url.set_path(if action=="spaces" { "/spaces" } else { "/" });
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut builder = tauri::webview::WebviewBuilder::new(
+      format!("scan-{}",uuid::Uuid::new_v4()),tauri::WebviewUrl::External(url.clone()),
+    ).data_directory(dir).focused(false);
+    if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
+      builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
+    }
+    if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
+      builder = builder.proxy_url(Url::parse(px).map_err(|_| "代理网址无效")?);
+    }
+    let wv = app.get_window("main").ok_or("主窗口不存在")?.add_child(
+      builder,LogicalPosition::new(-4096.0,-4096.0),LogicalSize::new(1280.0,900.0),
+    ).map_err(|e| format!("创建后台视图失败：{e}"))?;
+    let _ = wv.hide();
+    let result = async {
+      let mut reply = Self::wait_for_dom(&wv,action,"",45).await?;
+      if action != "history" { return Ok(reply); }
+      let mut warnings = Vec::new();
+      if let Some(s) = reply["warning"].as_str().filter(|s| !s.is_empty()) { warnings.push(s.to_owned()); }
+      let rows = reply["data"].as_array_mut().ok_or("对话列表格式错误")?;
+      let until = tokio::time::Instant::now()+Duration::from_secs(300);
+      let mut found = 0;
+      let mut first_error = None;
+      for row in rows.iter_mut() {
+        if tokio::time::Instant::now() >= until { warnings.push("正文抓取达到 5 分钟上限".into()); break; }
+        let path = row["path"].as_str().ok_or("缺少对话链接")?.to_owned();
+        url.set_path(&path);
+        if let Err(e) = wv.navigate(url.clone()) { first_error.get_or_insert(e.to_string()); continue; }
+        match Self::wait_for_dom(&wv,"detail",&path,18).await {
+          Ok(detail) => { row["body"] = detail["data"].clone(); found+=1; }
+          Err(e) => { first_error.get_or_insert(e); }
+        }
+      }
+      if let Some(error) = first_error { warnings.push(error); }
+      warnings.push(format!("已抓取正文 {found}/{}，仅覆盖页面可加载内容",rows.len()));
+      reply["warning"] = json!(warnings.join(" · "));
+      Ok::<Value,String>(reply)
+    }.await;
+    wv.close().map_err(|e| format!("关闭后台视图失败：{e}"))?;
+    result
+  }
+
   async fn eval_json(wv: &tauri::Webview, js: &str) -> Option<Value> {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let cell = Arc::new(std::sync::Mutex::new(Some(tx)));
@@ -1414,6 +1490,10 @@ impl AppManager {
       }
       "museHistory" => {
         let id = arg0["id"].as_str().ok_or("缺少账号")?;
+        let action = arg0["action"].as_str().ok_or("缺少操作")?;
+        if matches!(action, "history" | "spaces" | "tasks") {
+          return self.scan_account(app, id, action).await;
+        }
         let label = self.ensure_account_view(app, id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号未打开")?;
         let js = format!("({})({})", include_str!("history.js"), arg0);
