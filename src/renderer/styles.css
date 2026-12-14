@@ -1096,33 +1096,6 @@ html, body, #app {
   font-size: 12px;
 }
 
-.compact-expiry {
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  padding: 1px 5px;
-  border-radius: 99px;
-  background: var(--panel-subtle);
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.compact-expiry.ok {
-  background: var(--online-soft);
-  color: var(--online);
-}
-
-.compact-expiry.warn {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-
-.compact-expiry.danger {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
 .compact-warm-pill {
   font-size: 9.5px;
   font-weight: 650;
@@ -1284,7 +1257,6 @@ html, body, #app {
 }
 
 .acc-card.compact:hover .kbd,
-.acc-card.compact:hover .compact-expiry,
 .acc-card.compact:hover .compact-warm-pill {
   display: none;
 }
@@ -2474,14 +2446,14 @@ code {
   background: transparent; text-align: left; border: none; border-radius: 6px; cursor: pointer; }
 .page-hit:hover { background: var(--border); }
 
-.account-stage .subbar { position: relative; }
-.account-label { margin-left: auto; display: flex; align-items: center; gap: 5px; }
-.split-controls { position: absolute; left: 50%; transform: translateX(-50%); }
-@container (max-width: 630px) {
-  .account-stage .subbar { overflow-x: auto; }
-  .split-controls { position: static; transform: none; margin: auto; }
-  .account-label { display: none; }
-}
+.account-stage .subbar { overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; min-width:0; }
+.account-label { margin-left:auto; display:flex; align-items:center; gap:5px; flex:none; }
+.account-label .acc-avatar { display:flex; }
+.account-label .subbar-title { display:block; max-width:110px; }
+.split-controls { flex:none; padding-right:8px; }
+.unread-count:not(:empty) { position:absolute; z-index:2; top:-5px; right:-5px; padding:1px 4px; border-radius:12px; color:white; background:#cf3946; font-size:11px; }
+#index-errors:not(:empty) { white-space:pre-line; overflow:auto; overflow-wrap:anywhere; max-height:145px; flex:none; padding:6px; font-size:12px; }
+.sidebar.collapsed #index-errors {display:none}
 .index-controls { display: flex; align-items: center; gap: 5px; padding: 0 10px 6px; font-size: 11px; }
 .index-controls span { overflow-wrap: anywhere; }
 .sidebar.collapsed .index-controls { display: none; }

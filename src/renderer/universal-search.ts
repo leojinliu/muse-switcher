@@ -18,13 +18,14 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
   let building = false;
   let summary = '首次全量 · 后续增量';
   let latest: ManagerSnapshot;
+  const diagnostics:string[] = [];
   const failed = new Set<string>();
   const profile = (a:MuseAccountRecord) => JSON.stringify([a.id, a.email?.toLowerCase()]);
   const valid = (key:string) => latest.accounts.some(a => profile(a) === key && a.authState !== 'logged_out');
 
   function controls() {
     return `<div class="index-controls"><button class="btn xs" id="build-history" ${building ? 'disabled' : ''}
-      title="逐账号读取历史，明文保存在本机，不发送聊天指令">建立索引</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div>`;
+      title="逐账号读取历史，明文保存在本机，不发送聊天指令">建立索引</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div><div id="index-errors">${esc(diagnostics.join("\n"))}</div>`;
   }
   function progress(message:string) {
     summary = message;
@@ -34,6 +35,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
   async function build(accounts:MuseAccountRecord[]) {
     if (building) return;
     building = true;
+    diagnostics.length = 0;
     const btn = document.querySelector<HTMLButtonElement>('#build-history');
     if (btn) btn.disabled = true;
     let successes = 0;
@@ -41,19 +43,29 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     for (const [i,a] of accounts.entries()) {
       const key = profile(a);
       const label = `${i+1}/${accounts.length} ${a.alias}`;
+      let stage = '读取本地索引';
       progress(label);
       try {
-        if (!valid(key)) throw new Error();
+        if (!valid(key)) throw new Error('未登录或账号发生变化');
         const entries = await syncHistory(async path => {
-          if (!valid(key)) throw new Error();
+          if (!valid(key)) throw new Error('未登录或账号发生变化');
+          stage = path.split('?')[0];
+          progress(`${label} · ${stage}`);
           return historyRequest(a.id, path);
         }, await indexStore(key) ?? [], (n,total) => progress(`${label} · ${n}/${total}`));
-        if (!valid(key)) throw new Error();
+        if (!valid(key)) throw new Error('未登录或账号发生变化');
+        stage = '保存索引';
         await indexStore(key, entries);
+        if (entries.length===1 && entries[0].path==='/') diagnostics.push(`${a.alias} · 仅主聊天消息流，未取得对话目录`);
         failed.delete(key);
         successes++;
         count += entries.length;
-      } catch { failed.add(key); }
+      } catch (e) {
+        failed.add(key);
+        diagnostics.push(`${a.alias} · ${stage}: ${e}`);
+      }
+      const errors = document.getElementById('index-errors');
+      if (errors) errors.textContent = diagnostics.join('\n');
     }
     building = false;
     progress(`${successes}/${accounts.length} 账号 · ${count} 对话` +

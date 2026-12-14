@@ -66,6 +66,9 @@ fn persist(path: &Path, scope: &str, messages: &[Value]) -> Result<()> {
   let mut db = open(path)?;
   let tx = db.transaction().map_err(|_| STORAGE)?;
   for m in messages {
+    let id = field(m,"id")?;
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE scope=? AND mid=?)",
+      params![scope,id], |r| r.get::<_,bool>(0)).map_err(|_| STORAGE)? { continue; }
     let bytes = dpapi(m.to_string().as_bytes(), true)?;
     tx.execute("INSERT INTO messages(scope,mid,data) VALUES (?,?,?) ON CONFLICT(scope,mid) DO NOTHING",
       params![scope, field(m,"id")?, bytes]).map_err(|_| STORAGE)?;
@@ -116,6 +119,18 @@ pub async fn dispatch(dir: PathBuf, method: &str, arg: &Value) -> Result<Value> 
   let http = Client::builder().timeout(Duration::from_secs(35)).redirect(reqwest::redirect::Policy::none())
     .build().map_err(|_| "四方桥网络初始化失败")?;
   match method {
+    "fourWayUpload" => {
+      use base64::{engine::general_purpose::STANDARD, Engine};
+      use reqwest::multipart::{Form, Part};
+      let name = field(arg,"name")?;
+      let bytes = STANDARD.decode(field(arg,"data")?).map_err(|_| "附件编码错误")?;
+      if bytes.len() > 10 * 1024 * 1024 { return Err("单文件上限 10 MB".into()); }
+      let form = Form::new().part("file", Part::bytes(bytes).file_name(name.to_owned()));
+      let res = request(http.post(format!("{url}/v1/upload")).multipart(form), key).await?;
+      let fid = field(&res,"id")?;
+      if res["ok"] != true || !fid.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("上传失败".into()); }
+      return Ok(json!(format!("{url}/v1/file/{fid}")));
+    }
     "fourWaySend" => {
       let to = field(arg,"to")?;
       let text = field(arg,"text")?;
@@ -132,18 +147,15 @@ pub async fn dispatch(dir: PathBuf, method: &str, arg: &Value) -> Result<Value> 
       let res = request(http.get(format!("{url}/v1/inbox?wait=25")),key).await?;
       let batch = res["messages"].as_array().ok_or("收件箱返回异常")?;
       if batch.is_empty() { return Ok(Value::Null); }
-      let mut ids = Vec::new();
       for m in batch {
         if m["to"] != "group" && m["to"] != member { return Err("成员与 Key 不匹配".into()); }
         field(m,"from")?;
         field(m,"text")?;
-        ids.push(field(m,"id")?);
+        field(m,"id")?;
       }
       if config(&open(&path)?)?["revision"] != c["revision"] { return Ok(Value::Null); }
-      // Never acknowledge until the whole batch is durable. Redelivery is idempotent.
+      // The inbox is shared by all clients of this member. Never consume it.
       persist(&path,&scope,batch)?;
-      let ack = request(http.post(format!("{url}/v1/ack")).json(&json!({"ids":ids})),key).await?;
-      if ack["ok"] != true { return Err("确认失败".into()); }
     }
     _ => return Err("未知桥操作".into()),
   }

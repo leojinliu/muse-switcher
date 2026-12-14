@@ -27,6 +27,13 @@ async fn muse_dispatch(
   if webview.label() != "manager" {
     return Err("仅主管理视图可调用本地桥接".into());
   }
+  if method == "desktopNotice" {
+    use tauri_plugin_notification::NotificationExt;
+    let title = args.first().and_then(Value::as_str).unwrap_or("Muse Switcher");
+    app.notification().builder().title(title.to_owned()).body("有新消息").show()
+      .map_err(|e| e.to_string())?;
+    return Ok(Value::Null);
+  }
   if method.starts_with("fourWay") {
     let dir = app.path().app_local_data_dir().map_err(|_| "无法定位本地目录")?;
     return four_way::dispatch(dir, &method, args.first().unwrap_or(&Value::Null)).await;
@@ -51,6 +58,7 @@ pub fn run() {
   let mgr = Arc::new(AppManager::new(&app_version));
 
   tauri::Builder::default()
+    .plugin(tauri_plugin_notification::init())
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
       let show_item = MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Switcher").build(app)?;

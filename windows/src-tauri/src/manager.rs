@@ -379,7 +379,7 @@ impl AppManager {
         // 最后一列吃掉余数，避免浮点缝隙。
         let idx = pane_index.unwrap_or(0);
         // Leave the manager's neutral split-backdrop visible between native WebViews.
-        let gap = 1.0;
+        let gap = 3.0;
         let col_w = (stage_w - gap * (pane_count - 1) as f64) / pane_count as f64;
         let offset = (col_w + gap) * idx as f64;
         let x = left_w + offset;
@@ -1416,6 +1416,9 @@ impl AppManager {
         let id = arg0["id"].as_str().ok_or("缺少账号")?;
         let label = self.ensure_account_view(app, id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号未打开")?;
+        if arg0["action"] == "taskDom" {
+          return Self::eval_json(&wv, muse_scripts::SCAN_SCHEDULED_TASKS_JS).await.ok_or_else(|| "页面未响应".into());
+        }
         let js = format!("({})({})", include_str!("history.js"), arg0);
         Self::eval_json(&wv, &js).await.ok_or_else(|| "历史接口未响应".into())
       }

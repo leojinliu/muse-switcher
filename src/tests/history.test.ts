@@ -30,3 +30,23 @@ test('incompatible API, cursor loop and cross-origin permalink fail closed', asy
     await assert.rejects(syncHistory(async p => p.endsWith('/messages') ? [] : body, [], noop));
   }
 });
+
+test('timeline-only Muse profiles page messages without replacing a directory',async()=>{
+  const get=async (path:string)=>{
+    if(path==='/api/messages') return {messages:[{body:'one'}],hasMore:true,nextCursor:'n'};
+    if(path==='/api/messages?cursor=n') return {messages:[{parts:[{text:'two'}]}]};
+    throw Object.assign(new Error('HTTP 404'),{status:404});
+  };
+  const entries=await syncHistory(get,[],noop);
+  assert.equal(entries[0].text,'one\ntwo');
+  await assert.rejects(syncHistory(get,[{...entries[0],path:'/c/foo'}],noop));
+});
+
+test('auth failure stops fallback and identifies the endpoint',async()=>{
+  let calls=0;
+  await assert.rejects(syncHistory(async()=>{
+    calls++;
+    throw Object.assign(new Error('HTTP 401'),{status:401});
+  },[],noop),/conversations.*401/);
+  assert.equal(calls,1);
+});

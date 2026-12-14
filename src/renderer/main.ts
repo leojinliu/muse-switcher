@@ -1,6 +1,7 @@
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
-import { formatRemainingExpiry } from "../shared/quota";
+import { scanBoard, type BoardItem } from './boards';
+import { historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
@@ -16,7 +17,6 @@ import type {
   CapabilitySyncEffectiveStatus,
   LocalCapabilityPackage,
   MuseAccountRecord,
-  ScheduledTaskItem,
   SharedCapabilityItem,
   SkillScope,
 } from "../shared/types";
@@ -33,7 +33,30 @@ import {
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
-const fourWay = createFourWay(render);
+function notify(title:string) {
+  if (snapshot?.settings.desktopNotifications !== false)
+    void invoke('desktopNotice',title).catch(()=>showToast('Windows 通知发送失败',true));
+}
+const fourWay = createFourWay(render,notify);
+const unread = new Map<string,number>();
+async function checkUnread() {
+  const state = snapshot;
+  if (!state) return;
+  for (const a of state.accounts) {
+    if (!state.warmAccountIds.includes(a.id) || a.authState==='logged_out') continue;
+    try {
+      const n = await historyRequest(a.id,'',false,'unread');
+      if (!Number.isSafeInteger(n) || n<0) continue;
+      const prev = unread.get(a.id);
+      if (prev!=null && n>prev) notify(`Muse · ${a.alias} (${n})`);
+      unread.set(a.id,n);
+      for (const badge of document.querySelectorAll<HTMLElement>('[data-unread-id]')) {
+        if (badge.dataset.unreadId===a.id) badge.textContent=n?String(n):'';
+      }
+    } catch { /* Profile suspended or navigating; retry next cycle. */ }
+  }
+  setTimeout(checkUnread,12000);
+}
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
 let localToast: { text: string; isError: boolean } | null = null;
@@ -285,7 +308,9 @@ type ModalState =
   | {
       kind: "tasks";
       loading: boolean;
-      items: ScheduledTaskItem[];
+      items: BoardItem[];
+      spaces?:boolean;
+      warnings?:string[];
     }
   | {
       kind: "command_palette";
@@ -582,6 +607,7 @@ function renderTopBar(): string {
 
       <div class="topbar-right">
         ${updateBtnHtml}
+        ${isWinPlatform()?`<button class="btn sm" id="btn-spaces" data-no-drag="1">Spaces</button>`:''}
         <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
         <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
         ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
@@ -617,7 +643,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           : acc.authState === "authenticated"
             ? "ok"
             : "warn";
-  const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
+  const badge = `<b class="unread-count" data-unread-id="${esc(acc.id)}">${unread.get(acc.id)||""}</b>`;
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const splitPaneCount = snapshot.splitPaneCount === 3 ? 3 : 2;
   const isSplitSecond = Boolean(
@@ -724,11 +750,6 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       compactQuotaLabel = acc.email || "点击切换";
     }
 
-    const compactExpiry =
-      acc.authState !== "logged_out"
-        ? expiry.text.replace(/^剩余\s*/, "")
-        : "未登录";
-
     const needsAuth = botState === "needs_auth";
     const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · 等待确认 / 批准，点击前往" : isWarm ? " · 已后台预热，点击秒切" : ""}`;
     const warmPill =
@@ -736,9 +757,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ? `<span class="compact-warm-pill warn pulse-badge">待确认</span>`
         : botState === "working"
           ? `<span class="compact-warm-pill working">工作中</span>`
-          : isWarm
-            ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
-            : "";
+          : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
@@ -748,7 +767,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     return `
       <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
-          <div class="acc-avatar-wrap">
+          <div class="acc-avatar-wrap">${badge}
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
               ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
             </div>
@@ -761,7 +780,6 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
               <span class="acc-name">${esc(acc.alias)}</span>
               ${splitBadge}
               ${warmPill}
-              <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
               ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
             </div>
             ${
@@ -793,7 +811,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   return `
     <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
       <div class="acc-head">
-        <div class="acc-avatar-wrap">
+        <div class="acc-avatar-wrap">${badge}
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
@@ -814,13 +832,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       ${pageErr ? `<div class="msg-err">${esc(pageErr.message)}</div>` : ""}
       ${quotaHtml}
 
-      <div class="acc-meta-row">
-        ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">未登录</span>`}
-        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">独立代理</span>` : ""}
-        ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
-        ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
-        ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
-      </div>
+      ${(acc.tags||[]).length ? `<div class="acc-tag-row">${acc.tags!.map(t=>`<span class="acc-tag-pill">${esc(t)}</span>`).join('')}</div>` : ''}
 
       <div class="acc-ops" data-stop-prop="1">
         <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 标签 / 代理 / Cookie">${ICO.sliders} 配置</button>
@@ -2494,6 +2506,7 @@ function renderModal(): string {
   }
 
   if (modal.kind === "tasks") {
+    const spaces = modal.spaces;
     const rows = modal.items
       .map(
         (it) => `
@@ -2502,11 +2515,12 @@ function renderModal(): string {
               <div style="min-width:0">
                 <div class="panel-card-title" style="font-size:13px">
                   <span class="badge">${esc(it.accountAlias)}</span>
+                  ${spaces ? (/^https:\/\/muse\.ai\//.test(it.icon||'') ? `<img width="24" height="24" alt="🗂️" src="${esc(it.icon)}">` : esc((it.icon?.length||0)<12?it.icon:'🗂️')) : ''}
                   <span>${esc(it.title)}</span>
                 </div>
-                <div class="panel-card-desc">${esc(it.schedule)} · ${esc(it.status)}</div>
+                <div class="panel-card-desc">${spaces?esc(it.path):esc(it.schedule)+" · "+esc(it.status)}</div>
               </div>
-              <button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${t("tasksOpenAccount", languagePref)}</button>
+              <button class="btn xs" data-path="${esc(it.path||'')}" data-task-open-acc="${esc(it.accountId)}">${spaces?"Open":t("tasksOpenAccount", languagePref)}</button>
             </div>
           </div>
         `
@@ -2516,15 +2530,16 @@ function renderModal(): string {
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box" style="max-width:560px">
           <div class="modal-head">
-            <span>${ICO.calendar} ${t("tasksTitle", languagePref)}</span>
+            <span>${ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body" style="max-height:420px;overflow-y:auto">
             ${
               modal.loading
-                ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已预热账号的定时任务…", "Scanning warm accounts for scheduled tasks…")}</div>`
-                : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${t("tasksEmpty", languagePref)}</div>`
+                ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已登录账号…", "Scanning signed-in accounts…")}</div>`
+                : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${spaces?"未发现 Space":bi("未发现定时任务","No scheduled tasks found")}</div>`
             }
+            ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
           </div>
           <div class="modal-foot">
             <button class="btn" id="btn-tasks-rescan" ${modal.loading ? "disabled" : ""}>${ICO.refresh} ${t("tasksRefresh", languagePref)}</button>
@@ -2833,21 +2848,17 @@ function bindEvents(): void {
   });
 
 
-  const openTasksModal = async () => {
-    await openModal({ kind: "tasks", loading: true, items: [] });
+  const openTasksModal = async (spaces=false) => {
+    const board: ModalState = {kind:'tasks',spaces,loading:true,items:[]};
+    await openModal(board);
     try {
-      const items = await api.scanScheduledTasks();
-      if (modal?.kind === "tasks") {
-        modal = { kind: "tasks", loading: false, items };
-        render();
-      }
-    } catch {
-      if (modal?.kind === "tasks") {
-        modal = { kind: "tasks", loading: false, items: [] };
-        render();
-      }
-    }
+      const result = isWinPlatform() ? await scanBoard(snapshot?.accounts||[],spaces,()=>modal===board)
+        : {items:await api.scanScheduledTasks()};
+      Object.assign(board,result);
+    } catch (e) { board.warnings=[String(e)]; }
+    if (modal===board) { board.loading=false; render(); }
   };
+  document.getElementById('btn-spaces')?.addEventListener('click',()=>void openTasksModal(true));
   const toggleMiniCompanion = async () => {
     const next = !miniMode;
     try {
@@ -2886,14 +2897,17 @@ function bindEvents(): void {
   });
 
   document.getElementById("btn-tasks-rescan")?.addEventListener("click", () => {
-    void openTasksModal();
+    void openTasksModal(modal?.kind==="tasks" && modal.spaces);
   });
   document.querySelectorAll<HTMLElement>("[data-task-open-acc]").forEach((el) => {
     el.onclick = () => {
       const accId = el.dataset.taskOpenAcc!;
       void (async () => {
         await openModal(null);
-        await runAction(() => api.selectAccount(accId));
+        await runAction(async () => {
+          await api.selectAccount(accId);
+          if (el.dataset.path) await historyRequest(accId,el.dataset.path,true);
+        });
       })();
     };
   });
@@ -4277,7 +4291,7 @@ async function init(): Promise<void> {
     // ignore storage / bridge errors; applyTheme still falls back to dark
   }
   render();
-  if (isWinPlatform()) void fourWay.init();
+  if (isWinPlatform()) { void fourWay.init(); void checkUnread(); }
   maybeAutoPromptUpdate(snapshot);
 }
 
