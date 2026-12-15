@@ -783,8 +783,6 @@ impl AppManager {
     let scan = async {
       let mut reply = Self::wait_for_dom(&wv,action,Value::Null,log).await?;
       if action != "history" { return Ok(reply); }
-      let mut warnings = Vec::new();
-      if let Some(s) = reply["warning"].as_str().filter(|s| !s.is_empty()) { warnings.push(s.to_owned()); }
       let rows = reply["data"].as_array_mut().ok_or("对话列表格式错误")?;
       let mut found = 0;
       let mut first_error = None;
@@ -792,7 +790,7 @@ impl AppManager {
         let target = json!({"index":index,"title":row["title"],"route":row["path"]});
         // Keep the index even if an individual conversation never renders.
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let budget = remaining.saturating_sub(Duration::from_millis(500)).min(Duration::from_secs(6));
+        let budget = remaining.saturating_sub(Duration::from_millis(500)).min(Duration::from_secs(4));
         if budget.is_zero() { break; }
         match tokio::time::timeout(budget, Self::wait_for_dom(&wv,"detail",target,log)).await
           .unwrap_or_else(|_| Err("部分正文加载超时".into())) {
@@ -800,9 +798,11 @@ impl AppManager {
           Err(e) => { first_error.get_or_insert(e); }
         }
       }
-      if let Some(error) = first_error { warnings.push(error); }
-      warnings.push(format!("已抓取正文 {found}/{}，仅覆盖页面可加载内容",rows.len()));
-      reply["warning"] = json!(warnings.join(" · "));
+      let total = rows.len();
+      log.event(action,"coverage",json!({"bodies":found,"total":total,"firstError":first_error}));
+      reply["warning"] = if found == total { Value::Null } else {
+        json!(format!("正文 {found}/{total} · {}", first_error.as_deref().unwrap_or("达到总时限")))
+      };
       Ok::<Value,String>(reply)
     };
     let result = tokio::time::timeout_at(deadline, async {

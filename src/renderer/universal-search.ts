@@ -47,10 +47,12 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         const prior = await indexStore(key) ?? [];
         stage = '读取 Muse 历史';
-        const {entries} = mergeHistory(await historyRequest(a.id,'',false,undefined, message=>diagnostics.push(`${a.alias} · ${message}`)), prior);
+        let warning = '';
+        const {entries} = mergeHistory(await historyRequest(a.id,'',false,undefined, message=>{warning=message;}), prior);
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         stage = '保存索引';
         await indexStore(key, entries);
+        if (warning) diagnostics.push(`${a.alias} · ${warning}`);
         failed.delete(key);
       } catch (e) {
         failed.add(key);

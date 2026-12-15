@@ -4,6 +4,27 @@
   const messageSelectors = ['[data-message-id]','[data-message-author-role]','[data-testid="message"]','[data-role="user"],[data-role="assistant"]','main article','main .markdown','[data-testid*=message-content i]','[class*=message-content i]'];
   const entries = 'nav button,aside button,[role=navigation] [role=button],[role=tab],[role=menuitem],header button,[data-sidebar] button,[class*=sidebar i] button,[data-testid*=sidebar i] [role=button]';
 
+  // Discover open roots and readable frames without crossing the browser's origin boundary.
+  let tree;
+  function inspectTree() {
+    if (tree) return tree;
+    const roots=[{root:document,host:null}];
+    let shadowCount=0, iframeCount=0, readableFrames=0;
+    for (const {root} of roots) {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) { shadowCount++; roots.push({root:el.shadowRoot,host:el}); }
+        if (el.localName!=='iframe') continue;
+        iframeCount++;
+        try {
+          const frame=el.contentDocument;
+          if (frame?.body) { readableFrames++; roots.push({root:frame,host:el}); }
+        } catch { /* inaccessible frame */ }
+      }
+    }
+    return tree={roots,shadowCount,iframeCount,readableFrames};
+  }
+  const mainSelector='main,[role=main],[data-testid=chat-content],[class*=conversation-content i],[class*=chat-content i]';
+
   // Only control labels are free text. Keep body previews and URLs restricted.
   function diagnostics() {
     const labels = new Set(['Muse','Muse AI','Spaces','My Spaces','Tasks','Scheduled Tasks','Schedules','Automations','History','Chats','All chats','Conversations','Settings','Log in','Sign in','Loading','Loading...','New chat','空间','我的空间','定时任务','计划任务','历史记录','所有对话','设置','登录','加载中','新对话']);
@@ -39,7 +60,21 @@
       if (el === document.body) break;
     }
     bodyHtml2000 = bodyHtml2000.slice(0,2000);
-    if (snapshotOnly) return {tagCounts,buttons,linkTexts,bodyHtml2000,ready:document.readyState};
+    const {roots,shadowCount,iframeCount,readableFrames}=inspectTree();
+    const mainElements=[];
+    for (const {root} of roots) {
+      const main=root.querySelector(mainSelector) || root.body || root;
+      for (const el of [main,...main.querySelectorAll('*')]) {
+        if (!el.localName || el.closest(sidebarSelector)) continue;
+        // Keep only structural class tokens, not user-defined IDs or message text.
+        const classes=Array.from(el.classList||[]).filter(c=>/^(?:main|chat|conversation|message|content|thread|scroll|flex|markdown|prose|container|layout|body|wrapper)(?:[-_](?:area|list|item|view|body|pane|col|row|container|wrapper|content|root|main|scroll|text))*$/i.test(c));
+        mainElements.push({tag:tag(el),class:classes.slice(0,5).join(' '),textLength:(el.innerText||el.textContent||'').length});
+        if (mainElements.length>=12) break;
+      }
+      if (mainElements.length>=12) break;
+    }
+    const structure={bodyInnerTextLength:(document.body?.innerText||'').length,mainElements,shadowCount,iframeCount,readableFrames};
+    if (snapshotOnly) return {...structure,tagCounts,buttons,linkTexts,bodyHtml2000,ready:document.readyState};
     const preview = value => value.slice(0,500).split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
       .map(s=>labels.has(s)?s:'…').join('\n').slice(0,500);
     const routes = new Set('api v1 v2 auth login sign-in settings spaces space schedules scheduled-tasks automations cron-jobs tasks task history chats chat side-chat side-chats threads thread conversations conversation session c messages graphql assets'.split(' '));
@@ -60,7 +95,7 @@
     const hrefs = [...new Set(Array.from(document.links,a=>safeUrl(a.href)))].slice(0,60);
     const network = ['navigation','resource'].flatMap(type=>performance.getEntriesByType(type).slice(-40)
       .map(e=>({url:safeUrl(e.name),status:Number.isInteger(e.responseStatus) && e.responseStatus>0 ? e.responseStatus : null})));
-    return {tagCounts,buttons,linkTexts,bodyHtml2000,before:safeUrl(before),after:safeUrl(location.href),target:safeUrl(target),ready:document.readyState,title:preview(document.title),body500:action==='detail'?'[omitted]':preview(document.body?.innerText||''),counts,hrefs,network};
+    return {...structure,tagCounts,buttons,linkTexts,bodyHtml2000,before:safeUrl(before),after:safeUrl(location.href),target:safeUrl(target),ready:document.readyState,title:preview(document.title),body500:action==='detail'?'[omitted]':preview(document.body?.innerText||''),counts,hrefs,network};
   }
   const before = location.href;
   let target = (typeof path==='string'?path:path?.route) || location.href;
@@ -109,10 +144,11 @@
     const visible = el => el.getClientRects().length > 0;
     const text = el => el?.innerText?.trim() || el?.textContent?.trim() || el?.getAttribute('aria-label')?.trim() || el?.title?.trim() || '';
     const state = window.__museDomScan ??= {rows:new Map(), stable:0};
+    const board=action==='tasks'||action==='spaces';
     const busy = all('main [aria-busy=true], [role=dialog] [aria-busy=true], [data-testid=loading]').some(visible);
     function settle(value) {
       const key = JSON.stringify(value);
-      state.stable = !busy && key===state.last ? state.stable+1 : 0;
+      state.stable = (board || !busy) && key===state.last ? state.stable+1 : 0;
       state.last = key;
       return state.stable>=(action==='detail'?2:3);
     }
@@ -131,34 +167,43 @@
     const viewTasks=/^(?:view scheduled tasks?|查看定时任务|查看计划任务)$/i;
     const boundary=/^(?:search|feed|ideas|goals|library|settings|main chat|side chats?|view scheduled tasks?|create a space|create space|搜索|设置|新建空间|创建空间|查看定时任务)$/i;
     const named=(el,re)=>[text(el),el.title,el.getAttribute('aria-label')].some(v=>re.test(v?.trim()));
-    const create=buttons.findIndex(el=>named(el,createSpace));
+    const sequence=board ? all(controls+',input[type=button],input[type=image]').filter(el=>!el.closest('[data-message-id],[data-message-author-role],.markdown')) : [];
+    const caption=el=>text(el) || el.value?.trim() || el.alt?.trim() || '';
+    const create=sequence.findIndex(el=>named(el,createSpace) || createSpace.test(caption(el)));
+    const scheduled=/\bscheduled\s+tasks?\b|定时任务|计划任务/i;
     const sideChats=buttons.findIndex(el=>/^side chats$/i.test(text(el)));
     const chatButtons=new Set();
     if (sideChats>=0) {
       for (const el of buttons.slice(sideChats+1)) {
-        if (named(el,boundary)) break;
+        if (named(el,boundary) || scheduled.test(text(el))) break;
         chatButtons.add(el);
       }
     }
     if (action==='detail') {
       // Some builds expose text only on individual descendants, not the body or message wrappers.
       const exclude=sidebarSelector+',header,footer,form,script,style,noscript,template,[hidden],[aria-hidden=true],[contenteditable=true],textarea';
-      const main=document.querySelector('main,[role=main]') || document.body;
       const parts=new Map();
       const content=el=>el.innerText?.trim() || el.textContent?.trim();
-      for (const el of main.querySelectorAll('*')) {
-        if (el.closest(exclude) || el.closest(controls) || !visible(el)) continue;
-        // Read leaves and mixed-content parents without repeating every ancestor's entire transcript.
-        const value=el.childElementCount
-          ? Array.from(el.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent.trim()).filter(Boolean).join(' ')
-          : content(el);
-        if (value) parts.set(el,value);
-      }
-      if (!parts.size && main!==document.body && !main.childElementCount && content(main)) parts.set(main,content(main));
-      if (!parts.size) {
-        for (const selector of messageSelectors) {
-          for (const el of all(selector)) if (visible(el) && !el.closest(exclude) && text(el)) parts.set(el,text(el));
-          if (parts.size) break;
+      const blocked=new Set();
+      for (const {root,host} of inspectTree().roots) {
+        if (host && (blocked.has(host.getRootNode()) || host.closest(exclude) || host.closest(controls))) {
+          blocked.add(root); continue;
+        }
+        const main=root.querySelector(mainSelector) || root.body || root;
+        const before=parts.size;
+        for (const el of [main,...main.querySelectorAll('*')]) {
+          if (el.closest?.(exclude) || el.closest?.(controls)) continue;
+          if (el.getClientRects && !visible(el) && !el.childElementCount && el.localName!=='slot') continue;
+          const value=el.childElementCount
+            ? Array.from(el.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent.trim()).filter(Boolean).join(' ')
+            : content(el);
+          if (value) parts.set(el,value);
+        }
+        if (parts.size===before) {
+          for (const selector of messageSelectors) {
+            for (const el of root.querySelectorAll(selector)) if (visible(el) && !el.closest(exclude) && text(el)) parts.set(el,text(el));
+            if (parts.size>before) break;
+          }
         }
       }
       const body=[...parts.values()].join('\n');
@@ -179,7 +224,7 @@
         });
         const item=anchor || (candidates.length===1 && candidates[0]);
         if (!item && (!route || location.pathname!==route)) return wait('未定位侧栏对话');
-        state.index=path.index;
+        state.index=path.index; state.scrolled=false;
         state.rows=new Map(); state.stable=0; state.last=null;
         const active=route ? location.pathname===route : item.matches('[aria-current=page],[aria-selected=true],[data-active=true]');
         state.previous=active?'':body;
@@ -190,7 +235,10 @@
       if (typeof path!=='string' && state.anchor && location.pathname!==path.route) return wait('等待切换对话');
       if (!settle(body)) return wait('等待正文稳定');
       for (const value of parts.values()) state.rows.set(value,value);
-      if (scroll(parts.keys().next().value,true)) return wait('等待对话正文及更早消息');
+      if (!state.scrolled && scroll(parts.keys().next().value,true)) {
+        state.scrolled=true;
+        return wait('等待对话正文及更早消息');
+      }
       return {data:[...state.rows.values()].join('\n')};
     }
     const config = {
@@ -203,35 +251,83 @@
     const matches=el=>[text(el),el.title,el.getAttribute('aria-label')].some(s=>label.test(s?.trim()));
     const heading=all('main h1,main h2,[role=main] h1,[role=main] h2,[role=dialog] h1,[role=dialog] h2,[role=heading],[role=tab][aria-selected=true]').find(el=>visible(el)&&matches(el));
     let sidebar=false;
-    const board=action==='tasks'||action==='spaces';
     if (action==='spaces' && create>=0) {
-      const owner=buttons[create].closest(sidebarSelector);
-      for (const direction of [-1,1]) {
-        for (let i=create+direction; i>=0 && i<buttons.length; i+=direction) {
-          const el=buttons[i];
-          if (named(el,boundary) || (owner && !owner.contains(el))) break;
-          const img=el.querySelector('img');
-          if (!img) continue;
-          const title=text(el).split('\n')[0] || img.alt?.trim();
-          if (!title) continue;
-          let icon=img.currentSrc || img.src;
-          // Preserve session-backed images after the temporary view closes.
-          if (img.naturalWidth) {
-            try {
-              const canvas=document.createElement('canvas');
-              canvas.width=canvas.height=48;
-              canvas.getContext('2d').drawImage(img,0,0,48,48);
-              icon=canvas.toDataURL('image/png');
-            } catch { /* Cross-origin image: retain its URL. */ }
-          }
-          const path=el.getAttribute('data-path') || el.getAttribute('data-href') || '';
-          const valid=/^\/spaces?\/[\w-]+\/?$/.test(path);
-          state.rows.set(path||title,{title,icon,path:valid?path:'',titleOnly:!valid});
+      const rows=new Map();
+      const navigation=/^(?:search|feed|ideas|goals|library|settings|main chat|side chats?|spaces?|my spaces|home|new chat|profile|notifications|help|menu|history|搜索|设置|首页|主聊天|侧边聊天|新建对话|空间|我的空间)(?:$|\s*\d+$|\n|\s+(?:⌘|Ctrl))/i;
+      for (const el of sequence.slice(0,create)) {
+        const raw=caption(el);
+        if (named(el,boundary) || named(el,navigation) || scheduled.test(raw)) continue;
+        const img=el.querySelector('img');
+        const glyph=el.querySelector('svg,[role=img],i,[data-icon],[class*=icon i],[class*=avatar i],[style*=background-image]');
+        const emoji=raw.match(/^\p{Extended_Pictographic}\uFE0F?/u)?.[0];
+        if (!img && !glyph && !emoji) continue;
+        const title=raw.slice(emoji?.length||0).trim().split('\n')[0] || img?.alt?.trim() || el.title;
+        if (!title || navigation.test(title) || createSpace.test(title)) continue;
+        let icon=img?.currentSrc || img?.src || emoji || glyph?.textContent?.trim() || glyph?.getAttribute?.('aria-label');
+        if (!icon && glyph) icon=glyph.style?.backgroundImage?.match(/^url\(["']?([^"')]+)/)?.[1];
+        // Rasterize simple SVG icons locally; never inject page markup into the manager.
+        if (!icon && glyph?.localName==='svg') {
+          try {
+            const canvas=document.createElement('canvas');
+            canvas.width=canvas.height=48;
+            const ctx=canvas.getContext('2d');
+            const box=glyph.viewBox.baseVal;
+            ctx.scale(48/(box.width||24),48/(box.height||24));
+            ctx.translate(-box.x,-box.y);
+            const paths=glyph.querySelectorAll('path[d]');
+            for (const node of paths) {
+              const style=getComputedStyle(node);
+              const path=new Path2D(node.getAttribute('d'));
+              if (style.fill!=='none') { ctx.fillStyle=style.fill; ctx.fill(path); }
+              if (style.stroke!=='none') { ctx.strokeStyle=style.stroke; ctx.lineWidth=parseFloat(style.strokeWidth); ctx.stroke(path); }
+            }
+            if (paths.length) icon=canvas.toDataURL('image/png');
+          } catch { /* Unsupported vector icon: use the board default. */ }
         }
+        if (img?.naturalWidth) {
+          try {
+            const canvas=document.createElement('canvas');
+            canvas.width=canvas.height=48;
+            canvas.getContext('2d').drawImage(img,0,0,48,48);
+            icon=canvas.toDataURL('image/png');
+          } catch { /* Cross-origin image: retain its URL. */ }
+        }
+        const path=el.getAttribute('data-path') || el.getAttribute('data-href') || el.getAttribute('href') || '';
+        const valid=/^\/spaces?\/[\w-]+\/?$/.test(path);
+        rows.set(valid?path:title,{title,icon,path:valid?path:'',titleOnly:!valid});
       }
-      const rows=[...state.rows.values()];
-      if (!settle(rows)) return wait('等待侧栏空间加载');
-      if (rows.length) return {data:rows};
+      if (!settle([...rows.values()])) return wait('等待侧栏空间加载');
+      return {data:[...rows.values()],warning:rows.size?'':'未找到空间按钮'};
+    }
+    if (action==='tasks') {
+      const period=/\b(?:daily|every|weekly|monthly|yearly|hourly|weekdays?|weekends?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b|每(?:天|日|周|星期|月|年|小时|隔)|工作日|周期/i;
+      const time=/\d{1,2}(?:[:：]\d{2}|\s*(?:am|pm)\b|点|時|时)/i;
+      const direct=state.direct ??= new Map();
+      let countButton;
+      for (const el of sequence) {
+        const raw=caption(el).replace(/\s+/g,' ').trim();
+        if (!raw || viewTasks.test(raw) || label.test(raw)) continue;
+        // A title can itself start with Daily (e.g. Daily digest · Every Monday 09:00).
+        const offset=raw.search(period)===0 ? 1 : 0;
+        const match=raw.slice(offset).search(period);
+        const start=match<0 ? -1 : match+offset;
+        const summary=scheduled.test(raw);
+        if (!summary && (!period.test(raw) || !time.test(raw))) continue;
+        const split=start>0 ? start : period.test(raw) ? raw.search(time) : -1;
+        const title=split<0 ? raw : raw.slice(0,split).replace(/[\s·|,–—-]+$/,'');
+        const schedule=split<0 ? '' : raw.slice(split);
+        const id=el.getAttribute('data-task-id') || raw;
+        direct.set(id,{id,title:title||raw,schedule});
+        if (/^\d+\s+scheduled tasks?$/i.test(raw) && visible(el) && !el.disabled) countButton=el;
+      }
+      if (direct.size) {
+        if (!state.opened && countButton && direct.size===1 && countButton.click) {
+          state.opened=Date.now(); countButton.click(); return wait('打开定时任务');
+        }
+        const rows=[...direct.values()];
+        if (!settle(rows)) return wait('等待任务按钮');
+        return {data:rows};
+      }
     }
     if (action==='tasks' && !state.opened && !route.test(location.pathname) && !heading) {
       const entry=buttons.find(el=>named(el,viewTasks) && !el.disabled);
@@ -330,6 +426,7 @@
       if (action==='spaces' && !route.test(location.pathname) && !heading && !marked && !validPath) continue;
       if (action==='tasks' && !marked && state.originalButtons?.has(text(el)) && !dialog && !rest.length) continue;
       if (action==='tasks' && !id && !dialog && el.closest(sidebarSelector) && !marked && !rest.length) continue;
+      if (action==='history' && scheduled.test(text(el))) continue;
       if (action==='history' && sidebar && sideChats>=0 && !chatButtons.has(el) && !validPath && !id) continue;
       if (!marked && !validPath) {
         if (action==='tasks' && !heading && !route.test(location.pathname) && !state.opened) continue;
@@ -357,9 +454,14 @@
     }
     if (state.originalButtons && !state.rows.size && Date.now()-state.opened<6000) return wait('等待任务条目');
     if (board && (!state.rows.size || state.originalButtons) && !settle([...state.rows.values()])) return wait('等待列表渲染');
-    if (board) return {data:[...state.rows.values()],warning:state.rows.size?'':'页面已加载，未识别到卡片'};
+    if (board) return {data:[...state.rows.values()],warning:state.rows.size?'':(action==='spaces'?'未找到空间按钮':'未找到任务条目')};
     if (!state.rows.size && !sidebar && /^(?:no (?:scheduled tasks|spaces|chats|conversations)(?: yet)?|暂无(?:定时任务|空间|对话))[.!。]?$/im.test(text(root)) && settle([])) return {data:[]};
+    state.emptySince ??= Date.now();
+    if (!state.rows.size && Date.now()-state.emptySince>20000) return {error:'未找到对话列表'};
     if (!state.rows.size) return wait(sidebar?'未找到对话列表或侧栏条目':'目标页无记录或列表结构未识别');
+    // An endlessly scrolling or busy feed must not consume the entire detail budget.
+    state.listSince ??= Date.now();
+    if (Date.now()-state.listSince>=20000) return {data:[...state.rows.values()]};
     const more=Array.from((sidebar?last?.closest(sidebarSelector):root)?.querySelectorAll('button')||[])
       .find(el=>visible(el)&&!el.disabled&&/^(load more|show more|加载更多|显示更多)$/i.test(text(el)));
     if (more && !busy && (more!==state.more || state.moreCount!==state.rows.size)) {

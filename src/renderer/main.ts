@@ -2523,7 +2523,7 @@ function renderModal(): string {
                   ${spaces ? (/^(?:https:\/\/(?:[\w-]+\.)*muse\.ai\/|data:image\/(?:png|webp|jpeg);base64,)/i.test(it.icon||'') ? `<img width="24" height="24" alt="🗂️" src="${esc(it.icon)}">` : esc((it.icon?.length||0)<12?it.icon:'🗂️')) : ''}
                   <span>${esc(it.title)}</span>
                 </div>
-                <div class="panel-card-desc">${spaces?esc(it.path || "仅标题"):esc(it.schedule)+" · "+esc(it.status)}</div>
+                <div class="panel-card-desc">${spaces?esc(it.path || ''):esc([it.schedule,it.status].filter(Boolean).join(' · '))}</div>
               </div>
               <button class="btn xs" data-path="${esc(it.path||'')}" data-task-open-acc="${esc(it.accountId)}">${spaces && it.path?"Open":t("tasksOpenAccount", languagePref)}</button>
             </div>

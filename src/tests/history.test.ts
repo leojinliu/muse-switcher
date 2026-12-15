@@ -184,15 +184,15 @@ test('sidebar detail clicks once per row, rejects stale content and preserves fa
 test('home sidebar scopes image buttons around Create a space and isolates chat names',()=>{
   for (const action of ['spaces','history']) {
     const v=view('/');
-    const buttons=['Search','Feed','Ideas','Goals','Library','Design','Create a space','Work','Settings','Main chat','Side chats','Discussion','View scheduled task'].map(name=>({
+    const buttons=['Search','Feed','Ideas','Goals','Library','Design','Settings','Bridge','Create a space','Work','Settings','Main chat','Side chats','Discussion','View scheduled task'].map(name=>({
       ...element(name),querySelector:()=>({src:`https://muse.ai/${name}.png`})
     }));
     Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
     for(let i=0;i<3;i++) v.poll(action);
     const rows=v.poll(action).data;
     if(action==='spaces') {
-      assert.deepEqual(Array.from(rows,(r:any)=>r.title),['Design','Work']);
-      assert.equal(rows[1].icon,'https://muse.ai/Work.png');
+      assert.deepEqual(Array.from(rows,(r:any)=>r.title),['Design','Bridge']);
+      assert.equal(rows[1].icon,'https://muse.ai/Bridge.png');
     } else assert.deepEqual(Array.from(rows,(r:any)=>r.title),['Discussion']);
   }
 });
@@ -218,4 +218,47 @@ test('detail collects arbitrary main descendants without body text or message se
   Object.assign(v.document,{querySelector:()=>({querySelectorAll:(s:string)=>s==='*'?parts:[]})});
   for(let i=0;i<2;i++) v.poll('detail','/c/1');
   assert.equal(v.poll('detail','/c/1').data,'question\nanswer');
+});
+
+test('task buttons include counts and inline or multiline schedules without a table',()=>{
+  const v=view('/');
+  const buttons=['6 scheduled tasks','Backup Daily at 09:30','Daily digest\nEvery Monday 8 AM','清理 每周五 12:00','Discussion','Settings'].map(name=>element(name));
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
+  for(let i=0;i<3;i++) v.poll('tasks');
+  const result=v.poll('tasks');
+  assert.equal(result.warning,undefined);
+  assert.deepEqual(Array.from(result.data,(r:any)=>[r.title,r.schedule]),[
+    ['6 scheduled tasks',''],['Backup','Daily at 09:30'],['Daily digest','Every Monday 8 AM'],['清理','每周五 12:00']]);
+});
+
+test('space sequence accepts icon-only markup and skips navigation and later buttons',()=>{
+  const v=view('/');
+  const buttons=['Search','Roon','Library','🎵 Bridge','Create a space','Work'].map(name=>({
+    ...element(name),querySelector:(s:string)=>s.startsWith('svg')?{textContent:'🎵'}:null
+  }));
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
+  for(let i=0;i<3;i++) v.poll('spaces');
+  const rows=v.poll('spaces').data;
+  assert.deepEqual(Array.from(rows,(r:any)=>[r.title,r.icon]),[['Roon','🎵'],['Bridge','🎵']]);
+});
+
+test('detail combines open shadow and readable frame text; diagnostics expose lengths only',()=>{
+  const v=view('/c/x');
+  const root=(text:string)=>({querySelector:()=>null,querySelectorAll:()=>[element(text)]});
+  const host={...element(''),localName:'div',getRootNode:()=>v.document};
+  const nodes=[{...host,shadowRoot:root('shadow answer')},
+    {...host,localName:'iframe',contentDocument:{...root('frame answer'),body:root('frame answer')}},
+    {...host,localName:'iframe',get contentDocument(){throw Error('cross origin');}}];
+  Object.assign(v.document,{title:'',querySelectorAll:(s:string)=>s==='*'?nodes:[]});
+  Object.assign(v.document.body,{localName:'main',classList:['chat-content','private'],closest:()=>null,innerText:'main'});
+  const window={};
+  const read=()=>runInNewContext(`(${script})({action:'detail',path:'/c/x',debug:true})`,{...v,URL,window,performance:{getEntriesByType:()=>[]}});
+  read();read();const {data,debug}=read();
+  assert.equal(data,'main\nshadow answer\nframe answer');
+  assert.equal(debug.shadowCount,1);
+  assert.equal(debug.iframeCount,2);
+  assert.equal(debug.readableFrames,1);
+  assert.equal(debug.bodyInnerTextLength,4);
+  assert.equal(debug.mainElements[0].class,'chat-content');
+  assert.doesNotMatch(JSON.stringify(debug),/answer|private/);
 });

@@ -7,9 +7,10 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
   await Promise.all(accounts.map(async a => {
     if (!current()) return;
     if (a.authState === 'logged_out') { warnings.push(`${a.alias} · 未登录`); return; }
+    let reason = '';
     let rows:Record<string,any>[];
     try {
-      rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>warnings.push(`${a.alias} · ${message}`));
+      rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;});
     } catch (e) {
       warnings.push(`${a.alias} · ${e}`);
       return;
@@ -23,7 +24,7 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
       let path:string|undefined;
       if (spaces && !r.titleOnly) {
         const link = String(r.path || r.url || r.href || `/spaces/${id}`).replace(/^https:\/\/muse\.ai\//,'/');
-        if (!/^\/spaces?\/[\w-]+\/?$/.test(link)) { warnings.push(`${a.alias} · ${title} 链接不支持`); continue; }
+        if (!/^\/spaces?\/[\w-]+\/?$/.test(link)) { reason='链接不支持'; continue; }
         path = link;
       }
       const key = path || id || title+JSON.stringify(schedule);
@@ -33,6 +34,7 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
         schedule:typeof schedule==='string'?schedule:JSON.stringify(schedule),status:String(r.status ?? r.state ?? '')});
     }
+    if (!seen.size) warnings.push(`${a.alias} · ${reason || (spaces?'未找到空间':'未找到任务')}`);
     if (current()) update?.({items,warnings});
   }));
   return {items,warnings};
