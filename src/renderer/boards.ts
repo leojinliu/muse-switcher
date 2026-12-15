@@ -2,18 +2,17 @@ import { historyRequest } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
 export type BoardItem = ScheduledTaskItem & { path?:string; icon?:string };
-export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, current:()=>boolean) {
+export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, current:()=>boolean, update?:(result:{items:BoardItem[],warnings:string[]})=>void) {
   const items:BoardItem[] = [], warnings:string[] = [];
-  for (const a of accounts) {
-    if (!current()) break;
-    if (a.authState === 'logged_out') { warnings.push(`${a.alias} · 未登录`); continue; }
+  await Promise.all(accounts.map(async a => {
+    if (!current()) return;
+    if (a.authState === 'logged_out') { warnings.push(`${a.alias} · 未登录`); return; }
     let rows:Record<string,any>[];
     try {
       rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>warnings.push(`${a.alias} · ${message}`));
     } catch (e) {
       warnings.push(`${a.alias} · ${e}`);
-      if (String(e).includes('超时')) break;
-      continue;
+      return;
     }
     const seen = new Set<string>();
     for (const r of rows ?? []) {
@@ -34,6 +33,7 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
         schedule:typeof schedule==='string'?schedule:JSON.stringify(schedule),status:String(r.status ?? r.state ?? '')});
     }
-  }
+    if (current()) update?.({items,warnings});
+  }));
   return {items,warnings};
 }

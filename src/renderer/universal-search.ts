@@ -25,7 +25,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
 
   function controls() {
     return `<div class="index-controls"><button class="btn xs" id="build-history" ${building ? 'disabled' : ''}
-      title="逐账号读取历史，明文保存在本机，不发送聊天指令">建立索引</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div><div id="index-errors">${esc(diagnostics.join("\n"))}</div>`;
+      title="并行读取历史，明文保存在本机，不发送聊天指令">建立索引</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div><div id="index-errors">${esc(diagnostics.join("\n"))}</div>`;
   }
   function progress(message:string) {
     summary = message;
@@ -38,16 +38,15 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     diagnostics.length = 0;
     const btn = document.querySelector<HTMLButtonElement>('#build-history');
     if (btn) btn.disabled = true;
-    for (const [i,a] of backgroundFirst(accounts,latest.activeAccountId).entries()) {
+    let completed = 0;
+    progress(`正在并行读取 ${accounts.length} 个账号`);
+    await Promise.all(backgroundFirst(accounts,latest.activeAccountId).map(async a => {
       const key = profile(a);
-      const label = `${i+1}/${accounts.length} ${a.alias}`;
       let stage = '读取本地索引';
-      progress(label);
       try {
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         const prior = await indexStore(key) ?? [];
         stage = '读取 Muse 历史';
-        progress(`${label} · ${stage}`);
         const {entries} = mergeHistory(await historyRequest(a.id,'',false,undefined, message=>diagnostics.push(`${a.alias} · ${message}`)), prior);
         if (!valid(key)) throw new Error('未登录或账号发生变化');
         stage = '保存索引';
@@ -56,11 +55,11 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       } catch (e) {
         failed.add(key);
         diagnostics.push(`${a.alias} · ${stage}: ${e}`);
-        if (String(e).includes('超时')) break;
       }
+      progress(`已完成 ${++completed}/${accounts.length}`);
       const errors = document.getElementById('index-errors');
       if (errors) errors.textContent = diagnostics.join('\n');
-    }
+    }));
     building = false;
     progress('');
     if (term) search(latest);

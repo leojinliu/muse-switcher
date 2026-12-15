@@ -180,3 +180,42 @@ test('sidebar detail clicks once per row, rejects stale content and preserves fa
   rows[1].body='';
   assert.deepEqual(mergeHistory(rows,result.entries).entries,result.entries);
 });
+
+test('home sidebar scopes image buttons around Create a space and isolates chat names',()=>{
+  for (const action of ['spaces','history']) {
+    const v=view('/');
+    const buttons=['Search','Feed','Ideas','Goals','Library','Design','Create a space','Work','Settings','Main chat','Side chats','Discussion','View scheduled task'].map(name=>({
+      ...element(name),querySelector:()=>({src:`https://muse.ai/${name}.png`})
+    }));
+    Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
+    for(let i=0;i<3;i++) v.poll(action);
+    const rows=v.poll(action).data;
+    if(action==='spaces') {
+      assert.deepEqual(Array.from(rows,(r:any)=>r.title),['Design','Work']);
+      assert.equal(rows[1].icon,'https://muse.ai/Work.png');
+    } else assert.deepEqual(Array.from(rows,(r:any)=>r.title),['Discussion']);
+  }
+});
+
+test('View scheduled task opens once and reads task rows from a portal, not chat names',()=>{
+  const v=view('/');
+  let clicks=0;
+  const buttons=[element('Discussion'),{...element('View scheduled task'),click:()=>clicks++}];
+  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nDaily\nActive')]};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[role=dialog],dialog') && clicks?[dialog]:[]});
+  for(let i=0;i<4;i++) assert.equal(v.poll('tasks').waiting,true);
+  const rows=v.poll('tasks').data;
+  assert.equal(clicks,1);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].title,'Report');
+  assert.equal(rows[0].schedule,'Daily');
+  assert.equal(rows[0].status,'Active');
+});
+
+test('detail collects arbitrary main descendants without body text or message selectors',()=>{
+  const v=view('/c/1');
+  const parts=[element('question'),{...element(''),textContent:'answer'},element('answer'),{...element('sidebar'),closest:()=>({})}];
+  Object.assign(v.document,{querySelector:()=>({querySelectorAll:(s:string)=>s==='*'?parts:[]})});
+  for(let i=0;i<2;i++) v.poll('detail','/c/1');
+  assert.equal(v.poll('detail','/c/1').data,'question\nanswer');
+});

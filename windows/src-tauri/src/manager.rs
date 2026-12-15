@@ -34,7 +34,7 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
 use tokio::sync::Mutex;
 use url::Url;
 
-// Only scan_account owns this log, under SCAN. Do not serialize scan replies,
+// Each concurrent scan appends complete lines. Do not serialize scan replies,
 // account records, WebView errors or unfiltered URLs here.
 struct ScanLog {
   file: fs::File,
@@ -59,7 +59,7 @@ impl ScanLog {
     use std::io::Write;
     let line = json!({"timeMs":now_ms(),"account":self.account,"action":action,
       "elapsedMs":self.started.elapsed().as_millis(),"event":event,"details":details});
-    if writeln!(&self.file, "{line}").is_err() { eprintln!("debug.log write failed"); }
+    if (&self.file).write_all(format!("{line}\n").as_bytes()).is_err() { eprintln!("debug.log write failed"); }
   }
 }
 
@@ -737,12 +737,9 @@ impl AppManager {
   // Never navigate, suspend or evict an interactive view. The temporary child
   // shares the account's WebView2 profile, but not its navigation stack.
   async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
-    static SCAN: Mutex<()> = Mutex::const_new(());
-    // Queueing, initial navigation, polling and all detail pages share one budget.
+    // Each job owns a separate child view and deadline, even within one profile.
     let limit = if action == "history" { 180 } else { 30 };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
-    let _guard = tokio::time::timeout_at(deadline, SCAN.lock()).await
-      .map_err(|_| format!("{action} · 排队超时（{limit} 秒）"))?;
     let (acc, dir, base) = {
       let st = tokio::time::timeout_at(deadline, self.inner.lock()).await
         .map_err(|_| format!("{action} · 读取账号超时（{limit} 秒）"))?;
@@ -763,7 +760,7 @@ impl AppManager {
     }
     url.set_query(None);
     url.set_fragment(None);
-    url.set_path(if action=="spaces" { "/spaces" } else { "/" });
+    url.set_path("/");
     let host = match url.host_str() {
       Some(h @ ("muse.ai" | "www.muse.ai" | "app.muse.ai")) => h,
       _ => "*.muse.ai",

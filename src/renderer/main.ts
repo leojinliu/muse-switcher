@@ -2520,7 +2520,7 @@ function renderModal(): string {
               <div style="min-width:0">
                 <div class="panel-card-title" style="font-size:13px">
                   <span class="badge">${esc(it.accountAlias)}</span>
-                  ${spaces ? (/^https:\/\/muse\.ai\//.test(it.icon||'') ? `<img width="24" height="24" alt="🗂️" src="${esc(it.icon)}">` : esc((it.icon?.length||0)<12?it.icon:'🗂️')) : ''}
+                  ${spaces ? (/^(?:https:\/\/(?:[\w-]+\.)*muse\.ai\/|data:image\/(?:png|webp|jpeg);base64,)/i.test(it.icon||'') ? `<img width="24" height="24" alt="🗂️" src="${esc(it.icon)}">` : esc((it.icon?.length||0)<12?it.icon:'🗂️')) : ''}
                   <span>${esc(it.title)}</span>
                 </div>
                 <div class="panel-card-desc">${spaces?esc(it.path || "仅标题"):esc(it.schedule)+" · "+esc(it.status)}</div>
@@ -2541,7 +2541,7 @@ function renderModal(): string {
           <div class="modal-body" style="max-height:420px;overflow-y:auto">
             ${
               modal.loading
-                ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已登录账号…", "Scanning signed-in accounts…")}</div>`
+                ? `${rows}<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已登录账号…", "Scanning signed-in accounts…")}</div>`
                 : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${spaces?"未发现 Space":bi("未发现定时任务","No scheduled tasks found")}</div>`
             }
             ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
@@ -2857,7 +2857,7 @@ function bindEvents(): void {
     const board: ModalState = {kind:'tasks',spaces,loading:true,items:[]};
     await openModal(board);
     try {
-      const result = isWinPlatform() ? await scanBoard(backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId),spaces,()=>modal===board)
+      const result = isWinPlatform() ? await scanBoard(backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId),spaces,()=>modal===board, partial=>{ Object.assign(board,partial); render(); })
         : {items:await api.scanScheduledTasks()};
       Object.assign(board,result);
     } catch (e) { board.warnings=[String(e)]; }

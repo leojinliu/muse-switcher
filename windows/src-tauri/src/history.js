@@ -127,10 +127,41 @@
     }
     const controls='button,[role=button],[role=menuitem],[role=option],[role=link]';
     const buttons=all(controls).filter(el=>visible(el) && !el.closest('a[href],form,[data-message-id],[data-message-author-role],.markdown'));
+    const createSpace=/^(?:create a space|create space|新建空间|创建空间)$/i;
+    const viewTasks=/^(?:view scheduled tasks?|查看定时任务|查看计划任务)$/i;
+    const boundary=/^(?:search|feed|ideas|goals|library|settings|main chat|side chats?|view scheduled tasks?|create a space|create space|搜索|设置|新建空间|创建空间|查看定时任务)$/i;
+    const named=(el,re)=>[text(el),el.title,el.getAttribute('aria-label')].some(v=>re.test(v?.trim()));
+    const create=buttons.findIndex(el=>named(el,createSpace));
+    const sideChats=buttons.findIndex(el=>/^side chats$/i.test(text(el)));
+    const chatButtons=new Set();
+    if (sideChats>=0) {
+      for (const el of buttons.slice(sideChats+1)) {
+        if (named(el,boundary)) break;
+        chatButtons.add(el);
+      }
+    }
     if (action==='detail') {
-      const selectors=[...messageSelectors,'.markdown,.prose','[role=main] article','main p,[role=main] p'];
-      const nodes=selectors.map(s=>all(s).filter(el=>visible(el)&&!el.closest(sidebarSelector+',header,footer,form')&&text(el))).find(a=>a.length)||[];
-      const body=nodes.map(text).join('\n');
+      // Some builds expose text only on individual descendants, not the body or message wrappers.
+      const exclude=sidebarSelector+',header,footer,form,script,style,noscript,template,[hidden],[aria-hidden=true],[contenteditable=true],textarea';
+      const main=document.querySelector('main,[role=main]') || document.body;
+      const parts=new Map();
+      const content=el=>el.innerText?.trim() || el.textContent?.trim();
+      for (const el of main.querySelectorAll('*')) {
+        if (el.closest(exclude) || el.closest(controls) || !visible(el)) continue;
+        // Read leaves and mixed-content parents without repeating every ancestor's entire transcript.
+        const value=el.childElementCount
+          ? Array.from(el.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent.trim()).filter(Boolean).join(' ')
+          : content(el);
+        if (value) parts.set(el,value);
+      }
+      if (!parts.size && main!==document.body && !main.childElementCount && content(main)) parts.set(main,content(main));
+      if (!parts.size) {
+        for (const selector of messageSelectors) {
+          for (const el of all(selector)) if (visible(el) && !el.closest(exclude) && text(el)) parts.set(el,text(el));
+          if (parts.size) break;
+        }
+      }
+      const body=[...parts.values()].join('\n');
       if (typeof path==='string') {
         if (location.pathname!==path) return wait('对话跳转未到达');
       } else if (state.index!==path.index) {
@@ -144,7 +175,7 @@
           if (text(el).split(/[\n\t]/)[0].trim()!==path.title) return false;
           const id=el.getAttribute('data-conversation-id')||el.getAttribute('data-chat-id');
           if (route) return route===el.getAttribute('data-href') || route===el.getAttribute('data-path') || (id && route==='/c/'+id);
-          return el.closest(sidebarSelector) && !/^(?:delete|remove|rename|edit|archive|share|logout|sign out|clear|confirm|删除|清空|移除|重命名|归档|退出|确认|注销|取消|管理|展开|收起|新建|创建)/i.test(path.title);
+          return (el.closest(sidebarSelector) || chatButtons.has(el)) && !/^(?:delete|remove|rename|edit|archive|share|logout|sign out|clear|confirm|删除|清空|移除|重命名|归档|退出|确认|注销|取消|管理|展开|收起|新建|创建)/i.test(path.title);
         });
         const item=anchor || (candidates.length===1 && candidates[0]);
         if (!item && (!route || location.pathname!==route)) return wait('未定位侧栏对话');
@@ -157,8 +188,9 @@
       }
       if (!body || body===state.previous || busy) return wait('等待新对话正文');
       if (typeof path!=='string' && state.anchor && location.pathname!==path.route) return wait('等待切换对话');
-      for (const el of nodes) state.rows.set(el.getAttribute('data-message-id')||text(el),text(el));
-      if (scroll(nodes[0],true) || !settle(body)) return wait('等待对话正文及更早消息');
+      if (!settle(body)) return wait('等待正文稳定');
+      for (const value of parts.values()) state.rows.set(value,value);
+      if (scroll(parts.keys().next().value,true)) return wait('等待对话正文及更早消息');
       return {data:[...state.rows.values()].join('\n')};
     }
     const config = {
@@ -172,6 +204,44 @@
     const heading=all('main h1,main h2,[role=main] h1,[role=main] h2,[role=dialog] h1,[role=dialog] h2,[role=heading],[role=tab][aria-selected=true]').find(el=>visible(el)&&matches(el));
     let sidebar=false;
     const board=action==='tasks'||action==='spaces';
+    if (action==='spaces' && create>=0) {
+      const owner=buttons[create].closest(sidebarSelector);
+      for (const direction of [-1,1]) {
+        for (let i=create+direction; i>=0 && i<buttons.length; i+=direction) {
+          const el=buttons[i];
+          if (named(el,boundary) || (owner && !owner.contains(el))) break;
+          const img=el.querySelector('img');
+          if (!img) continue;
+          const title=text(el).split('\n')[0] || img.alt?.trim();
+          if (!title) continue;
+          let icon=img.currentSrc || img.src;
+          // Preserve session-backed images after the temporary view closes.
+          if (img.naturalWidth) {
+            try {
+              const canvas=document.createElement('canvas');
+              canvas.width=canvas.height=48;
+              canvas.getContext('2d').drawImage(img,0,0,48,48);
+              icon=canvas.toDataURL('image/png');
+            } catch { /* Cross-origin image: retain its URL. */ }
+          }
+          const path=el.getAttribute('data-path') || el.getAttribute('data-href') || '';
+          const valid=/^\/spaces?\/[\w-]+\/?$/.test(path);
+          state.rows.set(path||title,{title,icon,path:valid?path:'',titleOnly:!valid});
+        }
+      }
+      const rows=[...state.rows.values()];
+      if (!settle(rows)) return wait('等待侧栏空间加载');
+      if (rows.length) return {data:rows};
+    }
+    if (action==='tasks' && !state.opened && !route.test(location.pathname) && !heading) {
+      const entry=buttons.find(el=>named(el,viewTasks) && !el.disabled);
+      if (entry) {
+        state.opened=Date.now();
+        state.originalButtons=new Set(buttons.map(text));
+        entry.click();
+        return wait('打开定时任务');
+      }
+    }
     if (!route.test(location.pathname) && !heading && !(board && state.opened)) {
       if (state.opened && Date.now()-state.opened<3000) return wait('已点击入口，等待目标页面');
       const link=links.find(a=>route.test(a.pathname) && !a.search)
@@ -184,7 +254,8 @@
       }
       sidebar=action==='history'; // Some layouts expose conversations only in the home sidebar.
     }
-    const root=heading?.closest('[role=dialog],main,[role=main]') || document.querySelector('main,[role=main]') || document.body;
+    const dialog=action==='tasks' && all('[role=dialog],dialog,[role=menu]').find(visible);
+    const root=dialog || heading?.closest('[role=dialog],main,[role=main]') || document.querySelector('main,[role=main]') || document.body;
     const scope=sidebar?document:root;
     let last;
     if (board) {
@@ -217,17 +288,20 @@
       }
     }
     if (action==='tasks') {
-      const candidates=Array.from(root.querySelectorAll(taskSelector));
-      for (const el of candidates.filter(visible)) {
-        if (el.closest(sidebarSelector+',header,footer,form')) continue;
-        if (!heading && !route.test(location.pathname) && !state.opened && !el.matches('[data-task-id],[data-testid*=schedule i],[class*=task-card i]')) continue;
+      const candidates=new Set([...root.querySelectorAll(taskSelector),...all('[data-task-id],[data-testid*=task-row],[class*=task-item i]')]);
+      for (const el of candidates) {
+        if (!visible(el) || el.closest('header,footer,form')) continue;
+        const taskId=el.getAttribute('data-task-id');
+        if (!taskId && !dialog && el.closest(sidebarSelector) && !el.matches('[data-testid*=task-row],[class*=task-item i]')) continue;
+        if (!taskId && !heading && !route.test(location.pathname) && !state.opened && !el.matches('[data-task-id],[data-testid*=schedule i],[class*=task-card i]')) continue;
         const lines=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
-        if (lines.length<2 || lines.length>12 || el.querySelector('th')) continue;
+        if (!lines.length || lines.length>12 || el.querySelector('th')) continue;
         const [title,...rest]=lines;
+        if (viewTasks.test(title) || label.test(title)) continue;
         const status=rest.find(s=>/^(active|paused|disabled|enabled|completed|已启用|已暂停|暂停|已完成|运行中)$/i.test(s));
         const schedule=rest.filter(s=>s!==status).join(' · ');
-        if (!schedule) continue;
-        const id=[...state.rows.values()].find(r=>r.title===title)?.id || el.getAttribute('data-task-id')||title+' '+schedule;
+        if (!schedule && !taskId) continue;
+        const id=taskId || [...state.rows.values()].find(r=>r.title===title)?.id || title+' '+schedule;
         state.rows.set(id,{id,title,status,schedule}); last=el;
       }
     } else if (!board) {
@@ -247,15 +321,19 @@
     const titles=new Set([...state.rows.values()].map(r=>r.title));
     for (const el of buttons) {
       const [title,...rest]=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
-      if (!title || title.length>180 || skip.test(title) || /^(?:spaces?|chats?|history|conversations?|tasks?|scheduled tasks|my spaces|all chats|scheduled tasks|schedules|automations|空间|我的空间|对话|聊天|会话|所有对话|全部对话|对话列表|任务|定时任务|计划任务|历史记录)$/i.test(title) || matches(el)) continue;
+      if (!title || named(el,boundary) || named(el,viewTasks) || title.length>180 || skip.test(title) || /^(?:spaces?|chats?|history|conversations?|tasks?|scheduled tasks|my spaces|all chats|scheduled tasks|schedules|automations|空间|我的空间|对话|聊天|会话|所有对话|全部对话|对话列表|任务|定时任务|计划任务|历史记录)$/i.test(title) || matches(el)) continue;
       const attr=name=>el.getAttribute(name);
       const path=attr('data-href') || attr('data-path') || '';
       const validPath=action==='tasks'?false:action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(path):/^\/(?:c|chats?|side-chat|threads?|conversations?|session)\/[\w-]+\/?$/.test(path);
       const id=action==='spaces'?attr('data-space-id'):action==='tasks'?attr('data-task-id'):attr('data-conversation-id')||attr('data-chat-id');
       const marked=id || kind.test(title) || kind.test(attr('aria-label')||'') || kind.test(attr('data-testid')||'');
+      if (action==='spaces' && !route.test(location.pathname) && !heading && !marked && !validPath) continue;
+      if (action==='tasks' && !marked && state.originalButtons?.has(text(el)) && !dialog && !rest.length) continue;
+      if (action==='tasks' && !id && !dialog && el.closest(sidebarSelector) && !marked && !rest.length) continue;
+      if (action==='history' && sidebar && sideChats>=0 && !chatButtons.has(el) && !validPath && !id) continue;
       if (!marked && !validPath) {
         if (action==='tasks' && !heading && !route.test(location.pathname) && !state.opened) continue;
-        if (sidebar ? !el.closest(sidebarSelector) : !scope.contains(el)) continue;
+        if (sidebar ? !el.closest(sidebarSelector) && !chatButtons.has(el) : !scope.contains(el)) continue;
         if (el.closest('header,footer,[role=toolbar]') || /^(?:space|chat|conversation|task)\b|^(?:空间|对话|任务)/i.test(title)) continue;
       }
       if (board && titles.has(title)) continue;
@@ -272,6 +350,13 @@
       titles.add(title);
       last=el;
     }
+    if (board && !state.rows.size && !route.test(location.pathname) && !heading && !dialog && (action!=='spaces' || create<0) && !state.opened) {
+      state.homeSince ??= Date.now();
+      if (Date.now()-state.homeSince<8000) return wait('等待侧栏入口');
+      if (action==='spaces') { location.assign('/spaces'); return wait('尝试空间列表页'); }
+    }
+    if (state.originalButtons && !state.rows.size && Date.now()-state.opened<6000) return wait('等待任务条目');
+    if (board && (!state.rows.size || state.originalButtons) && !settle([...state.rows.values()])) return wait('等待列表渲染');
     if (board) return {data:[...state.rows.values()],warning:state.rows.size?'':'页面已加载，未识别到卡片'};
     if (!state.rows.size && !sidebar && /^(?:no (?:scheduled tasks|spaces|chats|conversations)(?: yet)?|暂无(?:定时任务|空间|对话))[.!。]?$/im.test(text(root)) && settle([])) return {data:[]};
     if (!state.rows.size) return wait(sidebar?'未找到对话列表或侧栏条目':'目标页无记录或列表结构未识别');
