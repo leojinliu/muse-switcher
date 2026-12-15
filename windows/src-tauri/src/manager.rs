@@ -834,7 +834,7 @@ impl AppManager {
         _ = async { tokio::join!(Self::timed_snapshot(&wv,action,log,3), Self::timed_snapshot(&wv,action,log,8)); } => scan.await,
       }
     }).await.unwrap_or_else(|_| {
-      log.event(action,"timeout",json!({"limitMs":limit * 1000}));
+      log.event(action,"timeout",json!({"limitMs":if action == "history" {360000} else {30000}}));
       Err(format!("{action} · 扫描超时"))
     });
     // Cleanup must run even when timeout_at cancels a pending eval.
