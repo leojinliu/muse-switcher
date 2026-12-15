@@ -1229,10 +1229,24 @@ html, body, #app {
 .quota-bar.compact {
   width: 56px;
   height: 4px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.plan-quota > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plan-quota > strong {
+  flex: none;
+  max-width: 100%;
 }
 
 .compact-quota-text {
+  flex: none;
+  max-width: calc(100% - 7px);
   font-size: 11px;
   color: var(--text-sub);
   white-space: nowrap;

@@ -1,3 +1,4 @@
+import { isSpaceNoise, taskFields } from '../shared/board-fields';
 import { historyRequest } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
@@ -22,6 +23,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean) {
       if (!r || typeof r !== 'object') continue;
       const id = String(r.id ?? r.spaceId ?? r.space_id ?? r.slug ?? '');
       const title = String(r.title || r.name || r.label || r.description || id);
+      if (spaces && isSpaceNoise(title)) continue;
       const {schedule,nextRun} = taskTime(r);
       let path:string|undefined;
       if (spaces && !r.titleOnly) {
@@ -32,9 +34,10 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean) {
       const key = path || id || title+JSON.stringify(schedule);
       if (seen.has(key)) continue;
       seen.add(key);
-      items.push({id:key, accountId:a.id,accountAlias:a.alias,title:title||key,path,
+      items.push({id:key, accountId:a.id,accountAlias:a.alias,path,
+        ...(spaces ? {title:title||key,schedule,nextRun} : taskFields(title||key,schedule,nextRun)),
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
-        schedule,nextRun,status:String(r.status ?? r.state ?? '')});
+        status:String(r.status ?? r.state ?? '')});
     }
     if (!seen.size || reason) throw new Error(reason || (spaces?'未找到空间':'未找到任务'));
     return items;
@@ -53,7 +56,9 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
     if (!memory.has(key)) {
       try {
         const rows=JSON.parse(localStorage.getItem(key)||'[]');
-        if (Array.isArray(rows)) memory.set(key,rows.filter(r=>r?.accountId===a.id));
+        if (Array.isArray(rows)) memory.set(key,rows
+          .filter(r=>r?.accountId===a.id && typeof r.title==='string' && !(spaces && isSpaceNoise(r.title)))
+          .map(r=>spaces ? r : {...r,...taskFields(r.title,String(r.schedule || ''),r.nextRun || '')}));
       } catch { /* A corrupt entry must not prevent the other profiles loading. */ }
     }
     const rows=memory.get(key)||[];

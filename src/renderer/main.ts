@@ -230,10 +230,10 @@ function avatarStyleFor(acc: MuseAccountRecord): string {
 
 function resetSuffix(d:MuseAccountRecord['quotaDetail']) {
   const days = Math.ceil(((d?.freeResetMs || 0)-Date.now())/86400000);
-  if (days>0) return ` · ${days}天后重置`;
+  if (days>0) return ` · Reset in ${days} days`;
   if (!d || d.freeResetMs || !/\bfree\b|免费/i.test(d.planLabel)) return '';
   const match = d.planSubtext?.match(/(?:resets? in\s*|还有)?(\d+)\s*(?:days?\b|天后重置)/i);
-  return match ? ` · ${match[1]}天后重置` : '';
+  return match ? ` · Reset in ${match[1]} days` : '';
 }
 
 type ModalState =
@@ -669,7 +669,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     const extraFillCls = extraPct !== null ? (extraPct >= 95 ? "danger" : extraPct >= 80 ? "warn" : "") : "";
     quotaHtml = `
       <div class="quota-box">
-        <div class="quota-row">
+        <div class="quota-row plan-quota">
           <span>${esc(d.planLabel)}</span>
           <strong>${esc(d.planValue + (d.planValue.includes('%') ? resetSuffix(d) : ''))}</strong>
         </div>
@@ -781,7 +781,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
                           ? `<div class="quota-bar compact"><div class="quota-fill ${compactBarCls}" style="width:${compactBarPct}%"></div></div>`
                           : ""
                     }
-                    <span style="white-space:normal" class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
+                    <span title="${esc(compactQuotaLabel)}" class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
                   </div>`
             }
             ${tagPills}
