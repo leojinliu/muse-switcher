@@ -738,7 +738,7 @@ impl AppManager {
   // shares the account's WebView2 profile, but not its navigation stack.
   async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
     // Each job owns a separate child view and deadline, even within one profile.
-    let limit = if action == "history" { 180 } else { 30 };
+    let limit = if action == "history" { 360 } else { 30 };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
     let (acc, dir, base) = {
       let st = tokio::time::timeout_at(deadline, self.inner.lock()).await
@@ -769,7 +769,23 @@ impl AppManager {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut builder = tauri::webview::WebviewBuilder::new(
       format!("scan-{}",uuid::Uuid::new_v4()),tauri::WebviewUrl::External(url.clone()),
-    ).data_directory(dir).focused(false);
+    ).data_directory(dir).focused(false)
+      // Only disposable scanner views: leave uploads in interactive views intact.
+      .initialization_script(r#"(() => {
+        const proto = HTMLInputElement.prototype;
+        for (const name of ['click', 'showPicker']) {
+          const original = proto[name];
+          if (original) proto[name] = function(...args) {
+            if (this.type !== 'file') return original.apply(this, args);
+          };
+        }
+        window.addEventListener('click', event => {
+          if (event.composedPath().some(el => el.matches?.('input[type=file]') || el.control?.type === 'file')) {
+            event.preventDefault(); event.stopImmediatePropagation();
+          }
+        }, true);
+        if (window.showOpenFilePicker) window.showOpenFilePicker = async () => { throw new DOMException('Scan', 'AbortError'); };
+      })()"#);
     if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
     }
@@ -786,16 +802,22 @@ impl AppManager {
       let rows = reply["data"].as_array_mut().ok_or("对话列表格式错误")?;
       let mut found = 0;
       let mut first_error = None;
-      for (index,row) in rows.iter_mut().enumerate() {
-        let target = json!({"index":index,"title":row["title"],"route":row["path"]});
-        // Keep the index even if an individual conversation never renders.
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let budget = remaining.saturating_sub(Duration::from_millis(500)).min(Duration::from_secs(4));
-        if budget.is_zero() { break; }
-        match tokio::time::timeout(budget, Self::wait_for_dom(&wv,"detail",target,log)).await
-          .unwrap_or_else(|_| Err("部分正文加载超时".into())) {
-          Ok(detail) => { row["body"] = detail["data"].clone(); found+=1; }
-          Err(e) => { first_error.get_or_insert(e); }
+      // Give all conversations a first chance before spending time on retries.
+      'passes: for pass in 0..2 {
+        for (index,row) in rows.iter_mut().enumerate() {
+          if row["body"].as_str().is_some_and(|body| !body.trim().is_empty()) { continue; }
+          let target = json!({"index":format!("{pass}:{index}"),"title":row["title"],"route":row["path"]});
+          let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+          let budget = remaining.saturating_sub(Duration::from_secs(1)).min(Duration::from_secs(12));
+          if budget.is_zero() { break 'passes; }
+          match tokio::time::timeout(budget, Self::wait_for_dom(&wv,"detail",target,log)).await
+            .unwrap_or_else(|_| Err("部分正文加载超时".into())) {
+            Ok(detail) if detail["data"].as_str().is_some_and(|body| !body.trim().is_empty()) => {
+              row["body"] = detail["data"].clone(); found+=1;
+            }
+            Ok(_) => { first_error.get_or_insert("正文为空".to_owned()); }
+            Err(e) => { first_error.get_or_insert(e); }
+          }
         }
       }
       let total = rows.len();
@@ -812,7 +834,7 @@ impl AppManager {
         _ = async { tokio::join!(Self::timed_snapshot(&wv,action,log,3), Self::timed_snapshot(&wv,action,log,8)); } => scan.await,
       }
     }).await.unwrap_or_else(|_| {
-      log.event(action,"timeout",json!({"limitMs":if action == "history" {180000} else {30000}}));
+      log.event(action,"timeout",json!({"limitMs":limit * 1000}));
       Err(format!("{action} · 扫描超时"))
     });
     // Cleanup must run even when timeout_at cancels a pending eval.

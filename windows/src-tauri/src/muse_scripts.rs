@@ -208,8 +208,11 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         const rawVal = (typeof s.usageRowValueLabel === 'string' && s.usageRowValueLabel.trim()) || (typeof s.usage_row_value_label === 'string' && s.usage_row_value_label.trim()) || '';
         const planValue = rawVal || (u.state === 'UNLIMITED' ? '无限额度' : planUsedPercent !== null ? ('已使用 ' + planUsedPercent + '%') : qStatus === 'DEPLETED' ? '已用尽' : qStatus === 'LOW' ? '额度偏低' : '额度充足');
         let planSubtext = (typeof s.statusSubtitle === 'string' && s.statusSubtitle.trim()) || (typeof s.usageRowFooter === 'string' && s.usageRowFooter.trim()) || null;
+        const rawReset = u.resetsAt ?? u.resets_at ?? s.resetsAt ?? s.resets_at;
+        const stamp = Number(rawReset);
+        const resetMs = Number.isFinite(stamp) ? (stamp < 1e11 ? stamp * 1000 : stamp) : Date.parse(rawReset);
+        const freeResetMs = (subType === 'FREE' || /\bfree\b|免费/i.test(planLabel)) && resetMs > 0 && resetMs < 8.64e15 ? Math.round(resetMs) : null;
         if (!planSubtext) {
-          const rawReset = u.resetsAt ?? u.resets_at;
           if (typeof rawReset === 'number' && rawReset > 1000000000) {
             const d = new Date(rawReset > 100000000000 ? rawReset : rawReset * 1000);
             if (!Number.isNaN(d.getTime())) planSubtext = '将在 ' + (d.getMonth() + 1) + '月' + d.getDate() + '日重置';
@@ -229,7 +232,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           extraValue = topupVal || (extraUsedPercent !== null ? ('已使用 ' + extraUsedPercent + '%') : null);
           extraSubtext = '从不过期';
         }
-        return { planLabel, planValue, planSubtext, planUsedPercent, extraLabel, extraValue, extraSubtext, extraUsedPercent };
+        return { planLabel, planValue, planSubtext, freeResetMs, planUsedPercent, extraLabel, extraValue, extraSubtext, extraUsedPercent };
       };
 
       const SKIP_INSPECT_KEYS = new Set([

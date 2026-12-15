@@ -1,6 +1,6 @@
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
-import { scanBoard, type BoardItem } from './boards';
+import { cachedBoard, refreshBoard, scanBoard, type BoardItem } from './boards';
 import { backgroundFirst, historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
@@ -228,11 +228,12 @@ function avatarStyleFor(acc: MuseAccountRecord): string {
   return `background:${color || avatarGradientFor(acc.id || acc.alias)}`;
 }
 
-function accountColorDotHtml(acc: MuseAccountRecord): string {
-  const color = accountColor(acc);
-  return color
-    ? `<span class="acc-color-dot" style="background:${color}" title="${esc(color)}"></span>`
-    : "";
+function resetSuffix(d:MuseAccountRecord['quotaDetail']) {
+  const days = Math.ceil(((d?.freeResetMs || 0)-Date.now())/86400000);
+  if (days>0) return ` · ${days}天后重置`;
+  if (!d || d.freeResetMs || !/\bfree\b|免费/i.test(d.planLabel)) return '';
+  const match = d.planSubtext?.match(/(?:resets? in\s*|还有)?(\d+)\s*(?:days?\b|天后重置)/i);
+  return match ? ` · ${match[1]}天后重置` : '';
 }
 
 type ModalState =
@@ -307,7 +308,6 @@ type ModalState =
     }
   | {
       kind: "tasks";
-      loading: boolean;
       items: BoardItem[];
       spaces?:boolean;
       warnings?:string[];
@@ -632,17 +632,6 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   const isSyncing = (snapshot.syncingAccountIds || []).includes(acc.id);
   const pageErr = snapshot.accountErrors.find((e) => e.accountId === acc.id);
   const botState = (snapshot.accountBotStates || []).find((b) => b.accountId === acc.id)?.status || "idle";
-  const statusCls = pageErr
-    ? "err"
-    : acc.authState === "logged_out"
-      ? "err"
-      : botState === "needs_auth"
-        ? "warn pulse"
-        : botState === "working"
-          ? "working pulse"
-          : acc.authState === "authenticated"
-            ? "ok"
-            : "warn";
   const badge = `<b class="unread-count" data-unread-id="${esc(acc.id)}">${unread.get(acc.id)||""}</b>`;
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const splitPaneCount = snapshot.splitPaneCount === 3 ? 3 : 2;
@@ -682,7 +671,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       <div class="quota-box">
         <div class="quota-row">
           <span>${esc(d.planLabel)}</span>
-          <strong>${esc(d.planValue)}</strong>
+          <strong>${esc(d.planValue + (d.planValue.includes('%') ? resetSuffix(d) : ''))}</strong>
         </div>
         ${
           typeof d.planUsedPercent === "number"
@@ -738,7 +727,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       } else if (pPct !== null) {
         compactBarPct = pPct;
         compactBarCls = pPct >= 95 ? "danger" : pPct >= 80 ? "warn" : "";
-        compactQuotaLabel = `${d.planLabel} ${pPct}%`;
+        compactQuotaLabel = `${d.planLabel} ${pPct}%${resetSuffix(d)}`;
       } else {
         compactQuotaLabel = d.planValue || d.planLabel;
       }
@@ -771,12 +760,11 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
               ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
             </div>
-            <span class="acc-status-ring ${statusCls}"></span>
           </div>
           <div class="acc-main">
             <div class="acc-name-row">
               ${pinBadge}
-              ${accountColorDotHtml(acc)}
+
               <span class="acc-name">${esc(acc.alias)}</span>
               ${splitBadge}
               ${warmPill}
@@ -793,7 +781,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
                           ? `<div class="quota-bar compact"><div class="quota-fill ${compactBarCls}" style="width:${compactBarPct}%"></div></div>`
                           : ""
                     }
-                    <span class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
+                    <span style="white-space:normal" class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
                   </div>`
             }
             ${tagPills}
@@ -815,12 +803,11 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
-          <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? "Muse Bot 工作中" : botState === "needs_auth" ? "等待授权确认" : acc.authState))}"></span>
         </div>
         <div class="acc-main">
           <div class="acc-name-row">
             ${acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : ""}
-            ${accountColorDotHtml(acc)}
+
             <span class="acc-name">${esc(acc.alias)}</span>
             ${splitBadge}
             ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
@@ -1169,7 +1156,7 @@ function renderAccountsStage(): string {
         <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${avatarStyleFor(acc)}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
-        <span class="subbar-title" title="${esc(acc.alias)}">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
+        <span class="subbar-title" title="${esc(acc.alias)}">${esc(acc.alias)}</span>
         </div>
         ${renderSplitViewPanel()}
         </div>
@@ -1345,7 +1332,7 @@ function renderLocalCapabilityCard(pkg: LocalCapabilityPackage): string {
       const anyBusy = localCapBusyKey !== null;
       return `
         <div class="local-cap-account-row">
-          <span class="local-cap-account-name">${accountColorDotHtml(acc)}${esc(acc.alias)}</span>
+          <span class="local-cap-account-name">${esc(acc.alias)}</span>
           ${localCapStatusBadge(status)}
           <span class="spacer"></span>
           <button class="btn xs primary" data-local-cap-send="1" data-pkg-id="${esc(pkg.id)}" data-acc-id="${esc(acc.id)}" ${anyBusy ? "disabled" : ""}>
@@ -2512,7 +2499,10 @@ function renderModal(): string {
 
   if (modal.kind === "tasks") {
     const spaces = modal.spaces;
-    const rows = modal.items
+    const rows = !spaces && modal.items.length ? `<table style="width:100%;white-space:nowrap;text-align:left;border-spacing:12px 9px">
+      <thead><tr><th>${bi('账号','Account')}</th><th>${bi('任务名','Task')}</th><th>${bi('周期','Schedule')}</th><th>${bi('下次时间','Next run')}</th></tr></thead>
+      <tbody>${modal.items.map(it=>`<tr><td><button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${esc(it.accountAlias)}</button></td>
+        <td>${esc(it.title)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'—')}</td></tr>`).join('')}</tbody></table>` : modal.items
       .map(
         (it) => `
           <div class="panel-card" style="padding:10px 12px">
@@ -2533,21 +2523,16 @@ function renderModal(): string {
       .join("");
     return `
       <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box" style="max-width:560px">
+        <div class="modal-box" style="width:min(94vw,${spaces?560:960}px)">
           <div class="modal-head">
             <span>${spaces?ICO.layers:ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body" style="max-height:420px;overflow-y:auto">
-            ${
-              modal.loading
-                ? `${rows}<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已登录账号…", "Scanning signed-in accounts…")}</div>`
-                : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${spaces?"未发现 Space":bi("未发现定时任务","No scheduled tasks found")}</div>`
-            }
+            ${rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${bi('暂无缓存','No cached entries')}</div>`}
             ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
           </div>
           <div class="modal-foot">
-            <button class="btn" id="btn-tasks-rescan" ${modal.loading ? "disabled" : ""}>${ICO.refresh} ${t("tasksRefresh", languagePref)}</button>
             <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
           </div>
         </div>
@@ -2853,16 +2838,8 @@ function bindEvents(): void {
   });
 
 
-  const openTasksModal = async (spaces=false) => {
-    const board: ModalState = {kind:'tasks',spaces,loading:true,items:[]};
-    await openModal(board);
-    try {
-      const result = isWinPlatform() ? await scanBoard(backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId),spaces,()=>modal===board, partial=>{ Object.assign(board,partial); render(); })
-        : {items:await api.scanScheduledTasks()};
-      Object.assign(board,result);
-    } catch (e) { board.warnings=[String(e)]; }
-    if (modal===board) { board.loading=false; render(); }
-  };
+  const openTasksModal = (spaces=false) => openModal({kind:'tasks', spaces,
+    ...cachedBoard(snapshot?.accounts||[], spaces)});
   document.getElementById('btn-spaces')?.addEventListener('click',()=>void openTasksModal(true));
   const toggleMiniCompanion = async () => {
     const next = !miniMode;
@@ -2901,9 +2878,6 @@ function bindEvents(): void {
     };
   });
 
-  document.getElementById("btn-tasks-rescan")?.addEventListener("click", () => {
-    void openTasksModal(modal?.kind==="tasks" && modal.spaces);
-  });
   document.querySelectorAll<HTMLElement>("[data-task-open-acc]").forEach((el) => {
     el.onclick = () => {
       const accId = el.dataset.taskOpenAcc!;
@@ -4278,6 +4252,26 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
   return Boolean(metaEl || modal?.kind === "downloads");
 }
 
+async function refreshBoards() {
+  const accounts=backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId).filter(a=>a.authState!=='logged_out');
+  const windows=isWinPlatform();
+  const native=windows || !accounts.length ? null : api.scanScheduledTasks();
+  // At most two offscreen views, never two scans of the same profile at once.
+  async function worker() {
+    while (accounts.length) {
+      const a=accounts.shift()!;
+      for (const spaces of (windows?[true,false]:[false])) {
+        await refreshBoard(a,spaces,async ()=>native ? (await native).filter(row=>row.accountId===a.id) : scanBoard(a,spaces));
+        if (modal?.kind==='tasks' && !!modal.spaces===spaces) {
+          Object.assign(modal,cachedBoard(snapshot?.accounts||[],spaces));
+          render();
+        }
+      }
+    }
+  }
+  await Promise.all([worker(),worker()]);
+}
+
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
@@ -4307,6 +4301,7 @@ async function init(): Promise<void> {
   }
   render();
   if (isWinPlatform()) { void fourWay.init(); void checkUnread(); }
+  void refreshBoards();
   maybeAutoPromptUpdate(snapshot);
 }
 

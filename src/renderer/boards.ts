@@ -1,26 +1,28 @@
 import { historyRequest } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
-export type BoardItem = ScheduledTaskItem & { path?:string; icon?:string };
-export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, current:()=>boolean, update?:(result:{items:BoardItem[],warnings:string[]})=>void) {
-  const items:BoardItem[] = [], warnings:string[] = [];
-  await Promise.all(accounts.map(async a => {
-    if (!current()) return;
-    if (a.authState === 'logged_out') { warnings.push(`${a.alias} · 未登录`); return; }
+export type BoardItem = ScheduledTaskItem & { path?:string; icon?:string; nextRun?:string };
+
+function taskTime(r:Record<string,any>) {
+  const raw = r.schedule ?? r.cron ?? r.recurrence ?? '';
+  const schedule = typeof raw==='string' ? raw : JSON.stringify(raw);
+  const split = schedule.split(/\s*(?:[·|,–—-]\s*)?(?:\bnext(?:\s+(?:run|execution|scheduled))?\b|下次(?:运行|执行|时间)?|下一次(?:运行|执行)?)\s*[:：]?\s*/i,2);
+  const next = r.next_run_at || r.nextRunAt || r.scheduled_at || split[1] || '';
+  const stamp = /^\d{10}(?:\d{3})?$/.test(next) ? Number(next)*(String(next).length===10?1000:1) :
+    /^\d{4}-\d\d-\d\dT/.test(next) ? Date.parse(next) : NaN;
+  return {schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Date(stamp).toLocaleString():String(next)};
+}
+
+export async function scanBoard(a:MuseAccountRecord, spaces:boolean) {
+    const items:BoardItem[] = [];
     let reason = '';
-    let rows:Record<string,any>[];
-    try {
-      rows = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;});
-    } catch (e) {
-      warnings.push(`${a.alias} · ${e}`);
-      return;
-    }
+    const rows:Record<string,any>[] = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;});
     const seen = new Set<string>();
     for (const r of rows ?? []) {
       if (!r || typeof r !== 'object') continue;
       const id = String(r.id ?? r.spaceId ?? r.space_id ?? r.slug ?? '');
       const title = String(r.title || r.name || r.label || r.description || id);
-      const schedule = r.schedule ?? r.cron ?? r.recurrence ?? r.scheduled_at ?? r.next_run_at ?? r.nextRunAt ?? '';
+      const {schedule,nextRun} = taskTime(r);
       let path:string|undefined;
       if (spaces && !r.titleOnly) {
         const link = String(r.path || r.url || r.href || `/spaces/${id}`).replace(/^https:\/\/muse\.ai\//,'/');
@@ -32,10 +34,43 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
       seen.add(key);
       items.push({id:key, accountId:a.id,accountAlias:a.alias,title:title||key,path,
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
-        schedule:typeof schedule==='string'?schedule:JSON.stringify(schedule),status:String(r.status ?? r.state ?? '')});
+        schedule,nextRun,status:String(r.status ?? r.state ?? '')});
     }
-    if (!seen.size) warnings.push(`${a.alias} · ${reason || (spaces?'未找到空间':'未找到任务')}`);
-    if (current()) update?.({items,warnings});
-  }));
+    if (!seen.size || reason) throw new Error(reason || (spaces?'未找到空间':'未找到任务'));
+    return items;
+}
+
+const memory = new Map<string,BoardItem[]>();
+const failures = new Map<string,string>();
+const cacheKey = (a:MuseAccountRecord, spaces:boolean) =>
+  'muse.board.v1:'+JSON.stringify([a.id,a.email?.toLowerCase(),spaces]);
+
+export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
+  const items:BoardItem[]=[], warnings:string[]=[];
+  for (const a of accounts) {
+    if (a.authState==='logged_out') continue;
+    const key=cacheKey(a,spaces);
+    if (!memory.has(key)) {
+      try {
+        const rows=JSON.parse(localStorage.getItem(key)||'[]');
+        if (Array.isArray(rows)) memory.set(key,rows.filter(r=>r?.accountId===a.id));
+      } catch { /* A corrupt entry must not prevent the other profiles loading. */ }
+    }
+    const rows=memory.get(key)||[];
+    for (const row of rows) items.push({...row,accountAlias:a.alias});
+    if (failures.has(key)) warnings.push(`${a.alias} · ${failures.get(key)}${rows.length?' · 显示上次结果':''}`);
+  }
   return {items,warnings};
+}
+
+export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:()=>Promise<BoardItem[]>) {
+  const key=cacheKey(a,spaces);
+  try {
+    const rows=await load();
+    if (!rows.length) throw new Error('未发现条目');
+    memory.set(key,rows);
+    failures.delete(key);
+    try { localStorage.setItem(key,JSON.stringify(rows)); }
+    catch { failures.set(key,'缓存写入失败，仅本次可用'); }
+  } catch (e) { failures.set(key,String(e)); }
 }

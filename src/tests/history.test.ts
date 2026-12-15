@@ -220,7 +220,7 @@ test('detail collects arbitrary main descendants without body text or message se
   assert.equal(v.poll('detail','/c/1').data,'question\nanswer');
 });
 
-test('task buttons include counts and inline or multiline schedules without a table',()=>{
+test('task buttons exclude counts but keep inline or multiline schedules without a table',()=>{
   const v=view('/');
   const buttons=['6 scheduled tasks','Backup Daily at 09:30','Daily digest\nEvery Monday 8 AM','清理 每周五 12:00','Discussion','Settings'].map(name=>element(name));
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
@@ -228,7 +228,7 @@ test('task buttons include counts and inline or multiline schedules without a ta
   const result=v.poll('tasks');
   assert.equal(result.warning,undefined);
   assert.deepEqual(Array.from(result.data,(r:any)=>[r.title,r.schedule]),[
-    ['6 scheduled tasks',''],['Backup','Daily at 09:30'],['Daily digest','Every Monday 8 AM'],['清理','每周五 12:00']]);
+    ['Backup','Daily at 09:30'],['Daily digest','Every Monday 8 AM'],['清理','每周五 12:00']]);
 });
 
 test('space sequence accepts icon-only markup and skips navigation and later buttons',()=>{
@@ -261,4 +261,26 @@ test('detail combines open shadow and readable frame text; diagnostics expose le
   assert.equal(debug.bodyInnerTextLength,4);
   assert.equal(debug.mainElements[0].class,'chat-content');
   assert.doesNotMatch(JSON.stringify(debug),/answer|private/);
+});
+
+test('task count opens once and yields a real task with a separate next run',()=>{
+  const v=view('/');
+  let clicks=0;
+  const count={...element('1 scheduled task'),click:()=>clicks++};
+  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nDaily\nTomorrow 09:00')]};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[count]:s.startsWith('[role=dialog],dialog') && clicks?[dialog]:[]});
+  for(let i=0;i<4;i++) v.poll('tasks');
+  const rows=v.poll('tasks').data;
+  assert.equal(clicks,1);
+  assert.deepEqual(Array.from(rows,(r:any)=>[r.title,r.schedule,r.nextRunAt]),[['Report','Daily','Tomorrow 09:00']]);
+});
+
+test('detail recovers a missing sidebar link only for a local conversation route',()=>{
+  const v=view('/c/one');
+  let target='';
+  v.location.assign=(url:string)=>target=url;
+  v.poll('detail',{index:'0:1',title:'other',route:'//example.org'} as any);
+  assert.equal(target,'');
+  v.poll('detail',{index:'1:1',title:'other',route:'/c/two'} as any);
+  assert.equal(target,'/c/two');
 });

@@ -17,6 +17,7 @@ pub struct QuotaDetail {
   pub plan_label: String,
   pub plan_value: String,
   pub plan_subtext: Option<String>,
+  pub free_reset_ms: Option<i64>,
   pub plan_used_percent: Option<i32>,
   pub extra_label: Option<String>,
   pub extra_value: Option<String>,

@@ -37,6 +37,7 @@ export interface QuotaDetail {
   planLabel: string;
   planValue: string;
   planSubtext: string | null;
+  freeResetMs?: number | null;
   planUsedPercent: number | null;
   extraLabel: string | null;
   extraValue: string | null;
