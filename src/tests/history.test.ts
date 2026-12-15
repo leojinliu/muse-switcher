@@ -164,7 +164,7 @@ test('sidebar detail clicks once per row, rejects stale content and preserves fa
   const v=view('/');
   let body='旧内容', clicks=0;
   const buttons=['甲','乙'].map(name=>({...element(name),closest:(s:string)=>s.startsWith('nav,')?{}:null,
-    matches:()=>false,hasAttribute:()=>false,click:()=>clicks++}));
+    getAttribute:(k:string)=>k==='data-testid'?'chat-item':null,matches:()=>false,click:()=>clicks++}));
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s==='[data-message-id]'?[element(body)]:[]});
   const rows=buttons.map(({innerText:title})=>({title,path:'',titleOnly:true,body:''}));
   const read=(index:number)=>v.poll('detail',{index,title:rows[index].title,route:''} as any);
@@ -185,7 +185,8 @@ test('home sidebar scopes image buttons around Create a space and isolates chat 
   for (const action of ['spaces','history']) {
     const v=view('/');
     const buttons=['Search','Feed','Ideas','Goals','Library','Design','Settings','Bridge','Create a space','Work','Settings','Main chat','Side chats','Discussion','View scheduled task'].map(name=>({
-      ...element(name),querySelector:()=>({src:`https://muse.ai/${name}.png`})
+      ...element(name),parentElement:{contains:()=>true},closest:(s:string)=>s.startsWith('li,')?{}:null,
+      querySelector:()=>({src:`https://muse.ai/${name}.png`})
     }));
     Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
     for(let i=0;i<3;i++) v.poll(action);
@@ -244,7 +245,7 @@ test('space sequence accepts icon-only markup and skips navigation and later but
 
 test('detail combines open shadow and readable frame text; diagnostics expose lengths only',()=>{
   const v=view('/c/x');
-  const root=(text:string)=>({querySelector:()=>null,querySelectorAll:()=>[element(text)]});
+  const root=(text:string)=>({querySelector:()=>null,querySelectorAll:(s:string)=>s==='*'?[element(text)]:[]});
   const host={...element(''),localName:'div',getRootNode:()=>v.document};
   const nodes=[{...host,shadowRoot:root('shadow answer')},
     {...host,localName:'iframe',contentDocument:{...root('frame answer'),body:root('frame answer')}},
@@ -283,4 +284,39 @@ test('detail recovers a missing sidebar link only for a local conversation route
   assert.equal(target,'');
   v.poll('detail',{index:'1:1',title:'other',route:'/c/two'} as any);
   assert.equal(target,'/c/two');
+});
+
+test('history ignores actions during discovery and when a conversation is replaced before clicking',()=>{
+  const v=view('/');
+  let clicks=0;
+  const row=(title:string,aria='',id='chat-item')=>({...element(title),matches:()=>false,
+    getAttribute:(key:string)=>key==='data-testid'?id:key==='aria-label'?aria:null,click:()=>clicks++});
+  const controls=['Call','Invite','Attach files','Dictate','语音通话','邀请','附件','听写'].map(t=>row(t));
+  controls.push(row('Start','Start voice call'),row('Talk','','chatItemCallButton'),row('Other','',''));
+  const items=[...controls,row('Discussion')];
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?items:[]});
+  for(let i=0;i<3;i++) v.poll('history');
+  assert.deepEqual(Array.from(v.poll('history').data,(r:any)=>r.title),['Discussion']);
+  items[items.length-1]=row('Discussion','Invite');
+  items.forEach(({innerText:title},index)=>v.poll('detail',{title,index,route:''} as any));
+  assert.equal(clicks,0);
+});
+
+test('late message text, not a heading or loading placeholder, advances the detail phase',()=>{
+  const v=view('/');
+  let message='old', clicks=0;
+  const item={...element('Conversation: Project'),matches:()=>false,click:()=>clicks++};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[item]:s==='[data-message-id]'?[element(message)]:[],
+    querySelector:()=>({querySelectorAll:()=>[element('Heading '+clicks)]})});
+  const read=()=>v.poll('detail',{index:'0:0',title:item.innerText,route:''} as any);
+  for(let i=0;i<30;i++) assert.equal(read().phase,'body');
+  message='Loading...';
+  for(let i=0;i<4;i++) assert.equal(read().phase,'body');
+  message='new';
+  assert.equal(read().phase,'settle');
+  message='new answer';
+  assert.equal(read().phase,'settle');
+  assert.equal(read().phase,'settle');
+  assert.equal(read().data,message);
+  assert.equal(clicks,1);
 });

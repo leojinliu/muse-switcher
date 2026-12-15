@@ -713,11 +713,33 @@ impl AppManager {
   async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: Value, log: &ScanLog) -> Result<Value,String> {
     let js = format!("({})({})", include_str!("history.js"), json!({"action":action,"path":path,"debug":true}));
     let start = tokio::time::Instant::now();
+    // Start the body budget at selection, not while resolving a virtualized row.
+    // Advance only once per phase, even when the page repeatedly reports loading.
+    let mut phase = 0;
+    let mut until = start + Duration::from_secs(6);
     loop {
+      if action == "detail" && tokio::time::Instant::now() >= until {
+        return Err(match phase {
+          0 => "未定位对话条目", 1 => "等待正文变化超时", _ => "等待正文稳定超时",
+        }.to_owned());
+      }
       tokio::time::sleep(Duration::from_millis(500)).await;
       let response = Self::eval_json(wv, &js).await;
       let waited = start.elapsed().as_millis();
       if let Some(mut reply) = response.filter(Value::is_object) {
+        if action == "detail" {
+          match reply["phase"].as_str() {
+            Some("body") if phase == 0 => {
+              phase = 1;
+              until = tokio::time::Instant::now() + Duration::from_secs(20);
+            }
+            Some("settle") if phase < 2 => {
+              phase = 2;
+              until = tokio::time::Instant::now() + Duration::from_secs(8);
+            }
+            _ => {}
+          }
+        }
         let done = !reply["data"].is_null();
         let snapshot = reply["debug"].take();
         if !snapshot.is_null() || done || reply["waiting"] != true {
@@ -808,7 +830,7 @@ impl AppManager {
           if row["body"].as_str().is_some_and(|body| !body.trim().is_empty()) { continue; }
           let target = json!({"index":format!("{pass}:{index}"),"title":row["title"],"route":row["path"]});
           let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-          let budget = remaining.saturating_sub(Duration::from_secs(1)).min(Duration::from_secs(12));
+          let budget = remaining.saturating_sub(Duration::from_secs(1)).min(Duration::from_secs(35));
           if budget.is_zero() { break 'passes; }
           match tokio::time::timeout(budget, Self::wait_for_dom(&wv,"detail",target,log)).await
             .unwrap_or_else(|_| Err("部分正文加载超时".into())) {
