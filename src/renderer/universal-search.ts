@@ -137,7 +137,10 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
         }
       } else {
         const target = g.hits[Number(action)];
-        if (target && g.indexed && valid(g.key)) await historyRequest(g.id, target.path, true);
+        if (target && g.indexed && valid(g.key)) {
+          if (target.path) await historyRequest(g.id, target.path, true);
+          else g.status = '仅获取到标题，请在账号侧栏中打开';
+        }
         else if (!target || !await request<boolean>(g, 'jump', {target})) g.status = '页面已变化 · 请回车重搜';
       }
     } catch { g.status = '打开或定位失败'; }

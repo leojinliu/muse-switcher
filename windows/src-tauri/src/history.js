@@ -1,4 +1,4 @@
-({action, path, debug = false}) => {
+({action, path, debug = false, snapshotOnly = false}) => {
   const sidebarSelector = 'nav,aside,[role=navigation],[data-testid*=sidebar i],[class*=sidebar i],[id*=sidebar i],[data-sidebar]';
   const taskSelector = '[data-task-id],[data-testid*=task-row],[data-testid*=schedule i],li,article,tr,[role=listitem],[role=row],[class*=task-card i],[class*=task-item i]';
   const messageSelectors = ['[data-message-id]','[data-message-author-role]','[data-testid="message"]','[data-role="user"],[data-role="assistant"]','main article','main .markdown','[data-testid*=message-content i]','[class*=message-content i]'];
@@ -10,7 +10,7 @@
     for (const label of ['Chat history','All Chats','New Chat','Create space','New space','New task','Create task','Load more','Show more','More','Search','Menu','Close','Open','Back','Next','Save','Cancel','Edit','Delete','Send','Retry','Help','Notifications','定時任務','全部对话','对话历史','对话列表','新建空间','创建空间','新建任务','创建任务','加载更多','显示更多','更多','搜索','菜单','关闭','打开','返回','下一步','保存','取消','编辑','删除','发送','重试','帮助','通知']) labels.add(label);
     const buttons = Array.from(document.querySelectorAll('button,[role="button"],input[type="button"],input[type="submit"],input[type="reset"],input[type="image"]'), el => {
       if (el.closest(messageSelectors.join(','))) return '[omitted]';
-      const text = (el.innerText || el.value || el.getAttribute('aria-label') || el.title || el.alt || '').trim();
+      const text = (el.innerText?.trim() || el.textContent?.trim() || el.value || el.getAttribute('aria-label') || el.title || el.alt || '').trim();
       return !text || labels.has(text) ? text : '[redacted]';
     });
     // Never serialize raw innerHTML: text, comments, custom tag names and even
@@ -36,6 +36,7 @@
       if (el === document.body) break;
     }
     bodyHtml2000 = bodyHtml2000.slice(0,2000);
+    if (snapshotOnly) return {tagCounts,buttons,bodyHtml2000,ready:document.readyState};
     const preview = value => value.slice(0,500).split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
       .map(s=>labels.has(s)?s:'…').join('\n').slice(0,500);
     const routes = new Set('api v1 v2 auth login sign-in settings spaces space schedules scheduled-tasks automations cron-jobs tasks task history chats chat side-chat side-chats threads thread conversations conversation session c messages graphql assets'.split(' '));
@@ -60,6 +61,7 @@
   }
   const before = location.href;
   let target = path || location.href;
+  if (snapshotOnly) return diagnostics();
   if (!debug) return scan();
   let result;
   try { result = scan(); } catch { result = {waiting:true,error:'页面解析异常'}; }
@@ -102,7 +104,7 @@
     if (!document.body || (document.readyState !== 'complete' && (!debug || performance.now()<10000))) return wait('等待页面加载');
     if (/^\/(login|sign-in|auth)(\/|$)/.test(location.pathname)) return {error:'需要重新登录'};
     const visible = el => el.getClientRects().length > 0;
-    const text = el => el?.innerText?.trim() || el?.getAttribute('aria-label')?.trim() || '';
+    const text = el => el?.innerText?.trim() || el?.textContent?.trim() || el?.getAttribute('aria-label')?.trim() || el?.title?.trim() || '';
     const state = window.__museDomScan ??= {rows:new Map(), stable:0};
     const busy = all('main [aria-busy=true], [role=dialog] [aria-busy=true], [data-testid=loading]').some(visible);
     function settle(value) {
@@ -134,26 +136,29 @@
     }
     const config = {
       spaces:[/^\/spaces\/?$/i,/^(?:spaces|my spaces|空间|我的空间)$/i],
-      tasks:[/^\/(?:settings\/)?(?:scheduled-tasks|schedules|automations|cron-jobs|tasks)\/?$/i,/^(?:scheduled tasks|tasks|schedules|automations|定时任务|计划任务|定時任務)$/i],
-      history:[/^\/(?:history|chats|conversations|threads|side-chats)\/?$/i,/^(?:all chats|chats|history|conversations|chat history|所有对话|全部对话|对话历史|历史记录|对话列表)$/i]
+      tasks:[/^\/(?:settings\/)?(?:scheduled-tasks|schedules|automations|cron-jobs|tasks)\/?$/i,/^(?:scheduled tasks|tasks|schedules|automations|定时任务|计划任务|定時任務|任务)$/i],
+      history:[/^\/(?:history|chats|conversations|threads|side-chats)\/?$/i,/^(?:all chats|chats|history|conversations|chat history|对话|会话|聊天|所有对话|全部对话|对话历史|历史记录|对话列表)$/i]
     }[action];
     if (!config) return {error:'未知操作'};
     const [route,label]=config;
     const matches=el=>[text(el),el.title,el.getAttribute('aria-label')].some(s=>label.test(s?.trim()));
+    const controls='button,[role=button],[role=menuitem],[role=option],[role=link]';
+    const buttons=all(controls).filter(el=>visible(el) && !el.closest('a[href],form,[data-message-id],[data-message-author-role],.markdown'));
     const heading=all('main h1,main h2,[role=main] h1,[role=main] h2,[role=dialog] h1,[role=dialog] h2,[role=heading],[role=tab][aria-selected=true]').find(el=>visible(el)&&matches(el));
     let sidebar=false;
     if (!route.test(location.pathname) && !heading) {
-      if (state.opened && (action!=='history' || Date.now()-state.opened<10000)) return wait('已点击入口，等待目标页面');
+      if (state.opened && Date.now()-state.opened<3000) return wait('已点击入口，等待目标页面');
       const link=links.find(a=>route.test(a.pathname) && !a.search)
         || links.find(a=>a.href!==location.href && a.closest(sidebarSelector+",header") && matches(a));
-      const button=all(entries).find(el=>visible(el)&&matches(el));
+      const button=all(entries).find(el=>visible(el)&&matches(el)) || buttons.find(matches);
       if (!state.opened && (link || button)) {
         state.opened=Date.now();
         if (link) { target=link.href; location.assign(link.href); } else button.click();
         return wait('导航到列表');
       }
-      if (action!=='history') return wait(action==='spaces'?'未到达 Spaces 页':'未找到定时任务入口');
-      sidebar=true; // Some layouts expose conversations only in the home sidebar.
+      if (action==='spaces' && !state.opened) return wait('未到达 Spaces 页');
+      if (action==='tasks' && !state.opened && !buttons.some(el=>el.hasAttribute('data-task-id') || /^(?:scheduled task|task|任务|定时任务|计划任务)[:：\s-]+./i.test(text(el)))) return wait('未找到定时任务入口');
+      sidebar=action==='history'; // Some layouts expose conversations only in the home sidebar.
     }
     const root=heading?.closest('[role=dialog],main,[role=main]') || document.querySelector('main,[role=main]') || document.body;
     const scope=sidebar?document:root;
@@ -180,8 +185,40 @@
         state.rows.set(a.pathname,{path:a.pathname,title,icon,body:''}); last=a;
       }
     }
+    // Read list controls without clicking arbitrary (potentially destructive) buttons.
+    const kind={history:/^(?:chat|conversation|thread|对话|会话|聊天)\s*[:：·-]?\s*/i,
+      spaces:/^(?:space|空间)\s*[:：·-]?\s*/i,tasks:/^(?:scheduled task|task|定时任务|计划任务|任务)\s*[:：·-]?\s*/i}[action];
+    const skip=/^(?:new|create|add|delete|edit|remove|open|close|back|save|next|share|rename|pause|resume|run|retry|more|load more|show more|search|menu|settings|profile|account|home|mail|inbox|send|cancel|help|notifications|log out|sign in|login|upgrade|新建|创建|添加|删除|编辑|保存|分享|暂停|重试|更多|加载更多|显示更多|搜索|菜单|设置|个人资料|首页|邮箱|发送|关闭|返回|帮助|通知|登录|退出)(?:\b|\s|$|对话|会话|聊天|空间|任务|定时任务)/i;
+    const titles=new Set([...state.rows.values()].map(r=>r.title));
+    for (const el of buttons) {
+      const [title,...rest]=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
+      if (!title || title.length>180 || skip.test(title) || /^(?:spaces?|chats?|history|conversations?|tasks?|scheduled tasks|my spaces|all chats|scheduled tasks|schedules|automations|空间|我的空间|对话|聊天|会话|所有对话|全部对话|对话列表|任务|定时任务|计划任务|历史记录)$/i.test(title) || matches(el)) continue;
+      const attr=name=>el.getAttribute(name);
+      const path=attr('data-href') || attr('data-path') || '';
+      const validPath=action==='tasks'?false:action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(path):/^\/(?:c|chats?|side-chat|threads?|conversations?|session)\/[\w-]+\/?$/.test(path);
+      const id=action==='spaces'?attr('data-space-id'):action==='tasks'?attr('data-task-id'):attr('data-conversation-id')||attr('data-chat-id');
+      const marked=id || kind.test(title) || kind.test(attr('aria-label')||'') || kind.test(attr('data-testid')||'');
+      if (!marked && !validPath) {
+        if (action==='tasks' && !heading && !route.test(location.pathname) && !state.opened) continue;
+        if (sidebar ? !el.closest(sidebarSelector) : !scope.contains(el)) continue;
+        if (el.closest('header,footer,[role=toolbar]') || /^(?:space|chat|conversation|task)\b|^(?:空间|对话|任务)/i.test(title)) continue;
+      }
+      if (action==='tasks') {
+        if (titles.has(title)) continue;
+        const key=id||title;
+        state.rows.set(key,{id:key,title,schedule:rest.join(' · ')});
+      } else {
+        const route=validPath?path:id && /^[\w-]+$/.test(id)?(action==='spaces'?'/spaces/':'/c/')+id:'';
+        if (!route && titles.has(title)) continue;
+        const key=route||'button:'+title;
+        if (route) state.rows.delete('button:'+title);
+        state.rows.set(key,{path:route,title,body:'',titleOnly:!route});
+      }
+      titles.add(title);
+      last=el;
+    }
     if (!state.rows.size && !sidebar && /^(?:no (?:scheduled tasks|spaces|chats|conversations)(?: yet)?|暂无(?:定时任务|空间|对话))[.!。]?$/im.test(text(root)) && settle([])) return {data:[]};
-    if (!state.rows.size) return wait(sidebar?'未找到对话列表或侧栏链接':'目标页无记录或列表结构未识别');
+    if (!state.rows.size) return wait(sidebar?'未找到对话列表或侧栏条目':'目标页无记录或列表结构未识别');
     const more=Array.from((sidebar?last?.closest(sidebarSelector):root)?.querySelectorAll('button')||[])
       .find(el=>visible(el)&&!el.disabled&&/^(load more|show more|加载更多|显示更多)$/i.test(text(el)));
     if (more && !busy && (more!==state.more || state.moreCount!==state.rows.size)) {

@@ -2523,9 +2523,9 @@ function renderModal(): string {
                   ${spaces ? (/^https:\/\/muse\.ai\//.test(it.icon||'') ? `<img width="24" height="24" alt="🗂️" src="${esc(it.icon)}">` : esc((it.icon?.length||0)<12?it.icon:'🗂️')) : ''}
                   <span>${esc(it.title)}</span>
                 </div>
-                <div class="panel-card-desc">${spaces?esc(it.path):esc(it.schedule)+" · "+esc(it.status)}</div>
+                <div class="panel-card-desc">${spaces?esc(it.path || "仅标题"):esc(it.schedule)+" · "+esc(it.status)}</div>
               </div>
-              <button class="btn xs" data-path="${esc(it.path||'')}" data-task-open-acc="${esc(it.accountId)}">${spaces?"Open":t("tasksOpenAccount", languagePref)}</button>
+              <button class="btn xs" data-path="${esc(it.path||'')}" data-task-open-acc="${esc(it.accountId)}">${spaces && it.path?"Open":t("tasksOpenAccount", languagePref)}</button>
             </div>
           </div>
         `

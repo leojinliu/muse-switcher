@@ -22,7 +22,7 @@ export async function scanBoard(accounts:MuseAccountRecord[], spaces:boolean, cu
       const title = String(r.title || r.name || r.label || r.description || id);
       const schedule = r.schedule ?? r.cron ?? r.recurrence ?? r.scheduled_at ?? r.next_run_at ?? r.nextRunAt ?? '';
       let path:string|undefined;
-      if (spaces) {
+      if (spaces && !r.titleOnly) {
         const link = String(r.path || r.url || r.href || `/spaces/${id}`).replace(/^https:\/\/muse\.ai\//,'/');
         if (!/^\/spaces?\/[\w-]+\/?$/.test(link)) { warnings.push(`${a.alias} · ${title} 链接不支持`); continue; }
         path = link;

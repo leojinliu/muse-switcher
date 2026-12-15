@@ -281,8 +281,6 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           for (const nk of ['display_name', 'displayName', 'full_name', 'fullName', 'username', 'user_name', 'userName', 'preferred_username']) {
             if (typeof node[nk] === 'string') recordApiName(node[nk]);
           }
-          if (typeof node.avatar_url === 'string' && node.avatar_url.startsWith('http')) window.__museApiAvatar = node.avatar_url;
-          if (typeof node.picture === 'string' && node.picture.startsWith('http')) window.__museApiAvatar = node.picture;
         }
         let nextSkip = Boolean(skipSub);
         if (!nextSkip) { const mapped = mapMuseSub(node); if (mapped) { saveDetail(mapped); nextSkip = true; } }
@@ -872,58 +870,58 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
         if (document.readyState !== 'complete') return '';
         const loaded = performance.getEntriesByType('navigation')[0]?.loadEventEnd;
         if (!loaded || performance.now() - loaded < 1500) return '';
-        if (window.__museAvatarData) return window.__museAvatarData;
         const selectors = [
           '[data-hatch-media-owner="avatar-layer"]',
           '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
           '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
-          '[data-hatch-avatar-host] video',
-          '[data-hatch-avatar-host] img',
           '[data-hatch-avatar-media-static] video',
           '[data-hatch-avatar-media-static] img',
           '[class*="hatch-avatar"] video',
           '[class*="hatch-avatar"] img',
           '[data-avatar-parity-side] img',
-          '[data-testid*="avatar" i] img',
-          'header [class*="avatar" i] img',
-          'nav [class*="avatar" i] img',
+          '[data-testid="profile-avatar" i] img',
           'button[aria-label*="Profile" i] img',
           'button[aria-label*="Account" i] img',
-          'img[src^="blob:"]',
-          '[class*="avatar" i] img'
+          'button[aria-label*="个人资料"] img',
+          'button[aria-label*="账号"] img',
+          'header [class*="avatar" i] img'
         ];
-        let target = null;
+        let target;
         for (const sel of selectors) {
-          const isHatch = sel.includes('hatch');
-          const list = document.querySelectorAll(sel);
-          for (const el of list) {
-            if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
+          target = Array.from(document.querySelectorAll(sel)).find(el => {
+            if (el.closest('.landing-rebus-avatar-slot,[data-hatch-avatar-host-hidden="true"],[aria-hidden="true"],[data-message-id],[data-message-author-role],.markdown')) return false;
             const r = el.getBoundingClientRect();
-            if (!isHatch && (r.width < 16 || r.height < 16 || r.width > 520 || Math.abs(r.width - r.height) > 64)) continue;
-            if (isHatch && r.width > 520) continue;
-            if (el.tagName === 'VIDEO' && el.readyState >= 2 && Math.min(el.videoWidth, el.videoHeight) >= 72) { target = el; break; }
-            if (el.tagName === 'IMG' && el.complete && Math.min(el.naturalWidth, el.naturalHeight) >= 72) { target = el; break; }
-          }
+            if (Math.min(r.width,r.height) < 16 || Math.max(r.width,r.height) > 520 || getComputedStyle(el).visibility === 'hidden') return false;
+            if (/placeholder|default[-_]avatar|skeleton/i.test(el.currentSrc || el.src || '')) return false;
+            return el.tagName === 'VIDEO' ? el.readyState >= 2 : el.tagName === 'IMG' && el.complete && el.naturalWidth;
+          });
           if (target) break;
         }
-        // A cross-origin image may taint the canvas. Try a single anonymous
-        // CORS load instead of persisting an expiring or animated remote URL.
-        const fallback = () => {
-          const src = window.__museApiAvatar || target?.currentSrc || target?.src;
-          if (src?.startsWith('https://') && !window.__museStillImage) {
-            const img = window.__museStillImage = new Image();
+        if (!target) return '';
+        const src = target.currentSrc || target.src || '';
+        let attempt = window.__museAvatarAttempt;
+        if (!attempt || attempt.src !== src || attempt.target !== target) {
+          attempt = window.__museAvatarAttempt = {target,src,tries:0};
+        }
+        if (attempt.tries >= 2 || performance.now() < attempt.retryAt) return '';
+        if (attempt.image && !attempt.image.complete && performance.now() < attempt.deadline) return '';
+        if (attempt.image?.naturalWidth) target = attempt.image;
+        attempt.tries++;
+        const fallback = (cors = false) => {
+          attempt.retryAt = performance.now() + 500;
+          if (attempt.tries === 1 && cors && src.startsWith('https://') && target.tagName === 'IMG') {
+            const img = attempt.image = new Image();
+            attempt.deadline = performance.now() + 4000;
             img.crossOrigin = 'anonymous';
             img.src = src;
           }
           return '';
         };
-        if (window.__museStillImage?.naturalWidth) target = window.__museStillImage;
-        if (!target) return fallback();
         const isVideo = target.tagName === 'VIDEO';
         try {
           const sw = isVideo ? target.videoWidth : target.naturalWidth;
           const sh = isVideo ? target.videoHeight : target.naturalHeight;
-          if (Math.min(sw, sh) < 72) return fallback();
+          if (Math.min(sw, sh) < 72 || Math.max(sw, sh) > 1.8 * Math.min(sw, sh)) return fallback();
           const size = 72;
           const canvas = document.createElement('canvas');
           canvas.width = size; canvas.height = size;
@@ -932,16 +930,18 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
           const side = Math.min(sw, sh);
           ctx.drawImage(target, (sw - side) / 2, (sh - side) / 2, side, side, 0, 0, size, size);
           const px = ctx.getImageData(0, 0, size, size).data;
-          let visible = 0;
-          for (let i = 3; i < px.length; i += 64) { if (px[i] > 12) { visible++; if (visible >= 4) break; } }
-          if (visible < 4) return fallback();
-          let dataUrl = canvas.toDataURL('image/webp', 0.85);
-          if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 32) dataUrl = canvas.toDataURL('image/png');
-          if (dataUrl && dataUrl.startsWith('data:image/') && dataUrl.length < 60000) {
-            window.__museAvatarData = dataUrl;
-            return dataUrl;
+          let visible = 0, low = 255, high = 0;
+          for (let i = 0; i < px.length; i += 4) {
+            if (px[i+3] < 96) continue;
+            visible++;
+            const luma = (px[i]*3 + px[i+1]*6 + px[i+2])/10;
+            low = Math.min(low,luma);
+            high = Math.max(high,luma);
           }
-        } catch (_) {}
+          if (visible < size*size*0.15 || high-low < 12) return fallback();
+          const data = canvas.toDataURL('image/webp', 0.85);
+          if (data.length >= 128 && data.length < 60000 && /^data:image\/(webp|png);base64,/.test(data)) return data;
+        } catch (error) { return fallback(error.name === 'SecurityError'); }
         return fallback();
       };
 

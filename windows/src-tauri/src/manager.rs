@@ -55,11 +55,11 @@ impl ScanLog {
     Ok(Self { file, account, started: std::time::Instant::now() })
   }
 
-  fn event(&mut self, action: &str, event: &str, details: Value) {
+  fn event(&self, action: &str, event: &str, details: Value) {
     use std::io::Write;
     let line = json!({"timeMs":now_ms(),"account":self.account,"action":action,
       "elapsedMs":self.started.elapsed().as_millis(),"event":event,"details":details});
-    if writeln!(self.file, "{line}").is_err() { eprintln!("debug.log write failed"); }
+    if writeln!(&self.file, "{line}").is_err() { eprintln!("debug.log write failed"); }
   }
 }
 
@@ -90,6 +90,7 @@ struct WarmEntry {
   webview_label: String,
   ready: bool,
   is_foreground: bool,
+  avatar_verified: bool,
   last_used_ms: i64,
 }
 
@@ -699,7 +700,17 @@ impl AppManager {
     Self::apply_layout_locked(app, &mut st);
   }
 
-  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, log: &mut ScanLog) -> Result<Value,String> {
+  // Independent of polling, including while a previous WebView callback is pending.
+  async fn timed_snapshot(wv: &tauri::Webview, action: &str, log: &ScanLog, seconds: u64) {
+    tokio::time::sleep(Duration::from_secs(seconds).saturating_sub(log.started.elapsed())).await;
+    let js = format!("({})({})", include_str!("history.js"), json!({"snapshotOnly":true}));
+    log.event(action,"snapshotRequested",json!({"atSec":seconds}));
+    let page = tokio::time::timeout(Duration::from_secs(2), Self::eval_json(wv, &js)).await
+      .ok().flatten().filter(Value::is_object).unwrap_or_else(|| json!({"snapshotFailed":true}));
+    log.event(action,"snapshot",json!({"atSec":seconds,"page":page}));
+  }
+
+  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, log: &ScanLog) -> Result<Value,String> {
     let js = format!("({})({})", include_str!("history.js"), json!({"action":action,"path":path,"debug":true}));
     let start = tokio::time::Instant::now();
     loop {
@@ -728,23 +739,23 @@ impl AppManager {
   async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
     static SCAN: Mutex<()> = Mutex::const_new(());
     // Queueing, initial navigation, polling and all detail pages share one budget.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let _guard = tokio::time::timeout_at(deadline, SCAN.lock()).await
-      .map_err(|_| format!("{action} · 排队超时（15 秒）"))?;
+      .map_err(|_| format!("{action} · 排队超时（30 秒）"))?;
     let (acc, dir, base) = {
       let st = tokio::time::timeout_at(deadline, self.inner.lock()).await
-        .map_err(|_| format!("{action} · 读取账号超时（15 秒）"))?;
+        .map_err(|_| format!("{action} · 读取账号超时（30 秒）"))?;
       let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?.clone();
       (acc, st.user_data_dir.join("profiles").join(id), st.user_data_dir.clone())
     };
-    let mut log = ScanLog::open(&base, id)?;
+    let log = ScanLog::open(&base, id)?;
     log.event(action, "start", Value::Null);
-    let result = self.scan_view(app, acc, dir, action, deadline, &mut log).await;
+    let result = self.scan_view(app, acc, dir, action, deadline, &log).await;
     log.event(action, if result.is_ok() {"finish"} else {"failed"}, Value::Null);
     result
   }
 
-  async fn scan_view(&self, app: &AppHandle, acc: MuseAccountRecord, dir: PathBuf, action: &str, deadline: tokio::time::Instant, log: &mut ScanLog) -> Result<Value,String> {
+  async fn scan_view(&self, app: &AppHandle, acc: MuseAccountRecord, dir: PathBuf, action: &str, deadline: tokio::time::Instant, log: &ScanLog) -> Result<Value,String> {
     let mut url = Url::parse(acc.url.as_deref().unwrap_or("https://muse.ai/").trim()).map_err(|_| "账号网址无效")?;
     if url.scheme() != "https" || !url.host_str().is_some_and(|h| h=="muse.ai" || h.ends_with(".muse.ai")) {
       return Err("不是 Muse 账号".into());
@@ -770,8 +781,8 @@ impl AppManager {
     let wv = app.get_window("main").ok_or("主窗口不存在")?.add_child(
       builder,LogicalPosition::new(-4096.0,-4096.0),LogicalSize::new(1280.0,900.0),
     ).map_err(|e| format!("创建后台视图失败：{e}"))?;
-    let _ = wv.hide();
-    let result = tokio::time::timeout_at(deadline, async {
+    // Keep the off-screen child rendering: hidden WebView2 pages may defer hydration.
+    let scan = async {
       let mut reply = Self::wait_for_dom(&wv,action,"",log).await?;
       if action != "history" { return Ok(reply); }
       let mut warnings = Vec::new();
@@ -780,6 +791,7 @@ impl AppManager {
       let mut found = 0;
       let mut first_error = None;
       for row in rows.iter_mut() {
+        if row["titleOnly"] == true { continue; }
         let path = row["path"].as_str().ok_or("缺少对话链接")?.to_owned();
         url.set_path(&path);
         log.event("detail","navigate",json!({"target":format!("https://{host}/:conversation/:id")}));
@@ -788,7 +800,12 @@ impl AppManager {
           first_error.get_or_insert(e.to_string());
           continue;
         }
-        match Self::wait_for_dom(&wv,"detail",&path,log).await {
+        // Keep the index even if an individual conversation never renders.
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let budget = remaining.saturating_sub(Duration::from_millis(500)).min(Duration::from_secs(6));
+        if budget.is_zero() { break; }
+        match tokio::time::timeout(budget, Self::wait_for_dom(&wv,"detail",&path,log)).await
+          .unwrap_or_else(|_| Err("部分正文加载超时".into())) {
           Ok(detail) => { row["body"] = detail["data"].clone(); found+=1; }
           Err(e) => { first_error.get_or_insert(e); }
         }
@@ -797,9 +814,16 @@ impl AppManager {
       warnings.push(format!("已抓取正文 {found}/{}，仅覆盖页面可加载内容",rows.len()));
       reply["warning"] = json!(warnings.join(" · "));
       Ok::<Value,String>(reply)
+    };
+    let result = tokio::time::timeout_at(deadline, async {
+      tokio::pin!(scan);
+      tokio::select! {
+        result = &mut scan => result,
+        _ = async { tokio::join!(Self::timed_snapshot(&wv,action,log,3), Self::timed_snapshot(&wv,action,log,8)); } => scan.await,
+      }
     }).await.unwrap_or_else(|_| {
-      log.event(action,"timeout",json!({"limitMs":15000}));
-      Err(format!("{action} · 扫描超时（15 秒）"))
+      log.event(action,"timeout",json!({"limitMs":30000}));
+      Err(format!("{action} · 扫描超时（30 秒）"))
     });
     // Cleanup must run even when timeout_at cancels a pending eval.
     wv.close().map_err(|e| format!("关闭后台视图失败：{e}"))?;
@@ -1073,6 +1097,7 @@ impl AppManager {
           webview_label: label.clone(),
           ready: false,
           is_foreground: foreground,
+          avatar_verified: false,
           last_used_ms: now_ms(),
         },
       );
@@ -1286,13 +1311,17 @@ impl AppManager {
     }
   }
 
+  fn validated_avatar(probe: &Value) -> Option<&str> {
+    let data = probe["avatar"].as_str()?;
+    (probe["auth"] == true && (128..60000).contains(&data.len()) &&
+      (data.starts_with("data:image/webp;base64,UklGR") || data.starts_with("data:image/png;base64,iVBORw0KGgo"))).then_some(data)
+  }
+
   pub async fn probe_account_view(&self, app: &AppHandle, account_id: &str) {
     let (label, cached) = {
       let st = self.inner.lock().await;
       let Some(entry) = st.warm_pool.get(account_id) else { return };
-      let cached = st.store.accounts.iter().find(|a| a.id == account_id)
-        .and_then(|a| a.avatar_url.as_deref()).is_some_and(|s| s.starts_with("data:image/"));
-      (entry.webview_label.clone(), cached)
+      (entry.webview_label.clone(), entry.avatar_verified)
     };
     let Some(wv) = app.get_webview(&label) else { return };
     let probe = if cached {
@@ -1376,10 +1405,13 @@ impl AppManager {
           changed = true;
         }
       }
-      if let Some(av) = obj.get("avatar").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        if av.starts_with("data:image/") && !st.store.accounts[idx].avatar_url.as_deref().is_some_and(|s| s.starts_with("data:image/")) {
-          st.store.accounts[idx].avatar_url = Some(av.into());
-          changed = true;
+      if let Some(av) = Self::validated_avatar(&obj) {
+        if let Some(entry) = st.warm_pool.get_mut(account_id).filter(|e| e.webview_label == label && !e.avatar_verified) {
+          entry.avatar_verified = true;
+          if st.store.accounts[idx].avatar_url.as_deref() != Some(av) {
+            st.store.accounts[idx].avatar_url = Some(av.into());
+            changed = true;
+          }
         }
       }
       if let Some(qd_val) = obj.get("quotaDetail").filter(|v| !v.is_null()) {
@@ -1533,15 +1565,17 @@ impl AppManager {
         let id = arg0.as_str().ok_or("缺少账号")?;
         let label = self.ensure_account_view(app, id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号未打开")?;
-        wv.eval("window.__museAvatarData = window.__museStillImage = null;").map_err(|e| e.to_string())?;
+        Self::eval_json(&wv, "(() => { window.__museAvatarAttempt = null; return true; })()")
+          .await.filter(|v| v.as_bool() == Some(true)).ok_or("清除头像缓存失败，请等待账号加载后重试")?;
         // Keep the previous still until a loaded, usable replacement is available.
         for _ in 0..24 {
           tokio::time::sleep(Duration::from_millis(500)).await;
           if let Some(probe) = Self::eval_json(&wv, muse_scripts::IDENTITY_PROBE_JS).await {
-            if let Some(image) = probe["avatar"].as_str().filter(|s| s.starts_with("data:image/") && s.len() < 60000) {
+            if let Some(image) = Self::validated_avatar(&probe) {
               let mut st = self.inner.lock().await;
               let account = st.store.accounts.iter_mut().find(|a| a.id == id).ok_or("账号不存在")?;
               account.avatar_url = Some(image.to_owned());
+              if let Some(entry) = st.warm_pool.get_mut(id) { entry.avatar_verified = true; }
               drop(st);
               self.persist_and_emit(app).await;
               return Ok(json!(true));

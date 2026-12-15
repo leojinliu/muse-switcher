@@ -103,3 +103,48 @@ test('structure snapshot preserves only known tags, attribute presence and safe 
   }
   assert.equal(sample().bodyHtml2000.length,2000);
 });
+
+test('button-only lists work without body text and do not turn actions into rows',()=>{
+  for (const [action,path,title] of [['history','/','对话：设计'],['spaces','/spaces','Space: Design'],['tasks','/tasks','任务：检查']]) {
+    const v=view(path);
+    const button={...element(''),textContent:title};
+    Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[button,element('Settings'),element('新建任务')]:[]});
+    for(let i=0;i<3;i++) v.poll(action);
+    const rows=v.poll(action).data;
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].title,title);
+    if(action==='history') assert.equal(mergeHistory(rows,[]).entries[0].path,'');
+    if(action==='spaces') assert.equal(rows[0].titleOnly,true);
+  }
+});
+
+test('timed snapshot works before hydration without scanning or navigating',()=>{
+  const v=view('/');
+  v.document.readyState='loading';
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[element('New chat'),element('private')]:[]});
+  const page=runInNewContext(`(${script})({snapshotOnly:true})`,v);
+  assert.equal(page.ready,'loading');
+  assert.deepEqual([...page.buttons],['New chat','[redacted]']);
+  assert.doesNotMatch(JSON.stringify(page),/private/);
+});
+
+test('avatar rejects a blank frame, retries once, and allows manual reset',()=>{
+  const source=readFileSync('windows/src-tauri/src/muse_scripts.rs','utf8');
+  const code=source.slice(source.indexOf('const extractLiveAvatar ='),source.indexOf('// Live Muse bot status'));
+  const image={tagName:'IMG',src:'blob:avatar',naturalWidth:100,naturalHeight:100,complete:true,
+    closest:()=>null,getBoundingClientRect:()=>({width:100,height:100})};
+  let now=5000, draws=0;
+  const pixels=new Uint8ClampedArray(72*72*4).fill(255);
+  const result='data:image/webp;base64,UklGR'+'A'.repeat(180);
+  const ctx={drawImage:()=>draws++,getImageData:()=>({data:pixels})};
+  const window:{__museAvatarAttempt?:unknown}={};
+  const document={readyState:'complete',querySelectorAll:()=>[image],createElement:()=>({getContext:()=>ctx,toDataURL:()=>result})};
+  const capture=()=>runInNewContext(`(() => { ${code} return extractLiveAvatar(); })()`,{document,window,
+    getComputedStyle:()=>({visibility:'visible'}),performance:{now:()=>now,getEntriesByType:()=>[{loadEventEnd:10}]}});
+  for(let i=0;i<3;i++) { assert.equal(capture(),''); now+=1000; }
+  assert.equal(draws,2);
+  window.__museAvatarAttempt=null;
+  pixels.fill(0,0,pixels.length/2);
+  for(let i=3;i<pixels.length;i+=4) pixels[i]=255;
+  assert.equal(capture(),result);
+});
