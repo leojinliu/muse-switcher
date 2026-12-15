@@ -50,7 +50,9 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
           const prior = await indexStore(key) ?? [];
           stage = '读取 Muse 历史';
           let warning = '';
-          const rows=await historyRequest(a.id,'',false,undefined, message=>{warning=message;});
+          const rows=await historyRequest(a.id,'',false,undefined, message=>{warning=message;}, {
+            covered: prior.filter(e=>e.text.includes('\n')).map(e=>e.id), attempt
+          });
           const {entries} = mergeHistory(rows,prior);
           if (!valid(key)) return;
           stage = '保存索引';

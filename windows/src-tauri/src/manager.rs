@@ -758,7 +758,7 @@ impl AppManager {
 
   // Never navigate, suspend or evict an interactive view. The temporary child
   // shares the account's WebView2 profile, but not its navigation stack.
-  async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
+  async fn scan_account(&self, app: &AppHandle, id: &str, action: &str, request: &Value) -> Result<Value,String> {
     // Each job owns a separate child view and deadline, even within one profile.
     let limit = if action == "history" { 360 } else { 30 };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
@@ -770,12 +770,12 @@ impl AppManager {
     };
     let log = ScanLog::open(&base, id)?;
     log.event(action, "start", Value::Null);
-    let result = self.scan_view(app, acc, dir, action, deadline, &log).await;
+    let result = self.scan_view(app, acc, dir, action, deadline, &log, request).await;
     log.event(action, if result.is_ok() {"finish"} else {"failed"}, Value::Null);
     result
   }
 
-  async fn scan_view(&self, app: &AppHandle, acc: MuseAccountRecord, dir: PathBuf, action: &str, deadline: tokio::time::Instant, log: &ScanLog) -> Result<Value,String> {
+  async fn scan_view(&self, app: &AppHandle, acc: MuseAccountRecord, dir: PathBuf, action: &str, deadline: tokio::time::Instant, log: &ScanLog, request: &Value) -> Result<Value,String> {
     let mut url = Url::parse(acc.url.as_deref().unwrap_or("https://muse.ai/").trim()).map_err(|_| "账号网址无效")?;
     if url.scheme() != "https" || !url.host_str().is_some_and(|h| h=="muse.ai" || h.ends_with(".muse.ai")) {
       return Err("不是 Muse 账号".into());
@@ -824,9 +824,23 @@ impl AppManager {
       let rows = reply["data"].as_array_mut().ok_or("对话列表格式错误")?;
       let mut found = 0;
       let mut first_error = None;
-      // Give all conversations a first chance before spending time on retries.
+      // Spend the bounded scan on missing bodies first. Rotate the starting
+      // point on retries so even a run with zero successes moves forward.
+      // Only reorder work, not the returned rows or the profile cache.
+      let covered: HashSet<&str> = request["covered"].as_array().into_iter()
+        .flatten().filter_map(Value::as_str).collect();
+      let mut order: Vec<usize> = (0..rows.len()).collect();
+      if !order.is_empty() {
+        let start = request["attempt"].as_u64().unwrap_or(0) as usize % order.len();
+        order.rotate_left(start);
+        order.sort_by_key(|&i| match rows[i]["path"].as_str() {
+          Some(path) if !path.is_empty() => covered.contains(path),
+          _ => covered.contains(format!("button:{}", rows[i]["title"].as_str().unwrap_or_default()).as_str()),
+        });
+      }
       'passes: for pass in 0..2 {
-        for (index,row) in rows.iter_mut().enumerate() {
+        for &index in &order {
+          let row = &mut rows[index];
           if row["body"].as_str().is_some_and(|body| !body.trim().is_empty()) { continue; }
           let target = json!({"index":format!("{pass}:{index}"),"title":row["title"],"route":row["path"]});
           let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -1622,7 +1636,7 @@ impl AppManager {
         let id = arg0["id"].as_str().ok_or("缺少账号")?;
         let action = arg0["action"].as_str().ok_or("缺少操作")?;
         if matches!(action, "history" | "spaces" | "tasks") {
-          return self.scan_account(app, id, action).await;
+          return self.scan_account(app, id, action, &arg0).await;
         }
         let label = self.ensure_account_view(app, id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号未打开")?;

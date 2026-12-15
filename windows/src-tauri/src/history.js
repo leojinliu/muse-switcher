@@ -162,10 +162,13 @@
       state.last = key;
       return state.stable>=(action==='detail'?2:3);
     }
-    function scroll(el,up=false) {
+    function scrollBox(el) {
       let box=el?.parentElement;
       while (box && box!==document.scrollingElement && !(box.scrollHeight>box.clientHeight+2 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box=box.parentElement;
-      box ||= document.scrollingElement;
+      return box || document.scrollingElement;
+    }
+    function scroll(el,up=false) {
+      const box=scrollBox(el);
       if (!box) return false;
       const before=box.scrollTop;
       box.scrollTop += (up?-1:1)*Math.max(1,Math.floor(box.clientHeight*0.85));
@@ -248,6 +251,13 @@
             state.navigating=path.index;
             location.assign(route);
             return {...wait('跳转到对话'),phase:'body'};
+          }
+          // The list probe ends at the bottom. A virtualized button may
+          // have unmounted; restore its viewport and re-resolve it next poll.
+          const saved=!route && state.viewports?.get(path.title);
+          if (saved?.box.isConnected && saved.box.scrollTop!==saved.top) {
+            saved.box.scrollTop=saved.top;
+            return wait('恢复侧栏对话位置');
           }
           return wait('未定位侧栏对话');
         }
@@ -486,6 +496,10 @@
       } else {
         const route=validPath?path:id && /^[\w-]+$/.test(id)?(action==='spaces'?'/spaces/':'/c/')+id:'';
         if (!route && titles.has(title)) continue;
+        if (!route && action==='history') {
+          const box=scrollBox(el);
+          if (box) (state.viewports ??= new Map()).set(title,{box,top:box.scrollTop});
+        }
         const key=route||'button:'+title;
         if (route) state.rows.delete('button:'+title);
         state.rows.set(key,{path:route,title,body:'',titleOnly:!route});

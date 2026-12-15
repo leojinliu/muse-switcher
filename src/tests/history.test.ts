@@ -322,3 +322,25 @@ test('late message text, not a heading or loading placeholder, advances the deta
   assert.equal(read().data,message);
   assert.equal(clicks,1);
 });
+
+test('detail restores an unmounted side chat and clicks the freshly resolved row',()=>{
+  const v=view('/');
+  let clicks=0, body='old';
+  const box={scrollTop:80,isConnected:true};
+  const header=element('Side chats');
+  const item={...element('Earlier project'),matches:()=>false,click:()=>{ clicks++; body='new'; }};
+  Object.assign(v.document,{scrollingElement:box,querySelectorAll:(s:string)=>s.startsWith('button,')?
+    (box.scrollTop===80?[header,item]:[header]):s==='[data-message-id]'?[element(body)]:[]});
+  v.poll('history');
+  box.scrollTop=600;
+  const read=()=>v.poll('detail',{index:'0:0',title:item.innerText,route:''} as any);
+  assert.equal(read().waiting,true);
+  assert.equal(box.scrollTop,80);
+  assert.equal(clicks,0);
+  assert.equal(read().phase,'body');
+  box.isConnected=false;
+  Object.assign(v.document,{scrollingElement:null});
+  read(); read();
+  assert.equal(read().data,'new');
+  assert.equal(clicks,1);
+});

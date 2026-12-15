@@ -21,7 +21,7 @@ export async function indexStore(key:string, entries?:Entry[]):Promise<Entry[]|u
 }
 
 type Reply = {warning?:string;error?:string; waiting?:boolean; data?:any; ok?:boolean};
-export async function historyRequest(id:string, path:string, jump=false, probe?:'unread'|'spaces'|'tasks'|'mail', warn?:(message:string)=>void) {
+export async function historyRequest(id:string, path:string, jump=false, probe?:'unread'|'spaces'|'tasks'|'mail', warn?:(message:string)=>void, priority?:{covered:string[];attempt:number}) {
   const action = jump ? 'jump' : probe ?? 'history';
   const scanning = ['history','spaces','tasks'].includes(action);
   const deadline = Date.now() + (action === "history" ? 365000 : scanning ? 35000 : 20000);
@@ -33,7 +33,7 @@ export async function historyRequest(id:string, path:string, jump=false, probe?:
     let reply: Reply;
     try {
       reply = await Promise.race([
-        invoke<Reply>('museHistory', {id,action,path}),
+        invoke<Reply>('museHistory', {id,action,path,...priority}),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(`${action} · ${stage} · 超时`)), deadline - Date.now());
         })

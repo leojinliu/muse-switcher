@@ -976,7 +976,7 @@ function renderSidebar(): string {
         ${tagBarHtml}
         ${pendingAuthBanner}
         ${noticeHtml}
-        <div class="sidebar-body">${isWinPlatform() && universal.results() ? `<div id="search-results">${universal.results()}</div>` : cards}</div>
+        <div class="sidebar-body account-list">${isWinPlatform() && universal.results() ? `<div id="search-results">${universal.results()}</div>` : cards}</div>
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>

@@ -435,8 +435,11 @@ html, body, #app {
   gap: 9px;
 }
 
-.sidebar-body:has(> [data-select-account]) { scrollbar-width: none; }
-.sidebar-body:has(> [data-select-account])::-webkit-scrollbar { display: none; }
+/* Retry messages and cards scroll independently in the account sidebar. */
+.sidebar-body.account-list,
+#index-errors { scrollbar-width: none; }
+.sidebar-body.account-list::-webkit-scrollbar,
+#index-errors::-webkit-scrollbar { display: none; }
 .sidebar-body > [data-select-account] { flex-shrink: 0; }
 
 .sidebar-foot {
