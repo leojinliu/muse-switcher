@@ -60,7 +60,9 @@ test('mail only clicks a matching navigation control',()=>{
   const result=scan('mail',{},[],()=>[{innerText:'收件箱',getAttribute:()=>'',click:()=>count++}]);
   assert.equal(result.ok,true);
   assert.equal(count,1);
-  assert.match(scan('mail').error,/邮箱/);
+  const v=view('/');
+  assert.equal(v.poll('mail').ok,true);
+  assert.equal(v.location.pathname,'/mail');
 });
 
 test('scan diagnostics retain only UI labels, route templates and network status',()=>{
@@ -286,20 +288,20 @@ test('detail recovers a missing sidebar link only for a local conversation route
   assert.equal(target,'/c/two');
 });
 
-test('history ignores actions during discovery and when a conversation is replaced before clicking',()=>{
+test('plain side chats survive action words; recheck Call before clicking',()=>{
   const v=view('/');
-  let clicks=0;
-  const row=(title:string,aria='',id='chat-item')=>({...element(title),matches:()=>false,
-    getAttribute:(key:string)=>key==='data-testid'?id:key==='aria-label'?aria:null,click:()=>clicks++});
-  const controls=['Call','Invite','Attach files','Dictate','语音通话','邀请','附件','听写'].map(t=>row(t));
-  controls.push(row('Start','Start voice call'),row('Talk','','chatItemCallButton'),row('Other','',''));
-  const items=[...controls,row('Discussion')];
+  const clicks:string[]=[];
+  const row=(title:string,aria='',id='')=>({...element(title),matches:()=>false,
+    getAttribute:(key:string)=>key==='data-testid'?id:key==='aria-label'?aria:null,click:()=>clicks.push(title)});
+  const items=[row('Side chats'),row('Call'),row('语音通话'),row('Start','Start voice call'),
+    row('Talk','','chatItemCallButton'),row('Discussion'),row('Video call notes'),row('Project settings')];
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?items:[]});
   for(let i=0;i<3;i++) v.poll('history');
-  assert.deepEqual(Array.from(v.poll('history').data,(r:any)=>r.title),['Discussion']);
-  items[items.length-1]=row('Discussion','Invite');
-  items.forEach(({innerText:title},index)=>v.poll('detail',{title,index,route:''} as any));
-  assert.equal(clicks,0);
+  const titles=Array.from(v.poll('history').data,(r:any)=>r.title);
+  assert.ok(titles.includes('Discussion') && titles.includes('Video call notes') && titles.includes('Project settings'));
+  items[5]=row('Discussion','Call');
+  items.slice(1).forEach(({innerText:title},index)=>v.poll('detail',{title,index,route:''} as any));
+  assert.deepEqual(clicks,['Video call notes','Project settings']);
 });
 
 test('late message text, not a heading or loading placeholder, advances the detail phase',()=>{

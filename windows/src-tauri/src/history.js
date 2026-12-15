@@ -127,13 +127,23 @@
     }
     const all = selector => Array.from(document.querySelectorAll(selector));
     const links = Array.from(document.links).filter(a => a.origin === location.origin);
+    // Check the live control at click time, not keywords in conversation titles.
+    function isCall(el) {
+      const label=/^(?:(?:start|make|join) (?:a )?)?(?:(?:voice|audio|video) )?call(?: muse)?(?: button)?$|^(?:发起|开始)?(?:语音|视频)?(?:通话|呼叫)$/i;
+      if ([el.innerText,el.textContent,el.title,el.getAttribute('aria-label'),el.getAttribute('data-tooltip')]
+          .some(v=>label.test(v?.trim()))) return true;
+      return ['data-testid','data-action','data-icon','name','id'].some(k=>{
+        const id=(el.getAttribute(k)||'').replace(/([a-z])([A-Z])/g,'$1-$2');
+        return /(?:^|[-_])call(?:[-_](?:btn|button|action|icon))?$/i.test(id);
+      });
+    }
     if (action === 'mail') {
       const mail = links.find(a => /^\/(?:mail|email|inbox|mailbox)(?:\/inbox)?\/?$/i.test(a.pathname));
       const button = all('nav button, aside button, [role="navigation"] [role="button"], [role="tab"]').find(el =>
         [el.innerText,el.title,el.getAttribute('aria-label')].some(s => /^(?:Muse\s*)?(?:Mail|Email|Inbox|邮箱|邮件|收件箱|个人邮箱)$/i.test(s?.trim())));
       if (mail) location.assign(mail.href);
-      else if (button) button.click();
-      else return {waiting:true,error:'未找到 Muse 个人邮箱入口，请先打开账号侧栏'};
+      else if (button && !isCall(button)) button.click();
+      else location.assign('https://muse.ai/mail');
       return {ok:true};
     }
     // Each probe runs in a disposable profile view. A full navigation resets this
@@ -171,34 +181,14 @@
     const caption=el=>text(el) || el.value?.trim() || el.alt?.trim() || '';
     const create=sequence.findIndex(el=>named(el,createSpace) || createSpace.test(caption(el)));
     const scheduled=/\bscheduled\s+tasks?\b|定时任务|计划任务/i;
-    const chatRoute=/^\/(?:c|chats?|side-chat|threads?|conversations?|session)\/[\w-]+\/?$/;
+    const chatRoute=/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/;
     const sideChats=buttons.findIndex(el=>/^(?:side chats|侧边聊天|侧边对话)$/i.test(text(el)));
     const chatButtons=new Set();
     if (sideChats>=0) {
-      // Never extend a section to the end of the document or into the composer.
-      const header=buttons[sideChats];
-      const container=header.closest(sidebarSelector) || header.parentElement;
-      const tail=buttons.slice(sideChats+1);
-      const end=tail.findIndex(el=>named(el,boundary) || scheduled.test(text(el)));
-      for (const el of tail.slice(0,end<0?tail.length:end)) {
-        if (container && container!==document.body && container.contains(el) && !el.closest(mainSelector) &&
-            (el.closest('li,[role=listitem],[role=option],[role=row],[data-chat-item],[data-conversation-item]') ||
-             el.matches?.('[class*=chat-item i],[class*=conversation-item i],[class*=thread-item i]'))) chatButtons.add(el);
+      for (const el of buttons.slice(sideChats+1)) {
+        if (named(el,boundary) || scheduled.test(text(el))) break;
+        chatButtons.add(el);
       }
-    }
-    // Apply the same allowlist when collecting and again after any SPA re-render.
-    function conversation(el) {
-      if (el.disabled || el.closest('header,footer,form,[role=toolbar],[role=menu],[role=menuitem],[role=dialog],[aria-disabled=true],[aria-haspopup],[contenteditable=true],[data-message-id],.markdown,[data-testid*=composer i],[class*=composer i]')) return false;
-      const attr=k=>el.getAttribute(k)||'';
-      const labels=[text(el).split('\n')[0],el.title,attr('aria-label'),attr('data-testid'),attr('data-action'),attr('name'),attr('data-icon'),attr('id'),attr('data-tooltip')];
-      const actionName=/\b(?:calls?|voice|video|audio|invite|attach(?:ment)?s?|dictat(?:e|ion)|mic(?:rophone)?|record|upload|camera|send|delete|remove|rename|edit|archive|share|logout|sign out|clear|confirm|more|menu|settings|new|create|search|toggle|copy|pin|mute)\b|通话|呼叫|语音|视频|邀请|附件|听写|麦克风|录音|上传|发送|删除|清空|移除|重命名|归档|退出|确认|注销|取消|管理|展开|收起|新建|创建|更多|设置/i;
-      if (labels.some(v=>actionName.test(v?.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' ')))) return false;
-      if (el.pathname) return chatRoute.test(el.pathname) && !el.search && !el.hash;
-      const route=attr('data-href')||attr('data-path');
-      if (route) return chatRoute.test(route);
-      if (/^[\w-]+$/.test(attr('data-conversation-id')||attr('data-chat-id'))) return true;
-      return chatButtons.has(el) || /^(?:chat|conversation|thread)[_-](?:row|item)(?:[_-]|$)/i.test(attr('data-testid')) ||
-        named(el,/^(?:chat|conversation|thread|对话|会话|聊天)\s*[:：]\s*\S/i);
     }
     if (action==='detail') {
       // Some builds expose text only on individual descendants, not the body or message wrappers.
@@ -237,15 +227,21 @@
         // Re-resolve controls after every SPA render. Never click toolbar/menu actions.
         const route=path.route;
         if (route && !chatRoute.test(route)) return {error:'不支持的对话路径'};
-        const anchor=route && links.find(a=>a.pathname===route && visible(a) && conversation(a));
+        const anchor=route && links.find(a=>a.pathname===route && visible(a) && !a.closest('form,.markdown,[data-message-id]'));
         const candidates=buttons.filter(el=>{
-          if (!conversation(el)) return false;
+          if (el.disabled || el.closest('header,footer,[role=toolbar],[role=menu],[aria-haspopup]')) return false;
+          // Keep the pre-1.8.22 destructive-control check separate from title discovery.
+          const actionLabel=[el.getAttribute('aria-label'),el.title,el.getAttribute('data-testid')].join(' ');
+          if (/^(?:delete|remove|rename|archive|logout|sign.out|clear|confirm|删除|清空|移除|归档|退出|确认|注销)$/i.test(actionLabel.trim())) return false;
           if (text(el).split(/[\n\t]/)[0].trim()!==path.title) return false;
           const id=el.getAttribute('data-conversation-id')||el.getAttribute('data-chat-id');
           if (route) return route===el.getAttribute('data-href') || route===el.getAttribute('data-path') || (id && route==='/c/'+id);
-          return !id && !el.getAttribute('data-path') && !el.getAttribute('data-href');
+          return chatButtons.has(el) || el.closest(sidebarSelector) ||
+            named(el,/^(?:chat|conversation|thread|对话|会话|聊天)\s*[:：]/i) ||
+            /^(?:chat|conversation|thread)[_-](?:row|item)/i.test(el.getAttribute('data-testid')||'');
         });
         const item=anchor || (candidates.length===1 && candidates[0]);
+        if (item && !anchor && isCall(item)) return {error:'跳过 Call 按钮'};
         if (!item && (!route || location.pathname!==route)) {
           // After leaving a list page its links may no longer be mounted.
           if (route && state.navigating!==path.index) {
@@ -369,7 +365,7 @@
       if (!state.opened && countButton && !direct.size && !heading && !route.test(location.pathname)) {
         state.opened=Date.now();
         state.originalButtons=new Set(buttons.map(text));
-        countButton.click();
+        if (!isCall(countButton)) countButton.click();
         return wait('打开定时任务');
       }
       if (direct.size && !all('[data-task-id],[data-testid*=task-row]').some(visible)) {
@@ -383,18 +379,18 @@
       if (entry) {
         state.opened=Date.now();
         state.originalButtons=new Set(buttons.map(text));
-        entry.click();
+        if (!isCall(entry)) entry.click();
         return wait('打开定时任务');
       }
     }
     if (!route.test(location.pathname) && !heading && !(board && state.opened)) {
       if (state.opened && Date.now()-state.opened<3000) return wait('已点击入口，等待目标页面');
       const link=links.find(a=>route.test(a.pathname) && !a.search)
-        || board && links.find(a=>a.href!==location.href && a.closest(sidebarSelector+",header") && matches(a));
-      const button=board && (all(entries).find(el=>visible(el)&&matches(el)) || buttons.find(matches));
+        || links.find(a=>a.href!==location.href && a.closest(sidebarSelector+",header") && matches(a));
+      const button=all(entries).find(el=>visible(el)&&matches(el)) || buttons.find(matches);
       if (!state.opened && (link || button)) {
         state.opened=Date.now();
-        if (link) { target=link.href; location.assign(link.href); } else button.click();
+        if (link) { target=link.href; location.assign(link.href); } else if (!isCall(button)) button.click();
         return wait('导航到列表');
       }
       sidebar=action==='history'; // Some layouts expose conversations only in the home sidebar.
@@ -453,14 +449,14 @@
       }
     } else if (!board) {
       for (const a of links) {
-        if (!visible(a) || !conversation(a)) continue;
+        if (!chatRoute.test(a.pathname) || !visible(a)) continue;
         if (sidebar ? !a.closest(sidebarSelector) : !scope.contains(a)) continue;
         const title=text(a).split('\n')[0] || a.title || a.pathname;
         const icon=a.querySelector('img')?.src || title.match(/^\p{Extended_Pictographic}/u)?.[0];
         state.rows.set(a.pathname,{path:a.pathname,title,icon,body:''}); last=a;
       }
     }
-    // Reuse the detail allowlist so action controls never enter the history queue.
+    // Collect titles independently of whether a corresponding control is safe to open.
     const kind={history:/^(?:chat|conversation|thread|对话|会话|聊天)\s*[:：·-]?\s*/i,
       spaces:/^(?:space|空间)\s*[:：·-]?\s*/i,tasks:/^(?:scheduled task|task|定时任务|计划任务|任务)\s*[:：·-]?\s*/i}[action];
     const skip=/^(?:new|create|add|delete|edit|remove|open|close|back|save|next|share|rename|pause|resume|run|retry|more|load more|show more|search|menu|settings|profile|account|home|mail|inbox|send|cancel|help|notifications|log out|sign in|login|upgrade|新建|创建|添加|删除|编辑|保存|分享|暂停|重试|更多|加载更多|显示更多|搜索|菜单|设置|个人资料|首页|邮箱|发送|关闭|返回|帮助|通知|登录|退出)(?:\b|\s|$|对话|会话|聊天|空间|任务|定时任务)/i;
@@ -470,16 +466,17 @@
       if (!title || taskCount.test(title) || named(el,boundary) || named(el,viewTasks) || title.length>180 || skip.test(title) || /^(?:spaces?|chats?|history|conversations?|tasks?|scheduled tasks|my spaces|all chats|scheduled tasks|schedules|automations|空间|我的空间|对话|聊天|会话|所有对话|全部对话|对话列表|任务|定时任务|计划任务|历史记录)$/i.test(title) || matches(el)) continue;
       const attr=name=>el.getAttribute(name);
       const path=attr('data-href') || attr('data-path') || '';
-      const validPath=action==='tasks'?false:action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(path):chatRoute.test(path);
+      const validPath=action==='tasks'?false:action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(path):/^\/(?:c|chats?|side-chat|threads?|conversations?|session)\/[\w-]+\/?$/.test(path);
       const id=action==='spaces'?attr('data-space-id'):action==='tasks'?attr('data-task-id'):attr('data-conversation-id')||attr('data-chat-id');
       const marked=id || kind.test(title) || kind.test(attr('aria-label')||'') || kind.test(attr('data-testid')||'');
       if (action==='spaces' && !route.test(location.pathname) && !heading && !marked && !validPath) continue;
       if (action==='tasks' && !marked && state.originalButtons?.has(text(el)) && !dialog && !rest.length) continue;
       if (action==='tasks' && !id && !dialog && el.closest(sidebarSelector) && !marked && !rest.length) continue;
-      if (action==='history' && (scheduled.test(text(el)) || !conversation(el))) continue;
-      if (board && !marked && !validPath) {
+      if (action==='history' && (scheduled.test(text(el)) || (!validPath && !id && isCall(el)))) continue;
+      if (action==='history' && sidebar && sideChats>=0 && !chatButtons.has(el) && !validPath && !id) continue;
+      if (!marked && !validPath) {
         if (action==='tasks' && !heading && !route.test(location.pathname) && !state.opened) continue;
-        if (!scope.contains(el)) continue;
+        if (sidebar ? !el.closest(sidebarSelector) && !chatButtons.has(el) : !scope.contains(el)) continue;
         if (el.closest('header,footer,[role=toolbar]') || /^(?:space|chat|conversation|task)\b|^(?:空间|对话|任务)/i.test(title)) continue;
       }
       if (board && titles.has(title)) continue;
@@ -511,8 +508,17 @@
     // An endlessly scrolling or busy feed must not consume the entire detail budget.
     state.listSince ??= Date.now();
     if (Date.now()-state.listSince>=20000) return {data:[...state.rows.values()]};
+    const more=Array.from((sidebar?last?.closest(sidebarSelector):root)?.querySelectorAll('button')||[])
+      .find(el=>visible(el)&&!el.disabled&&/^(load more|show more|加载更多|显示更多)$/i.test(text(el)));
+    if (more && !busy && (more!==state.more || state.moreCount!==state.rows.size)) {
+      state.more=more;
+      state.moreCount=state.rows.size;
+      state.stable=0;
+      if (!isCall(more)) more.click();
+      return wait('加载更多');
+    }
     const rows=[...state.rows.values()];
     if (scroll(last) || !settle(rows)) return wait(`列表加载中 · ${rows.length}`);
-    return {data:rows,warning:sidebar?'仅发现侧栏对话，可能不完整':''};
+    return {data:rows,warning:sidebar?'仅发现侧栏对话，可能不完整':more?'仍有更多记录，列表可能不完整':''};
   }
 }

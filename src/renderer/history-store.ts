@@ -52,3 +52,6 @@ export async function historyRequest(id:string, path:string, jump=false, probe?:
 export function backgroundFirst<T extends {id:string}>(accounts:T[], active?:string|null) {
   return [...accounts].sort((a,b)=>Number(a.id===active)-Number(b.id===active));
 }
+
+// Keep retries independent and back off to avoid spinning on empty profiles.
+export const retryDelay = (attempt:number) => Math.min(300000, 3000 * 2 ** Math.min(attempt, 7));

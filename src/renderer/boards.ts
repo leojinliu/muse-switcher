@@ -39,7 +39,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean) {
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
         status:String(r.status ?? r.state ?? '')});
     }
-    if (!seen.size || reason) throw new Error(reason || (spaces?'未找到空间':'未找到任务'));
+    if (!seen.size) throw new Error(reason || (spaces?'未找到空间':'未找到任务'));
     return items;
 }
 
@@ -71,11 +71,22 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
 export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:()=>Promise<BoardItem[]>) {
   const key=cacheKey(a,spaces);
   try {
-    const rows=await load();
-    if (!rows.length) throw new Error('未发现条目');
+    const fresh=await load();
+    if (!fresh.length) throw new Error('未发现条目');
+    // A refresh may run before the board has ever been opened this session.
+    const prior=cachedBoard([a],spaces).items;
+    const merged=new Map(prior.map(row=>[row.id,row]));
+    for (const row of fresh) {
+      const old=merged.get(row.id);
+      merged.set(row.id,old ? {...old,...row, schedule:row.schedule || old.schedule,
+        status:row.status || old.status, nextRun:row.nextRun || old.nextRun,
+        icon:!row.icon || row.icon==='🗂️' ? old.icon || row.icon : row.icon} : row);
+    }
+    const rows=[...merged.values()];
     memory.set(key,rows);
     failures.delete(key);
     try { localStorage.setItem(key,JSON.stringify(rows)); }
     catch { failures.set(key,'缓存写入失败，仅本次可用'); }
-  } catch (e) { failures.set(key,String(e)); }
+    return true;
+  } catch (e) { failures.set(key,String(e)); return false; }
 }

@@ -435,6 +435,10 @@ html, body, #app {
   gap: 9px;
 }
 
+.sidebar-body:has(> [data-select-account]) { scrollbar-width: none; }
+.sidebar-body:has(> [data-select-account])::-webkit-scrollbar { display: none; }
+.sidebar-body > [data-select-account] { flex-shrink: 0; }
+
 .sidebar-foot {
   padding: 8px 13px;
   border-top: 1px solid var(--border);

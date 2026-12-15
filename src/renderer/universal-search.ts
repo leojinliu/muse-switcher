@@ -1,6 +1,6 @@
 import { invoke, type MuseDesktopApi } from './bridge';
 import { mergeHistory } from '../shared/history';
-import { backgroundFirst, historyRequest, indexStore } from './history-store';
+import { backgroundFirst, historyRequest, indexStore, retryDelay } from './history-store';
 import type { ManagerSnapshot, MuseAccountRecord } from '../shared/types';
 
 type Row = { text: string; path: string };
@@ -19,13 +19,13 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
   let summary = '';
   let latest: ManagerSnapshot;
   const diagnostics:string[] = [];
-  const failed = new Set<string>();
+  let stopRetries = false;
   const profile = (a:MuseAccountRecord) => JSON.stringify([a.id, a.email?.toLowerCase()]);
   const valid = (key:string) => latest.accounts.some(a => profile(a) === key && a.authState !== 'logged_out');
 
   function controls() {
-    return `<div class="index-controls"><button class="btn xs" id="build-history" ${building ? 'disabled' : ''}
-      title="并行读取历史，明文保存在本机，不发送聊天指令">建立索引</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div><div id="index-errors">${esc(diagnostics.join("\n"))}</div>`;
+    return `<div class="index-controls"><button class="btn xs" id="build-history"
+      title="并行读取历史，明文保存在本机，不发送聊天指令">${building ? (stopRetries ? '正在停止' : '停止重试') : '建立索引'}</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div><div id="index-errors">${esc(diagnostics.join("\n"))}</div>`;
   }
   function progress(message:string) {
     summary = message;
@@ -33,37 +33,51 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     if (el) el.textContent = message;
   }
   async function build(accounts:MuseAccountRecord[]) {
-    if (building) return;
+    if (building) { stopRetries=true; render(); return; }
     building = true;
+    stopRetries = false;
     diagnostics.length = 0;
-    const btn = document.querySelector<HTMLButtonElement>('#build-history');
-    if (btn) btn.disabled = true;
+    const issues=new Map<string,string>();
     let completed = 0;
     progress(`正在并行读取 ${accounts.length} 个账号`);
+    render();
     await Promise.all(backgroundFirst(accounts,latest.activeAccountId).map(async a => {
       const key = profile(a);
-      let stage = '读取本地索引';
-      try {
-        if (!valid(key)) throw new Error('未登录或账号发生变化');
-        const prior = await indexStore(key) ?? [];
-        stage = '读取 Muse 历史';
-        let warning = '';
-        const {entries} = mergeHistory(await historyRequest(a.id,'',false,undefined, message=>{warning=message;}), prior);
-        if (!valid(key)) throw new Error('未登录或账号发生变化');
-        stage = '保存索引';
-        await indexStore(key, entries);
-        if (warning) diagnostics.push(`${a.alias} · ${warning}`);
-        failed.delete(key);
-      } catch (e) {
-        failed.add(key);
-        diagnostics.push(`${a.alias} · ${stage}: ${e}`);
+      for (let attempt=0; valid(key) && !stopRetries; attempt++) {
+        let stage = '读取本地索引';
+        let success=false;
+        try {
+          const prior = await indexStore(key) ?? [];
+          stage = '读取 Muse 历史';
+          let warning = '';
+          const rows=await historyRequest(a.id,'',false,undefined, message=>{warning=message;});
+          const {entries} = mergeHistory(rows,prior);
+          if (!valid(key)) return;
+          stage = '保存索引';
+          await indexStore(key, entries);
+          // Different passes may retrieve different bodies. Check the merged snapshot.
+          stage = '读取正文';
+          const covered=new Set(entries.filter(e=>e.text.includes('\n')).map(e=>e.id));
+          if (warning && rows.some((r:{body:string;path:string;title:string})=>
+            !r.body && !covered.has(r.path || 'button:'+r.title))) throw new Error(warning);
+          issues.delete(key);
+          success=true;
+          completed++;
+        } catch (e) {
+          issues.set(key,`${a.alias} · ${stage}: ${e} · 等待重试`);
+        }
+        diagnostics.splice(0,diagnostics.length,...issues.values());
+        progress(`已完成 ${completed}/${accounts.length}`);
+        const errors = document.getElementById('index-errors');
+        if (errors) errors.textContent = diagnostics.join('\n');
+        if (success) return;
+        const until=Date.now()+retryDelay(attempt);
+        while (!stopRetries && valid(key) && Date.now()<until) await delay(500);
       }
-      progress(`已完成 ${++completed}/${accounts.length}`);
-      const errors = document.getElementById('index-errors');
-      if (errors) errors.textContent = diagnostics.join('\n');
     }));
     building = false;
-    progress('');
+    if (stopRetries) diagnostics.length=0;
+    progress(stopRetries ? '已停止重试' : '');
     if (term) search(latest);
     else render();
   }
@@ -91,7 +105,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
     try {
       let reason = '未建立索引';
       if (pageOnly) reason = '站内搜索';
-      else if (failed.has(g.key) || !valid(g.key)) reason = '页面、登录或索引异常';
+      else if (!valid(g.key)) reason = '页面、登录或索引异常';
       else {
         const entries = await indexStore(g.key).catch(() => undefined);
         if (!current(g)) return;
@@ -170,7 +184,6 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
       req.onsuccess = () => {
         groups = [];
         term = '';
-        failed.clear();
         diagnostics.length=0;
         progress('已清除本机索引');
         render();

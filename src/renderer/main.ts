@@ -1,7 +1,7 @@
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
 import { cachedBoard, refreshBoard, scanBoard, type BoardItem } from './boards';
-import { backgroundFirst, historyRequest } from './history-store';
+import { backgroundFirst, historyRequest, retryDelay } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
@@ -4252,24 +4252,42 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
   return Boolean(metaEl || modal?.kind === "downloads");
 }
 
-async function refreshBoards() {
+function refreshBoards() {
   const accounts=backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId).filter(a=>a.authState!=='logged_out');
   const windows=isWinPlatform();
   const native=windows || !accounts.length ? null : api.scanScheduledTasks();
-  // At most two offscreen views, never two scans of the same profile at once.
-  async function worker() {
-    while (accounts.length) {
-      const a=accounts.shift()!;
-      for (const spaces of (windows?[true,false]:[false])) {
-        await refreshBoard(a,spaces,async ()=>native ? (await native).filter(row=>row.accountId===a.id) : scanBoard(a,spaces));
-        if (modal?.kind==='tasks' && !!modal.spaces===spaces) {
-          Object.assign(modal,cachedBoard(snapshot?.accounts||[],spaces));
-          render();
-        }
-      }
+  // Queue retries at the tail; a missing board never occupies a worker while waiting.
+  const queue=accounts.map(a=>({a, pending:windows ? [true,false] : [false], attempt:0}));
+  let running=0;
+  function pump() {
+    while (running<2 && queue.length) {
+      const job=queue.shift()!;
+      running++;
+      void run(job).finally(()=>{ running--; pump(); });
     }
   }
-  await Promise.all([worker(),worker()]);
+  async function run(job:typeof queue[number]) {
+    const {a}=job;
+    const valid=()=>snapshot?.accounts.some(x=>x.id===a.id && x.email?.toLowerCase()===a.email?.toLowerCase() && x.authState!=='logged_out');
+    const retry:boolean[]=[];
+    for (const spaces of job.pending) {
+      if (!valid()) return;
+      const ok=await refreshBoard(a,spaces,async ()=>{
+        const rows=native ? (await native).filter(row=>row.accountId===a.id) : await scanBoard(a,spaces);
+        return valid() ? rows : [];
+      });
+      if (!ok && windows) retry.push(spaces);
+      if (modal?.kind==='tasks' && !!modal.spaces===spaces) {
+        Object.assign(modal,cachedBoard(snapshot?.accounts||[],spaces));
+        render();
+      }
+    }
+    if (retry.length && valid()) setTimeout(()=>{
+      queue.push({a,pending:retry,attempt:job.attempt+1});
+      pump();
+    },retryDelay(job.attempt));
+  }
+  pump();
 }
 
 async function init(): Promise<void> {

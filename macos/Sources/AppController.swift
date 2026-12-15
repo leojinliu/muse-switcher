@@ -2475,13 +2475,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       (() => {
         if (location.origin !== 'https://muse.ai') return false;
         const mail = [...document.links].find(a => a.origin === location.origin && /^\/(?:mail|email|inbox|mailbox)(?:\/inbox)?\/?$/i.test(a.pathname));
-        if (!mail) return false;
-        location.assign(mail.href);
+        location.assign(mail?.href || 'https://muse.ai/mail');
         return true;
       })()
       """#
       guard (try? await entry.webView.evaluateJavaScript(script)) as? Bool == true else {
-        throw AppError("未找到 Muse 个人邮箱入口，请先打开账号侧栏")
+        throw AppError("无法打开 Muse 个人邮箱页")
       }
       return try toJsonObj(persistAndEmit())
 
