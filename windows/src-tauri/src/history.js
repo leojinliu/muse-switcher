@@ -4,15 +4,18 @@
   const messageSelectors = ['[data-message-id]','[data-message-author-role]','[data-testid="message"]','[data-role="user"],[data-role="assistant"]','main article','main .markdown','[data-testid*=message-content i]','[class*=message-content i]'];
   const entries = 'nav button,aside button,[role=navigation] [role=button],[role=tab],[role=menuitem],header button,[data-sidebar] button,[class*=sidebar i] button,[data-testid*=sidebar i] [role=button]';
 
-  // Emit only fixed UI vocabulary, never arbitrary text, IDs or URL parameters.
+  // Only control labels are free text. Keep body previews and URLs restricted.
   function diagnostics() {
     const labels = new Set(['Muse','Muse AI','Spaces','My Spaces','Tasks','Scheduled Tasks','Schedules','Automations','History','Chats','All chats','Conversations','Settings','Log in','Sign in','Loading','Loading...','New chat','空间','我的空间','定时任务','计划任务','历史记录','所有对话','设置','登录','加载中','新对话']);
     for (const label of ['Chat history','All Chats','New Chat','Create space','New space','New task','Create task','Load more','Show more','More','Search','Menu','Close','Open','Back','Next','Save','Cancel','Edit','Delete','Send','Retry','Help','Notifications','定時任務','全部对话','对话历史','对话列表','新建空间','创建空间','新建任务','创建任务','加载更多','显示更多','更多','搜索','菜单','关闭','打开','返回','下一步','保存','取消','编辑','删除','发送','重试','帮助','通知']) labels.add(label);
-    const buttons = Array.from(document.querySelectorAll('button,[role="button"],input[type="button"],input[type="submit"],input[type="reset"],input[type="image"]'), el => {
-      if (el.closest(messageSelectors.join(','))) return '[omitted]';
-      const text = (el.innerText?.trim() || el.textContent?.trim() || el.value || el.getAttribute('aria-label') || el.title || el.alt || '').trim();
-      return !text || labels.has(text) ? text : '[redacted]';
-    });
+    function controlLabel(el) {
+      const value = (el.innerText?.trim() || el.textContent?.trim() || el.getAttribute('aria-label') || el.title || el.alt || (el.localName==='input' && el.value) || '').trim();
+      // Check the entire label before clipping, including pasted headers and signed URLs.
+      if (/cookie|token|bearer|authorization|password|secret|(?:api|access|private|public|auth|signing)[-_ ]?key|\bkey\b|密钥|令牌|密码|凭证|[?&#=]|(?:sk|pk|ghp|github_pat)[-_]|[\w+/.-]{28,}/i.test(value)) return '[redacted]';
+      return value.slice(0,240);
+    }
+    const buttons = Array.from(document.querySelectorAll('button,[role="button"],input[type="button"],input[type="submit"],input[type="reset"],input[type="image"]'),controlLabel);
+    const linkTexts = Array.from(document.querySelectorAll('a,[role=link]'),controlLabel);
     // Never serialize raw innerHTML: text, comments, custom tag names and even
     // class/id values can contain account or message data.
     const tags = new Set('html head title meta base link style script noscript body main header footer aside nav section article address div span p br hr a button input select option optgroup textarea form fieldset legend label output datalist progress meter h1 h2 h3 h4 h5 h6 ul ol li dl dt dd menu table thead tbody tfoot tr th td caption col colgroup details summary dialog template slot iframe img picture source video audio canvas figure figcaption time b i u em strong small code pre blockquote mark sub sup kbd s del ins wbr svg path circle rect line polygon polyline ellipse g use defs symbol mask clippath'.split(' '));
@@ -36,7 +39,7 @@
       if (el === document.body) break;
     }
     bodyHtml2000 = bodyHtml2000.slice(0,2000);
-    if (snapshotOnly) return {tagCounts,buttons,bodyHtml2000,ready:document.readyState};
+    if (snapshotOnly) return {tagCounts,buttons,linkTexts,bodyHtml2000,ready:document.readyState};
     const preview = value => value.slice(0,500).split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
       .map(s=>labels.has(s)?s:'…').join('\n').slice(0,500);
     const routes = new Set('api v1 v2 auth login sign-in settings spaces space schedules scheduled-tasks automations cron-jobs tasks task history chats chat side-chat side-chats threads thread conversations conversation session c messages graphql assets'.split(' '));
@@ -57,10 +60,10 @@
     const hrefs = [...new Set(Array.from(document.links,a=>safeUrl(a.href)))].slice(0,60);
     const network = ['navigation','resource'].flatMap(type=>performance.getEntriesByType(type).slice(-40)
       .map(e=>({url:safeUrl(e.name),status:Number.isInteger(e.responseStatus) && e.responseStatus>0 ? e.responseStatus : null})));
-    return {tagCounts,buttons,bodyHtml2000,before:safeUrl(before),after:safeUrl(location.href),target:safeUrl(target),ready:document.readyState,title:preview(document.title),body500:action==='detail'?'[omitted]':preview(document.body?.innerText||''),counts,hrefs,network};
+    return {tagCounts,buttons,linkTexts,bodyHtml2000,before:safeUrl(before),after:safeUrl(location.href),target:safeUrl(target),ready:document.readyState,title:preview(document.title),body500:action==='detail'?'[omitted]':preview(document.body?.innerText||''),counts,hrefs,network};
   }
   const before = location.href;
-  let target = path || location.href;
+  let target = (typeof path==='string'?path:path?.route) || location.href;
   if (snapshotOnly) return diagnostics();
   if (!debug) return scan();
   let result;
@@ -111,7 +114,7 @@
       const key = JSON.stringify(value);
       state.stable = !busy && key===state.last ? state.stable+1 : 0;
       state.last = key;
-      return state.stable>=3;
+      return state.stable>=(action==='detail'?2:3);
     }
     function scroll(el,up=false) {
       let box=el?.parentElement;
@@ -122,16 +125,40 @@
       box.scrollTop += (up?-1:1)*Math.max(1,Math.floor(box.clientHeight*0.85));
       return before!==box.scrollTop;
     }
+    const controls='button,[role=button],[role=menuitem],[role=option],[role=link]';
+    const buttons=all(controls).filter(el=>visible(el) && !el.closest('a[href],form,[data-message-id],[data-message-author-role],.markdown'));
     if (action==='detail') {
-      if (location.pathname!==path) return wait('对话跳转未到达');
-      const nodes=messageSelectors.map(s=>all(s).filter(visible)).find(a=>a.length);
-      if (!nodes) return wait('未识别消息正文');
-      const body=nodes.map(text).filter(Boolean).join('\n');
-      for (const node of nodes) {
-        const line=text(node);
-        if (line) state.rows.set(node.getAttribute('data-message-id')||line,line);
+      const selectors=[...messageSelectors,'.markdown,.prose','[role=main] article','main p,[role=main] p'];
+      const nodes=selectors.map(s=>all(s).filter(el=>visible(el)&&!el.closest(sidebarSelector+',header,footer,form')&&text(el))).find(a=>a.length)||[];
+      const body=nodes.map(text).join('\n');
+      if (typeof path==='string') {
+        if (location.pathname!==path) return wait('对话跳转未到达');
+      } else if (state.index!==path.index) {
+        // Re-resolve controls after every SPA render. Never click toolbar/menu actions.
+        const route=path.route;
+        const anchor=route && links.find(a=>a.pathname===route && visible(a) && !a.closest('form,.markdown,[data-message-id]'));
+        const candidates=buttons.filter(el=>{
+          if (el.disabled || el.closest('header,footer,[role=toolbar],[role=menu]') || el.hasAttribute('aria-haspopup')) return false;
+          const actionLabel=[el.getAttribute('aria-label'),el.title,el.getAttribute('data-testid')].join(' ');
+          if (/delete|remove|rename|archive|logout|sign.out|clear|confirm|删除|清空|移除|归档|退出|确认|注销/i.test(actionLabel)) return false;
+          if (text(el).split(/[\n\t]/)[0].trim()!==path.title) return false;
+          const id=el.getAttribute('data-conversation-id')||el.getAttribute('data-chat-id');
+          if (route) return route===el.getAttribute('data-href') || route===el.getAttribute('data-path') || (id && route==='/c/'+id);
+          return el.closest(sidebarSelector) && !/^(?:delete|remove|rename|edit|archive|share|logout|sign out|clear|confirm|删除|清空|移除|重命名|归档|退出|确认|注销|取消|管理|展开|收起|新建|创建)/i.test(path.title);
+        });
+        const item=anchor || (candidates.length===1 && candidates[0]);
+        if (!item && (!route || location.pathname!==route)) return wait('未定位侧栏对话');
+        state.index=path.index;
+        state.rows=new Map(); state.stable=0; state.last=null;
+        const active=route ? location.pathname===route : item.matches('[aria-current=page],[aria-selected=true],[data-active=true]');
+        state.previous=active?'':body;
+        state.anchor=!!anchor;
+        if (!active) { item.click(); return wait('已点击侧栏对话'); }
       }
-      if (scroll(nodes[0],true) || !body || !settle(body)) return wait('等待对话正文及更早消息');
+      if (!body || body===state.previous || busy) return wait('等待新对话正文');
+      if (typeof path!=='string' && state.anchor && location.pathname!==path.route) return wait('等待切换对话');
+      for (const el of nodes) state.rows.set(el.getAttribute('data-message-id')||text(el),text(el));
+      if (scroll(nodes[0],true) || !settle(body)) return wait('等待对话正文及更早消息');
       return {data:[...state.rows.values()].join('\n')};
     }
     const config = {
@@ -142,11 +169,10 @@
     if (!config) return {error:'未知操作'};
     const [route,label]=config;
     const matches=el=>[text(el),el.title,el.getAttribute('aria-label')].some(s=>label.test(s?.trim()));
-    const controls='button,[role=button],[role=menuitem],[role=option],[role=link]';
-    const buttons=all(controls).filter(el=>visible(el) && !el.closest('a[href],form,[data-message-id],[data-message-author-role],.markdown'));
     const heading=all('main h1,main h2,[role=main] h1,[role=main] h2,[role=dialog] h1,[role=dialog] h2,[role=heading],[role=tab][aria-selected=true]').find(el=>visible(el)&&matches(el));
     let sidebar=false;
-    if (!route.test(location.pathname) && !heading) {
+    const board=action==='tasks'||action==='spaces';
+    if (!route.test(location.pathname) && !heading && !(board && state.opened)) {
       if (state.opened && Date.now()-state.opened<3000) return wait('已点击入口，等待目标页面');
       const link=links.find(a=>route.test(a.pathname) && !a.search)
         || links.find(a=>a.href!==location.href && a.closest(sidebarSelector+",header") && matches(a));
@@ -156,27 +182,56 @@
         if (link) { target=link.href; location.assign(link.href); } else button.click();
         return wait('导航到列表');
       }
-      if (action==='spaces' && !state.opened) return wait('未到达 Spaces 页');
-      if (action==='tasks' && !state.opened && !buttons.some(el=>el.hasAttribute('data-task-id') || /^(?:scheduled task|task|任务|定时任务|计划任务)[:：\s-]+./i.test(text(el)))) return wait('未找到定时任务入口');
       sidebar=action==='history'; // Some layouts expose conversations only in the home sidebar.
     }
     const root=heading?.closest('[role=dialog],main,[role=main]') || document.querySelector('main,[role=main]') || document.body;
     const scope=sidebar?document:root;
     let last;
+    if (board) {
+      const headingSelector='h1,h2,h3,h4,[role=heading]';
+      const cards=new Set(links);
+      for (const h of all(headingSelector)) {
+        let card=h.closest('a[href],article,li,[role=listitem],[role=link],button,[class*=card i]');
+        for (let p=h.parentElement; !card && p && p!==root; p=p.parentElement) {
+          if (p.querySelectorAll(headingSelector).length>1) break;
+          if (p.querySelector('img,a[href]')) card=p;
+        }
+        if (card) cards.add(card);
+      }
+      for (const card of cards) {
+        if (!visible(card) || card.closest(sidebarSelector+',header,footer,form') || !root.contains(card)) continue;
+        const a=card.href?card:card.querySelector('a[href]');
+        if (a && a.origin!==location.origin) continue;
+        const href=a?.pathname||'';
+        const known=action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(href):/^\/(?:scheduled-tasks|tasks?|schedules|automations|cron-jobs)\/[\w-]+\/?$/.test(href);
+        const img=card.querySelector('img');
+        const h=card.querySelector(headingSelector);
+        if (!known && !(img && (h || a)) && !(h && a)) continue;
+        if (action==='tasks' && !known && !route.test(location.pathname) && !heading && !state.opened && !/task|schedul|cron|任务|每天|每周|daily|weekly/i.test(href+' '+text(card))) continue;
+        const lines=text(card).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
+        const title=text(h)||lines[0]||img?.alt;
+        if (!title || label.test(title) || /^(?:new |create |add |新建|创建|添加)/i.test(title)) continue;
+        const id=href||title;
+        if (action==='spaces') state.rows.set(id,{title,icon:img?.src,path:known?href:'',titleOnly:!known});
+        else state.rows.set(id,{id,title,schedule:lines.filter(s=>s!==title).join(' · '),icon:img?.src});
+      }
+    }
     if (action==='tasks') {
       const candidates=Array.from(root.querySelectorAll(taskSelector));
       for (const el of candidates.filter(visible)) {
+        if (el.closest(sidebarSelector+',header,footer,form')) continue;
+        if (!heading && !route.test(location.pathname) && !state.opened && !el.matches('[data-task-id],[data-testid*=schedule i],[class*=task-card i]')) continue;
         const lines=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
         if (lines.length<2 || lines.length>12 || el.querySelector('th')) continue;
         const [title,...rest]=lines;
         const status=rest.find(s=>/^(active|paused|disabled|enabled|completed|已启用|已暂停|暂停|已完成|运行中)$/i.test(s));
         const schedule=rest.filter(s=>s!==status).join(' · ');
         if (!schedule) continue;
-        const id=el.getAttribute('data-task-id')||title+' '+schedule;
+        const id=[...state.rows.values()].find(r=>r.title===title)?.id || el.getAttribute('data-task-id')||title+' '+schedule;
         state.rows.set(id,{id,title,status,schedule}); last=el;
       }
-    } else {
-      const pattern=action==='spaces'?/^\/spaces?\/[\w-]+\/?$/:/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/;
+    } else if (!board) {
+      const pattern=/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/;
       for (const a of links) {
         if (!pattern.test(a.pathname) || !visible(a)) continue;
         if (sidebar ? !a.closest(sidebarSelector) : !scope.contains(a)) continue;
@@ -185,7 +240,7 @@
         state.rows.set(a.pathname,{path:a.pathname,title,icon,body:''}); last=a;
       }
     }
-    // Read list controls without clicking arbitrary (potentially destructive) buttons.
+    // Collect titles independently of whether a corresponding control is safe to open.
     const kind={history:/^(?:chat|conversation|thread|对话|会话|聊天)\s*[:：·-]?\s*/i,
       spaces:/^(?:space|空间)\s*[:：·-]?\s*/i,tasks:/^(?:scheduled task|task|定时任务|计划任务|任务)\s*[:：·-]?\s*/i}[action];
     const skip=/^(?:new|create|add|delete|edit|remove|open|close|back|save|next|share|rename|pause|resume|run|retry|more|load more|show more|search|menu|settings|profile|account|home|mail|inbox|send|cancel|help|notifications|log out|sign in|login|upgrade|新建|创建|添加|删除|编辑|保存|分享|暂停|重试|更多|加载更多|显示更多|搜索|菜单|设置|个人资料|首页|邮箱|发送|关闭|返回|帮助|通知|登录|退出)(?:\b|\s|$|对话|会话|聊天|空间|任务|定时任务)/i;
@@ -203,8 +258,8 @@
         if (sidebar ? !el.closest(sidebarSelector) : !scope.contains(el)) continue;
         if (el.closest('header,footer,[role=toolbar]') || /^(?:space|chat|conversation|task)\b|^(?:空间|对话|任务)/i.test(title)) continue;
       }
+      if (board && titles.has(title)) continue;
       if (action==='tasks') {
-        if (titles.has(title)) continue;
         const key=id||title;
         state.rows.set(key,{id:key,title,schedule:rest.join(' · ')});
       } else {
@@ -217,6 +272,7 @@
       titles.add(title);
       last=el;
     }
+    if (board) return {data:[...state.rows.values()],warning:state.rows.size?'':'页面已加载，未识别到卡片'};
     if (!state.rows.size && !sidebar && /^(?:no (?:scheduled tasks|spaces|chats|conversations)(?: yet)?|暂无(?:定时任务|空间|对话))[.!。]?$/im.test(text(root)) && settle([])) return {data:[]};
     if (!state.rows.size) return wait(sidebar?'未找到对话列表或侧栏条目':'目标页无记录或列表结构未识别');
     const more=Array.from((sidebar?last?.closest(sidebarSelector):root)?.querySelectorAll('button')||[])

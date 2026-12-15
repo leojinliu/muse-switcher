@@ -22,12 +22,11 @@ function element(innerText:string,pathname='') {
   return {innerText,pathname,origin:'https://muse.ai',href:'https://muse.ai'+pathname,getAttribute:()=>null,
     getClientRects:()=>[{}],querySelector:()=>null,closest:()=>null};
 }
-test('spaces wait for load and stable DOM, reject external links',()=>{
+test('spaces extract immediately at load, reject external links',()=>{
   const v=view('/spaces',[element('A','/spaces/a'),{...element('X','/spaces/x'),origin:'https://example.org'}]);
   v.document.readyState='interactive';
   assert.equal(v.poll('spaces').waiting,true);
   v.document.readyState='complete';
-  for(let i=0;i<3;i++) assert.equal(v.poll('spaces').waiting,true);
   const rows=v.poll('spaces').data;
   assert.equal(rows.length,1);
   assert.equal(rows[0].title,'A');
@@ -92,7 +91,7 @@ test('structure snapshot preserves only known tags, attribute presence and safe 
   const sample=()=>runInNewContext(`(${script})({action:'spaces',debug:true})`,{...v,URL,window:{},performance:{getEntriesByType:()=>[]}}).debug;
   const debug=sample();
   assert.equal(debug.tagCounts.button,1);
-  assert.deepEqual([...debug.buttons],['Spaces','[redacted]','[omitted]']);
+  assert.deepEqual([...debug.buttons],['Spaces','[redacted]','Spaces']);
   assert.equal(debug.bodyHtml2000,'<div class><button id></button><other></other></div>');
   assert.doesNotMatch(JSON.stringify(debug),/private|secret/);
   let tail=custom;
@@ -121,10 +120,11 @@ test('button-only lists work without body text and do not turn actions into rows
 test('timed snapshot works before hydration without scanning or navigating',()=>{
   const v=view('/');
   v.document.readyState='loading';
-  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[element('New chat'),element('private')]:[]});
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[element('New chat'),element('产品设计'),element('Cookie: sid=private')]:s.startsWith('a,')?[element('项目资料'),element('API Key: private')]:[]});
   const page=runInNewContext(`(${script})({snapshotOnly:true})`,v);
   assert.equal(page.ready,'loading');
-  assert.deepEqual([...page.buttons],['New chat','[redacted]']);
+  assert.deepEqual([...page.buttons],['New chat','产品设计','[redacted]']);
+  assert.deepEqual([...page.linkTexts],['项目资料','[redacted]']);
   assert.doesNotMatch(JSON.stringify(page),/private/);
 });
 
@@ -147,4 +147,36 @@ test('avatar rejects a blank frame, retries once, and allows manual reset',()=>{
   pixels.fill(0,0,pixels.length/2);
   for(let i=3;i<pixels.length;i+=4) pixels[i]=255;
   assert.equal(capture(),result);
+});
+
+test('both boards read linked image cards with headings on the first complete probe',()=>{
+  for (const action of ['spaces','tasks']) {
+    const card={...element('设计\n每天','/custom/design'),querySelector:(s:string)=>s==='img'?{src:'icon'}:element('设计')};
+    const rows=view('/'+action,[card]).poll(action).data;
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].title,'设计');
+    assert.equal(rows[0].icon,'icon');
+    if(action==='tasks') assert.equal(rows[0].schedule,'每天');
+  }
+});
+
+test('sidebar detail clicks once per row, rejects stale content and preserves failed titles',()=>{
+  const v=view('/');
+  let body='旧内容', clicks=0;
+  const buttons=['甲','乙'].map(name=>({...element(name),closest:(s:string)=>s.startsWith('nav,')?{}:null,
+    matches:()=>false,hasAttribute:()=>false,click:()=>clicks++}));
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s==='[data-message-id]'?[element(body)]:[]});
+  const rows=buttons.map(({innerText:title})=>({title,path:'',titleOnly:true,body:''}));
+  const read=(index:number)=>v.poll('detail',{index,title:rows[index].title,route:''} as any);
+  for(let i=0;i<5;i++) assert.equal(read(0).waiting,true);
+  assert.equal(read(1).waiting,true);
+  body='乙正文';
+  for(let i=0;i<3;i++) read(1);
+  rows[1].body=read(1).data;
+  assert.equal(clicks,2);
+  const result=mergeHistory(rows,[]);
+  assert.equal(result.bodies,1);
+  assert.deepEqual(result.entries.map(e=>e.text),['甲','乙\n乙正文']);
+  rows[1].body='';
+  assert.deepEqual(mergeHistory(rows,result.entries).entries,result.entries);
 });

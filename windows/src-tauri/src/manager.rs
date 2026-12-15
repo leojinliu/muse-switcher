@@ -710,7 +710,7 @@ impl AppManager {
     log.event(action,"snapshot",json!({"atSec":seconds,"page":page}));
   }
 
-  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: &str, log: &ScanLog) -> Result<Value,String> {
+  async fn wait_for_dom(wv: &tauri::Webview, action: &str, path: Value, log: &ScanLog) -> Result<Value,String> {
     let js = format!("({})({})", include_str!("history.js"), json!({"action":action,"path":path,"debug":true}));
     let start = tokio::time::Instant::now();
     loop {
@@ -739,12 +739,13 @@ impl AppManager {
   async fn scan_account(&self, app: &AppHandle, id: &str, action: &str) -> Result<Value,String> {
     static SCAN: Mutex<()> = Mutex::const_new(());
     // Queueing, initial navigation, polling and all detail pages share one budget.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let limit = if action == "history" { 180 } else { 30 };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
     let _guard = tokio::time::timeout_at(deadline, SCAN.lock()).await
-      .map_err(|_| format!("{action} · 排队超时（30 秒）"))?;
+      .map_err(|_| format!("{action} · 排队超时（{limit} 秒）"))?;
     let (acc, dir, base) = {
       let st = tokio::time::timeout_at(deadline, self.inner.lock()).await
-        .map_err(|_| format!("{action} · 读取账号超时（30 秒）"))?;
+        .map_err(|_| format!("{action} · 读取账号超时（{limit} 秒）"))?;
       let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?.clone();
       (acc, st.user_data_dir.join("profiles").join(id), st.user_data_dir.clone())
     };
@@ -783,28 +784,20 @@ impl AppManager {
     ).map_err(|e| format!("创建后台视图失败：{e}"))?;
     // Keep the off-screen child rendering: hidden WebView2 pages may defer hydration.
     let scan = async {
-      let mut reply = Self::wait_for_dom(&wv,action,"",log).await?;
+      let mut reply = Self::wait_for_dom(&wv,action,Value::Null,log).await?;
       if action != "history" { return Ok(reply); }
       let mut warnings = Vec::new();
       if let Some(s) = reply["warning"].as_str().filter(|s| !s.is_empty()) { warnings.push(s.to_owned()); }
       let rows = reply["data"].as_array_mut().ok_or("对话列表格式错误")?;
       let mut found = 0;
       let mut first_error = None;
-      for row in rows.iter_mut() {
-        if row["titleOnly"] == true { continue; }
-        let path = row["path"].as_str().ok_or("缺少对话链接")?.to_owned();
-        url.set_path(&path);
-        log.event("detail","navigate",json!({"target":format!("https://{host}/:conversation/:id")}));
-        if let Err(e) = wv.navigate(url.clone()) {
-          log.event("detail","navigateFailed",Value::Null);
-          first_error.get_or_insert(e.to_string());
-          continue;
-        }
+      for (index,row) in rows.iter_mut().enumerate() {
+        let target = json!({"index":index,"title":row["title"],"route":row["path"]});
         // Keep the index even if an individual conversation never renders.
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let budget = remaining.saturating_sub(Duration::from_millis(500)).min(Duration::from_secs(6));
         if budget.is_zero() { break; }
-        match tokio::time::timeout(budget, Self::wait_for_dom(&wv,"detail",&path,log)).await
+        match tokio::time::timeout(budget, Self::wait_for_dom(&wv,"detail",target,log)).await
           .unwrap_or_else(|_| Err("部分正文加载超时".into())) {
           Ok(detail) => { row["body"] = detail["data"].clone(); found+=1; }
           Err(e) => { first_error.get_or_insert(e); }
@@ -822,8 +815,8 @@ impl AppManager {
         _ = async { tokio::join!(Self::timed_snapshot(&wv,action,log,3), Self::timed_snapshot(&wv,action,log,8)); } => scan.await,
       }
     }).await.unwrap_or_else(|_| {
-      log.event(action,"timeout",json!({"limitMs":30000}));
-      Err(format!("{action} · 扫描超时（30 秒）"))
+      log.event(action,"timeout",json!({"limitMs":if action == "history" {180000} else {30000}}));
+      Err(format!("{action} · 扫描超时"))
     });
     // Cleanup must run even when timeout_at cancels a pending eval.
     wv.close().map_err(|e| format!("关闭后台视图失败：{e}"))?;

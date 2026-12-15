@@ -24,7 +24,7 @@ type Reply = {warning?:string;error?:string; waiting?:boolean; data?:any; ok?:bo
 export async function historyRequest(id:string, path:string, jump=false, probe?:'unread'|'spaces'|'tasks'|'mail', warn?:(message:string)=>void) {
   const action = jump ? 'jump' : probe ?? 'history';
   const scanning = ['history','spaces','tasks'].includes(action);
-  const deadline = Date.now() + (scanning ? 30000 : 20000);
+  const deadline = Date.now() + (action === "history" ? 185000 : scanning ? 35000 : 20000);
   let stage = '打开账号';
 
   while (Date.now() < deadline) {

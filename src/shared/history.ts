@@ -9,13 +9,15 @@ export function mergeHistory(rows:Loaded[], prior:Entry[]) {
   for (const row of rows) {
     if (row.titleOnly && !row.path && row.title) {
       const id = 'button:'+row.title;
-      entries.set(id,{id,revision:'',path:'',text:row.title});
+      const lines = new Set([entries.get(id)?.text,row.title,row.body].filter(Boolean).join('\n').split('\n'));
+      entries.set(id,{id,revision:'',path:'',text:[...lines].join('\n')});
+      if (row.body) bodies++;
       accepted++;
       continue;
     }
     if (!/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$|^\/$/.test(row.path)) continue;
     if (!row.title && !row.body) continue;
-    const lines = new Set([entries.get(row.path)?.text,row.title,row.body].filter(Boolean).join('\n').split('\n'));
+    const lines = new Set([entries.get(row.path)?.text,entries.get('button:'+row.title)?.text,row.title,row.body].filter(Boolean).join('\n').split('\n'));
     entries.delete('button:'+row.title);
     entries.set(row.path,{id:row.path,revision:'',path:row.path,text:[...lines].join('\n')});
     accepted++;
