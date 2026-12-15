@@ -2838,8 +2838,10 @@ function bindEvents(): void {
   });
 
 
-  const openTasksModal = (spaces=false) => openModal({kind:'tasks', spaces,
-    ...cachedBoard(snapshot?.accounts||[], spaces)});
+  const openTasksModal = (spaces=false) => {
+    if (isWinPlatform()) refreshBoards(spaces);
+    return openModal({kind:'tasks', spaces, ...cachedBoard(snapshot?.accounts||[], spaces)});
+  };
   document.getElementById('btn-spaces')?.addEventListener('click',()=>void openTasksModal(true));
   const toggleMiniCompanion = async () => {
     const next = !miniMode;
@@ -4252,12 +4254,21 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
   return Boolean(metaEl || modal?.kind === "downloads");
 }
 
-function refreshBoards() {
+// One pending job per profile and board, including delayed retries.
+const pendingBoards=new Set<string>();
+function refreshBoards(only?:boolean) {
   const accounts=backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId).filter(a=>a.authState!=='logged_out');
   const windows=isWinPlatform();
   const native=windows || !accounts.length ? null : api.scanScheduledTasks();
   // Queue retries at the tail; a missing board never occupies a worker while waiting.
-  const queue=accounts.map(a=>({a, pending:windows ? [true,false] : [false], attempt:0}));
+  // Finish the first task sweep before slow space probes can occupy both workers.
+  const kinds=only!==undefined ? [only] : windows ? [false,true] : [false];
+  const queue=kinds.flatMap(spaces=>accounts.flatMap(a=>{
+    const key=JSON.stringify([a.id,a.email?.toLowerCase(),spaces]);
+    if (pendingBoards.has(key)) return [];
+    pendingBoards.add(key);
+    return [{a,spaces,key,attempt:0}];
+  }));
   let running=0;
   function pump() {
     while (running<2 && queue.length) {
@@ -4267,25 +4278,22 @@ function refreshBoards() {
     }
   }
   async function run(job:typeof queue[number]) {
-    const {a}=job;
+    const {a,spaces,key}=job;
     const valid=()=>snapshot?.accounts.some(x=>x.id===a.id && x.email?.toLowerCase()===a.email?.toLowerCase() && x.authState!=='logged_out');
-    const retry:boolean[]=[];
-    for (const spaces of job.pending) {
-      if (!valid()) return;
-      const ok=await refreshBoard(a,spaces,async ()=>{
-        const rows=native ? (await native).filter(row=>row.accountId===a.id) : await scanBoard(a,spaces);
-        return valid() ? rows : [];
-      });
-      if (!ok && windows) retry.push(spaces);
-      if (modal?.kind==='tasks' && !!modal.spaces===spaces) {
-        Object.assign(modal,cachedBoard(snapshot?.accounts||[],spaces));
-        render();
-      }
-    }
-    if (retry.length && valid()) setTimeout(()=>{
-      queue.push({a,pending:retry,attempt:job.attempt+1});
+    if (!valid()) { pendingBoards.delete(key); return; }
+    const ok=await refreshBoard(a,spaces,async partial=>{
+      const rows=native ? (await native).filter(row=>row.accountId===a.id) : await scanBoard(a,spaces,partial);
+      return valid() ? rows : [];
+    });
+    if (!ok && windows && valid()) setTimeout(()=>{
+      queue.push({...job,attempt:job.attempt+1});
       pump();
     },retryDelay(job.attempt));
+    else pendingBoards.delete(key);
+    if (modal?.kind==='tasks' && !!modal.spaces===spaces) {
+      Object.assign(modal,cachedBoard(snapshot?.accounts||[],spaces));
+      render();
+    }
   }
   pump();
 }

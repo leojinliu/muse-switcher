@@ -14,7 +14,7 @@ function taskTime(r:Record<string,any>) {
   return {schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Date(stamp).toLocaleString():String(next)};
 }
 
-export async function scanBoard(a:MuseAccountRecord, spaces:boolean) {
+export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(message:string)=>void) {
     const items:BoardItem[] = [];
     let reason = '';
     const rows:Record<string,any>[] = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;});
@@ -40,6 +40,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean) {
         status:String(r.status ?? r.state ?? '')});
     }
     if (!seen.size) throw new Error(reason || (spaces?'未找到空间':'未找到任务'));
+    if (!spaces && reason) partial(reason);
     return items;
 }
 
@@ -68,10 +69,11 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
   return {items,warnings};
 }
 
-export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:()=>Promise<BoardItem[]>) {
+export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:(partial:(message:string)=>void)=>Promise<BoardItem[]>) {
   const key=cacheKey(a,spaces);
   try {
-    const fresh=await load();
+    let warning='';
+    const fresh=await load(message=>{ warning=message; });
     if (!fresh.length) throw new Error('未发现条目');
     // A refresh may run before the board has ever been opened this session.
     const prior=cachedBoard([a],spaces).items;
@@ -87,6 +89,7 @@ export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:()=
     failures.delete(key);
     try { localStorage.setItem(key,JSON.stringify(rows)); }
     catch { failures.set(key,'缓存写入失败，仅本次可用'); }
+    if (warning) { failures.set(key,warning); return false; }
     return true;
   } catch (e) { failures.set(key,String(e)); return false; }
 }

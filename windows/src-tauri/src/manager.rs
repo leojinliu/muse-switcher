@@ -842,7 +842,7 @@ impl AppManager {
         for &index in &order {
           let row = &mut rows[index];
           if row["body"].as_str().is_some_and(|body| !body.trim().is_empty()) { continue; }
-          let target = json!({"index":format!("{pass}:{index}"),"title":row["title"],"route":row["path"]});
+          let target = json!({"index":format!("{pass}:{index}"),"title":row["title"],"route":row["path"],"list":row["list"],"top":row["top"]});
           let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
           let budget = remaining.saturating_sub(Duration::from_secs(1)).min(Duration::from_secs(35));
           if budget.is_zero() { break 'passes; }
@@ -1084,7 +1084,17 @@ impl AppManager {
     .initialization_script(muse_scripts::BACKGROUND_RAF_INIT_JS)
     .initialization_script(muse_scripts::BACKGROUND_SUSPEND_INIT_JS)
     .initialization_script(muse_scripts::NET_HOOK_INIT_JS)
-    .initialization_script(muse_scripts::RUNTIME_INIT_JS);
+    .initialization_script(muse_scripts::RUNTIME_INIT_JS)
+    .initialization_script(r#"(() => {
+      if (!/(^|\.)muse\.ai$/i.test(location.hostname)) return;
+      const hide = () => {
+        const style = document.createElement('style');
+        style.textContent = '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
+        (document.head || document.documentElement).append(style);
+      };
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hide, {once:true});
+      else hide();
+    })()"#);
 
     if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));

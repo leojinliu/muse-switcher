@@ -2468,7 +2468,7 @@ code {
   background: transparent; text-align: left; border: none; border-radius: 6px; cursor: pointer; }
 .page-hit:hover { background: var(--border); }
 
-.account-stage .subbar { overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; min-width:0; }
+.account-stage .subbar { overflow-x:auto; overflow-y:hidden; scrollbar-width:none; min-width:0; }
 .account-stage .subbar { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
 .account-tools, .account-center { display:flex; align-items:center; gap:5px; }
 .account-tools { overflow-x:auto; scrollbar-width:none; }
@@ -2495,3 +2495,7 @@ code {
 .index-controls { display: flex; align-items: center; gap: 5px; padding: 0 10px 6px; font-size: 11px; }
 .index-controls span { overflow-wrap: anywhere; }
 .sidebar.collapsed .index-controls { display: none; }
+
+/* Keep native scrolling and keyboard access on both axes. */
+* { scrollbar-width: none !important; }
+*::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }

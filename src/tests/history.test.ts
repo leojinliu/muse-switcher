@@ -344,3 +344,39 @@ test('detail restores an unmounted side chat and clicks the freshly resolved row
   assert.equal(read().data,'new');
   assert.equal(clicks,1);
 });
+
+test('five independent task probes expand partial previews including Chinese count labels',()=>{
+  for(let n=1;n<=5;n++) {
+    const v=view('/');
+    let clicks=0;
+    const count={...element(n===5?'定时任务（2）':'Scheduled tasks (2)'),click:()=>clicks++};
+    const buttons=[count,element('Backup Daily 08:00')];
+    const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Backup\nDaily 08:00'),element(`Report ${n}\nWeekly`)]};
+    Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[role=dialog],dialog') && clicks?[dialog]:[]});
+    for(let i=0;i<4;i++) v.poll('tasks');
+    assert.deepEqual(Array.from(v.poll('tasks').data,(r:any)=>r.title),['Backup',`Report ${n}`]);
+    assert.equal(clicks,1);
+  }
+});
+
+test('title-only list rows survive document navigation and a remounted scroll box',()=>{
+  const v=view('/history');
+  let clicks=0;
+  const item={...element('Notes\nYesterday'),matches:()=>false,click:()=>clicks++};
+  Object.assign(v.document,{scrollingElement:{get scrollTop(){return 90;},set scrollTop(_v:number){}},querySelectorAll:(s:string)=>s.startsWith('button,')?[item]:[]});
+  for(let i=0;i<3;i++) v.poll('history');
+  const row=v.poll('history').data[0];
+  const target={...row,index:'0:1',route:''};
+  assert.equal(row.list,'/history');
+  const fresh=view('/c/other');
+  const box={scrollTop:0};
+  Object.assign(fresh.document,{scrollingElement:box,querySelectorAll:(s:string)=>s.startsWith('button,')?[box.scrollTop===90?item:element('Different')]:[]});
+  fresh.location.assign=(href:string)=>fresh.location.pathname=href;
+  const read=()=>fresh.poll('detail',target);
+  assert.equal(read().waiting,true);
+  assert.equal(fresh.location.pathname,'/history');
+  assert.equal(read().waiting,true);
+  assert.equal(box.scrollTop,90);
+  assert.equal(read().phase,'body');
+  assert.equal(clicks,1);
+});

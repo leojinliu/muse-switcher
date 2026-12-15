@@ -177,13 +177,15 @@
     const controls='button,[role=button],[role=menuitem],[role=option],[role=link]';
     const buttons=all(controls).filter(el=>visible(el) && !el.closest('a[href],form,[data-message-id],[data-message-author-role],.markdown'));
     const createSpace=/^(?:create a space|create space|新建空间|创建空间)$/i;
-    const viewTasks=/^(?:view scheduled tasks?|查看定时任务|查看计划任务)$/i;
+    const viewTasks=/^(?:(?:view|show) (?:all )?scheduled tasks?|查看(?:全部|所有)?(?:定时|计划|预定)任务)$/i;
     const boundary=/^(?:search|feed|ideas|goals|library|settings|main chat|side chats?|view scheduled tasks?|create a space|create space|搜索|设置|新建空间|创建空间|查看定时任务)$/i;
     const named=(el,re)=>[text(el),el.title,el.getAttribute('aria-label')].some(v=>re.test(v?.trim()));
     const sequence=board ? all(controls+',input[type=button],input[type=image]').filter(el=>!el.closest('[data-message-id],[data-message-author-role],.markdown')) : [];
     const caption=el=>text(el) || el.value?.trim() || el.alt?.trim() || '';
     const create=sequence.findIndex(el=>named(el,createSpace) || createSpace.test(caption(el)));
     const scheduled=/\bscheduled\s+tasks?\b|定时任务|计划任务/i;
+    const listRoute=/^\/(?:history|chats|conversations|threads|side-chats)\/?$/i;
+    const rowTitle=el=>text(el).split(/[\n\t]+/).map(s=>s.trim()).find(Boolean);
     const chatRoute=/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/;
     const sideChats=buttons.findIndex(el=>/^(?:side chats|侧边聊天|侧边对话)$/i.test(text(el)));
     const chatButtons=new Set();
@@ -231,15 +233,19 @@
         const route=path.route;
         if (route && !chatRoute.test(route)) return {error:'不支持的对话路径'};
         const anchor=route && links.find(a=>a.pathname===route && visible(a) && !a.closest('form,.markdown,[data-message-id]'));
+        const list=!route && listRoute.test(path.list) ? path.list : '';
+        const listRoot=list && location.pathname===list && document.querySelector('main,[role=main]');
+        const saved=!route && state.viewports?.get(path.title);
         const candidates=buttons.filter(el=>{
           if (el.disabled || el.closest('header,footer,[role=toolbar],[role=menu],[aria-haspopup]')) return false;
           // Keep the pre-1.8.22 destructive-control check separate from title discovery.
-          const actionLabel=[el.getAttribute('aria-label'),el.title,el.getAttribute('data-testid')].join(' ');
-          if (/^(?:delete|remove|rename|archive|logout|sign.out|clear|confirm|删除|清空|移除|归档|退出|确认|注销)$/i.test(actionLabel.trim())) return false;
-          if (text(el).split(/[\n\t]/)[0].trim()!==path.title) return false;
+          const actionLabels=[rowTitle(el),el.getAttribute('aria-label'),el.title,el.getAttribute('data-testid'),el.getAttribute('data-action')];
+          if (actionLabels.some(label=>/^(?:delete|remove|rename|archive|logout|sign.out|clear|confirm|删除|清空|移除|归档|退出|确认|注销)(?:$|[\s_-]|对话|会话)/i.test(label?.trim()))) return false;
+          if (rowTitle(el)!==path.title) return false;
           const id=el.getAttribute('data-conversation-id')||el.getAttribute('data-chat-id');
           if (route) return route===el.getAttribute('data-href') || route===el.getAttribute('data-path') || (id && route==='/c/'+id);
           return chatButtons.has(el) || el.closest(sidebarSelector) ||
+            (listRoot && listRoot.contains(el)) || (saved?.el===el && saved.inList) ||
             named(el,/^(?:chat|conversation|thread|对话|会话|聊天)\s*[:：]/i) ||
             /^(?:chat|conversation|thread)[_-](?:row|item)/i.test(el.getAttribute('data-testid')||'');
         });
@@ -254,9 +260,19 @@
           }
           // The list probe ends at the bottom. A virtualized button may
           // have unmounted; restore its viewport and re-resolve it next poll.
-          const saved=!route && state.viewports?.get(path.title);
-          if (saved?.box.isConnected && saved.box.scrollTop!==saved.top) {
-            saved.box.scrollTop=saved.top;
+          if (list && location.pathname!==list && state.returning!==path.index) {
+            state.returning=path.index;
+            location.assign(list);
+            return wait('返回对话列表');
+          }
+          // A remounted sidebar has a different scroll container. Keep the
+          // offset in the native row as well, across full document changes.
+          const peer=buttons.find(el=>chatButtons.has(el) || el.closest(sidebarSelector));
+          const seed=listRoot ? buttons.find(el=>listRoot.contains(el)) : peer;
+          const box=saved?.box?.isConnected ? saved.box : seed && scrollBox(seed);
+          const top=saved?.top ?? path.top;
+          if (box && Number.isFinite(top) && box.scrollTop!==top) {
+            box.scrollTop=top;
             return wait('恢复侧栏对话位置');
           }
           return wait('未定位侧栏对话');
@@ -345,7 +361,7 @@
       if (!settle([...rows.values()])) return wait('等待侧栏空间加载');
       return {data:[...rows.values()],warning:rows.size?'':'未找到空间按钮'};
     }
-    const taskCount=/^(?:\d+\s+scheduled tasks?|\d+\s*个?定时任务|定时任务\s*[(（]?\d+[)）]?)$/i;
+    const taskCount=/^(?:\d+\s*(?:scheduled tasks?|个?(?:定时|预定|计划)任务)|(?:scheduled tasks?|(?:定时|预定|计划)任务)\s*[(（]?\d+[)）]?)$/i;
     const nextTime=el=>el.getAttribute('data-next-run-at') || el.getAttribute('data-next-run') ||
       el.querySelector('[data-next-run-at]')?.getAttribute('data-next-run-at') ||
       el.querySelector('time[datetime]')?.getAttribute('datetime') || '';
@@ -355,7 +371,7 @@
       const direct=new Map();
       let countButton;
       for (const el of sequence) {
-        const raw=caption(el).replace(/\s+/g,' ').trim();
+        const raw=(caption(el)||el.getAttribute('aria-label')||el.title||'').replace(/\s+/g,' ').trim();
         if (!raw || viewTasks.test(raw) || label.test(raw)) continue;
         // A title can itself start with Daily (e.g. Daily digest · Every Monday 09:00).
         const offset=raw.search(period)===0 ? 1 : 0;
@@ -365,32 +381,30 @@
           if (visible(el) && !el.disabled) countButton=el;
           continue;
         }
-        if (!period.test(raw) || (!time.test(raw) && !nextTime(el))) continue;
+        if (!period.test(raw) || (!time.test(raw) && !nextTime(el) && !/\n/.test(caption(el)))) continue;
         const split=start>0 ? start : period.test(raw) ? raw.search(time) : -1;
         const title=split<0 ? raw : raw.slice(0,split).replace(/[\s·|,–—-]+$/,'');
         const schedule=split<0 ? '' : raw.slice(split);
         const id=el.getAttribute('data-task-id') || raw;
         direct.set(id,{id,title:title||raw,schedule,nextRunAt:nextTime(el)});
       }
-      if (!state.opened && countButton && !direct.size && !heading && !route.test(location.pathname)) {
+      const entry=buttons.find(el=>named(el,viewTasks) && !el.disabled) || countButton;
+      const expected=Number(countButton && (caption(countButton)||text(countButton)).match(/\d+/)?.[0]);
+      const partial=!direct.size || expected>direct.size || (entry && !countButton);
+      if (!state.opened && partial && entry && !heading && !route.test(location.pathname) &&
+          typeof entry.click==='function' && !isCall(entry)) {
         state.opened=Date.now();
         state.originalButtons=new Set(buttons.map(text));
-        if (!isCall(countButton)) countButton.click();
+        state.preview=direct;
+        state.expected=expected;
+        entry.click();
         return wait('打开定时任务');
       }
-      if (direct.size && !all('[data-task-id],[data-testid*=task-row]').some(visible)) {
+      if (!state.opened && !heading && !route.test(location.pathname) && direct.size &&
+          !all('[data-task-id],[data-testid*=task-row]').some(visible)) {
         const rows=[...direct.values()];
         if (!settle(rows)) return wait('等待任务按钮');
         return {data:rows};
-      }
-    }
-    if (action==='tasks' && !state.opened && !route.test(location.pathname) && !heading) {
-      const entry=buttons.find(el=>named(el,viewTasks) && !el.disabled);
-      if (entry) {
-        state.opened=Date.now();
-        state.originalButtons=new Set(buttons.map(text));
-        if (!isCall(entry)) entry.click();
-        return wait('打开定时任务');
       }
     }
     if (!route.test(location.pathname) && !heading && !(board && state.opened)) {
@@ -480,7 +494,8 @@
       const id=action==='spaces'?attr('data-space-id'):action==='tasks'?attr('data-task-id'):attr('data-conversation-id')||attr('data-chat-id');
       const marked=id || kind.test(title) || kind.test(attr('aria-label')||'') || kind.test(attr('data-testid')||'');
       if (action==='spaces' && !route.test(location.pathname) && !heading && !marked && !validPath) continue;
-      if (action==='tasks' && !marked && state.originalButtons?.has(text(el)) && !dialog && !rest.length) continue;
+      if (action==='tasks' && !id && state.originalButtons?.has(text(el)) && !(dialog && dialog.contains(el))) continue;
+      if (action==='tasks' && dialog && !dialog.contains(el)) continue;
       if (action==='tasks' && !id && !dialog && el.closest(sidebarSelector) && !marked && !rest.length) continue;
       if (action==='history' && (scheduled.test(text(el)) || (!validPath && !id && isCall(el)))) continue;
       if (action==='history' && sidebar && sideChats>=0 && !chatButtons.has(el) && !validPath && !id) continue;
@@ -498,11 +513,16 @@
         if (!route && titles.has(title)) continue;
         if (!route && action==='history') {
           const box=scrollBox(el);
-          if (box) (state.viewports ??= new Map()).set(title,{box,top:box.scrollTop});
+          (state.viewports ??= new Map()).set(title,{box,top:box?.scrollTop,el,inList:!sidebar && scope.contains(el)});
         }
         const key=route||'button:'+title;
         if (route) state.rows.delete('button:'+title);
-        state.rows.set(key,{path:route,title,body:'',titleOnly:!route});
+        const row={path:route,title,body:'',titleOnly:!route};
+        if (!route && action==='history') {
+          row.top=state.viewports.get(title).top;
+          if (!sidebar && listRoute.test(location.pathname)) row.list=location.pathname;
+        }
+        state.rows.set(key,row);
       }
       titles.add(title);
       last=el;
@@ -513,7 +533,21 @@
       if (action==='spaces') { location.assign('/spaces'); return wait('尝试空间列表页'); }
     }
     if (state.originalButtons && !state.rows.size && Date.now()-state.opened<6000) return wait('等待任务条目');
-    if (board && (!state.rows.size || state.originalButtons) && !settle([...state.rows.values()])) return wait('等待列表渲染');
+    if (action==='tasks') {
+      // Accumulate virtualized rows before settling; keep a partial preview
+      // only when the expanded list yielded nothing.
+      if (last && (dialog || heading || route.test(location.pathname)) && scroll(last)) {
+        state.stable=0;
+        return wait('加载更多任务');
+      }
+      if (state.expected>state.rows.size && Date.now()-state.opened<10000) return wait('等待剩余任务');
+      if (!state.rows.size && state.preview?.size) return {data:[...state.preview.values()],warning:'仅发现任务预览'};
+      if (busy || ((last || state.opened || !state.rows.size) && !settle([...state.rows.values()]))) return wait('等待任务列表稳定');
+    }
+    if (action==='tasks' && state.rows.size && state.expected>state.rows.size) {
+      return {data:[...state.rows.values()],warning:`任务 ${state.rows.size}/${state.expected}，等待重试`};
+    }
+    if (action==='spaces' && (!state.rows.size || state.originalButtons) && !settle([...state.rows.values()])) return wait('等待列表渲染');
     if (board) return {data:[...state.rows.values()],warning:state.rows.size?'':(action==='spaces'?'未找到空间按钮':'未找到任务条目')};
     if (!state.rows.size && !sidebar && /^(?:no (?:scheduled tasks|spaces|chats|conversations)(?: yet)?|暂无(?:定时任务|空间|对话))[.!。]?$/im.test(text(root)) && settle([])) return {data:[]};
     state.emptySince ??= Date.now();
