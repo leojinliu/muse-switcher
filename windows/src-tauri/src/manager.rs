@@ -63,7 +63,11 @@ impl ScanLog {
   }
 }
 
-const SIDEBAR_WIDTH: f64 = 284.0;
+// Must match --sidebar-w in src/renderer/styles.css. v1.8.34 widened the
+// CSS sidebar to 330px but this stayed 284, so the native account WebView
+// started 46px too far left and covered the cards' right edge (clipped
+// quota text + phantom horizontal scrollbar). Change both together.
+const SIDEBAR_WIDTH: f64 = 330.0;
 const TOP_BAR_HEIGHT: f64 = 44.0;
 const ACCOUNT_SUBBAR_HEIGHT: f64 = 44.0;
 const MAX_WARM_VIEWS: usize = 8;
@@ -315,7 +319,9 @@ impl AppManager {
         Some(((sz.width as f64) / sf, (sz.height as f64) / sf))
       })
       .unwrap_or((1360.0, 880.0));
-    let left_w = if sidebar_collapsed || mini_mode { 0.0 } else { SIDEBAR_WIDTH };
+    // Mirror the CSS @media (max-width: 980px) rule: --sidebar-w: min(330px, 44vw).
+    let sidebar_w = if win_w <= 980.0 { SIDEBAR_WIDTH.min(win_w * 0.44) } else { SIDEBAR_WIDTH };
+    let left_w = if sidebar_collapsed || mini_mode { 0.0 } else { sidebar_w };
     let top_inset = if mini_mode { TOP_BAR_HEIGHT } else { TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT };
     let w = (win_w - left_w).max(200.0);
     let h = (win_h - top_inset).max(200.0);
@@ -613,6 +619,7 @@ impl AppManager {
       tauri::WebviewUrl::External(url),
     )
     .data_directory(profile_dir)
+    .background_color(tauri::window::Color(13, 13, 13, 255))
     .focused(true)
     .on_new_window(|url, _features| handle_new_window_request(url));
     let mgr_dl = Arc::clone(self);
@@ -1121,6 +1128,7 @@ impl AppManager {
       tauri::WebviewUrl::External(url),
     )
     .data_directory(profile_dir)
+    .background_color(tauri::window::Color(13, 13, 13, 255))
     .focused(foreground)
     .initialization_script(muse_scripts::BACKGROUND_RAF_INIT_JS)
     .initialization_script(muse_scripts::BACKGROUND_SUSPEND_INIT_JS)
