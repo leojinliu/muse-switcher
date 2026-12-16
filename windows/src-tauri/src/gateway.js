@@ -344,7 +344,9 @@
     const slug=String(proxyReq.slug||''), path=String(proxyReq.path||'');
     const method=/^(GET|POST|PUT|PATCH|DELETE)$/.test(proxyReq.method||'')?proxyReq.method:'GET';
     check(/^[\w-]{1,128}$/.test(slug));
-    check(path.startsWith('/spaces/cvm/'+slug+'/') || path.startsWith('/api/spaces/') ||
+    check(path.startsWith('/spaces/cvm/'+slug+'/') || path===('/spaces/cvm/'+slug) ||
+          path.startsWith('/api/spaces/') || path.startsWith('/api/artifacts/'+slug+'/') ||
+          path.startsWith('/artifacts/'+slug+'/') ||
           path.startsWith('/spaces/'+slug+'/') || path.startsWith('/spaces/v2/'+slug+'/') ||
           path.startsWith('/assets/'));
     check(!path.includes('..') && path.length<=2048);
@@ -361,13 +363,21 @@
     const mb=await get('/api/email/mailbox',null,{cli:true,wantError:true});
     if(mb?.errorBody) { result.error='邮箱未开通或不可用 HTTP '+mb.status+': '+mb.errorBody.replace(/\s+/g,' ').slice(0,200); throw Error(); }
     const box=unwrap(mb);
-    // Address field name varies; deep-find the first email-shaped string.
-    const findAddr=(v,d=0)=>{ if(d>4||v==null) return '';
-      if(typeof v==='string') return /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(v.trim())?v.trim():'';
-      if(typeof v==='object') for(const x of Object.values(v)) { const r=findAddr(x,d+1); if(r) return r; }
-      return ''; };
-    result.mailbox={address:text(box?.address||box?.email||box?.mailbox?.address||box?.mailbox?.email)||findAddr(box),
+    // v1.8.42: deep-find grabbed the first email-shaped string, which is
+    // the verified personal address, not the @muse.ai mailbox. Only an
+    // @muse.ai address (or a bare handle field) is trustworthy; anything
+    // else shows nothing rather than a wrong address.
+    const found=[];
+    const collect=(v,d=0)=>{ if(d>5||v==null) return;
+      if(typeof v==='string') { const s=v.trim();
+        if(/^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(s)) found.push(s.toLowerCase()); return; }
+      if(typeof v==='object') for(const x of Object.values(v)) collect(x,d+1); };
+    collect(box);
+    const museAddr=found.find(a=>a.endsWith('@muse.ai'))||'';
+    const handle=text(box?.handle||box?.username||box?.mailbox?.handle||box?.mailbox?.username);
+    result.mailbox={address:museAddr||(/^[\w.+-]{2,64}$/.test(handle)?handle.toLowerCase()+'@muse.ai':''),
       enabled:box?.enabled!==false};
+    result.notes.push('mailbox addrs '+found.map(a=>a.split('@')[1]).join(',')+(handle?' handle':' nohandle'));
     result.notes.push('mailbox keys '+(box&&typeof box==='object'?Object.keys(box).slice(0,12).join(','):'none'));
     // email.threads.list is GET (nikships/muse-cli routes.json); POST returned empty.
     const th=await get('/api/email/threads',null,{cli:true,wantError:true});

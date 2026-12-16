@@ -69,7 +69,9 @@ function spaceShim(slug:string) {
     window.addEventListener('message',e=>{ const d=e.data;
       if(d&&d.__spaceProxyReply&&pending.has(d.id)){ pending.get(d.id)(d); pending.delete(d.id); } });
     const proxied=u=>{ try{ const url=new URL(u,location.href);
-      return url.pathname.startsWith('/spaces/cvm/'+slug+'/')||url.pathname.startsWith('/api/spaces/')||
+      return url.pathname.startsWith('/spaces/cvm/'+slug+'/')||url.pathname===('/spaces/cvm/'+slug)||
+             url.pathname.startsWith('/api/spaces/')||url.pathname.startsWith('/api/artifacts/'+slug+'/')||
+             url.pathname.startsWith('/artifacts/'+slug+'/')||
              url.pathname.startsWith('/spaces/'+slug+'/')||url.pathname.startsWith('/spaces/v2/'+slug+'/'); }catch{ return false; } };
     const viaParent=(path,method,body,contentType)=>new Promise(resolve=>{
       const id=++seq; pending.set(id,resolve);
@@ -77,15 +79,38 @@ function spaceShim(slug:string) {
       setTimeout(()=>{ if(pending.has(id)){ pending.delete(id);
         resolve({status:504,text:JSON.stringify({error:'space proxy timeout'})}); } },60000);
     });
+    // Dynamic Spaces call declared actions through the widget bridge;
+    // route them over the same gateway proxy as fetch.
+    const callAction=async(name,args)=>{
+      const safe=String(name||'').replace(/[^\w-]/g,'');
+      if(!safe) throw new Error('action name invalid');
+      const r=await viaParent('/spaces/cvm/'+slug+'/actions/'+safe,'POST',
+        JSON.stringify(args??{}),'application/json');
+      let data=null; try{ data=JSON.parse(r.text); }catch{ data=r.text; }
+      if((r.status||200)>=400) { showErr('Space action '+safe+' 返回 '+r.status); throw new Error('action '+safe+' HTTP '+r.status); }
+      return data?.result??data;
+    };
+    if(window.hatchWidget){ window.hatchWidget.call=callAction;
+      window.hatchWidget.invoke=callAction; window.hatchWidget.action=callAction; }
+    if(!window.hatch) window.hatch={call:callAction,invoke:callAction};
     // External links go to the local default browser via the parent.
     const openExt=url=>{ try{ const u=new URL(url,location.href);
       if(/^https?:$/.test(u.protocol)) parent.postMessage({__spaceOpenLink:true,url:u.href},'*');
     }catch{} };
-    document.addEventListener('click',e=>{
-      const a=e.target?.closest?.('a[href]'); if(!a) return;
-      const href=a.href||a.getAttribute('href')||'';
-      if(/^https?:\/\//i.test(href)) { e.preventDefault(); openExt(href); }
-    },true);
+    const linkOf=e=>{ const t=e.target;
+      const a=t?.closest?.('a[href],[data-href],[data-url]');
+      if(a) return a.href||a.getAttribute('href')||a.getAttribute('data-href')||a.getAttribute('data-url')||'';
+      // React-style rows: walk up for an element carrying a URL in dataset.
+      let el=t; for(let i=0;i<6&&el;i++,el=el.parentElement){
+        const u=el.dataset?.url||el.dataset?.href; if(u) return u; }
+      return ''; };
+    const onLink=e=>{ const href=linkOf(e); if(!href) return;
+      try{ const u=new URL(href,location.href);
+        if(/^https?:$/.test(u.protocol) && !proxied(u.href)) {
+          e.preventDefault(); e.stopPropagation(); openExt(u.href); }
+      }catch{} };
+    document.addEventListener('click',onLink,true);
+    document.addEventListener('auxclick',onLink,true);
     window.open=(url)=>{ if(url) openExt(String(url)); return null; };
     let lastReq='';
     const origFetch=window.fetch.bind(window);
@@ -210,11 +235,19 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
     const path = assetPath(ref, base);
     if (!path) return null;
     if (kind.toLowerCase()==='link') {
-      // Only stylesheets become <style>; modulepreload/preload of JS must
-      // not be inlined as CSS (garbage) nor left to fail without cookie.
-      if (!/rel=["']stylesheet["']/i.test(tag)) return {tag, html:''};
-      const css = await fetchAsset(path);
-      return css ? {tag, html:`<style>${css}</style>`} : {tag, fail:`${path} 拉取失败`};
+      if (/rel=["']stylesheet["']/i.test(tag)) {
+        const css = await fetchAsset(path);
+        return css ? {tag, html:`<style>${css}</style>`} : {tag, fail:`${path} 拉取失败`};
+      }
+      // modulepreload often carries the real entry bundle; dropping it
+      // left dynamic Spaces white. Inline it as a module script.
+      if (/rel=["']modulepreload["']/i.test(tag) && /\.m?js(\?|$)/i.test(path)) {
+        const code = await fetchAsset(path);
+        if (!code) return {tag, fail:`${path} 拉取失败`};
+        const body = await inlineModule(code, `https://muse.ai${path}`, 0);
+        return {tag, html:`<script type="module">${body.replace(/<\/script/gi,'<\\/script')}</`+'script>'};
+      }
+      return {tag, html:''};
     }
     const code = await fetchAsset(path);
     if (!code) return {tag, fail:`${path} 拉取失败`};
@@ -242,7 +275,7 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
 }
 // Space cache: last inlined export per account+slug, shown instantly on
 // reopen while a fresh copy loads in the background for next time.
-const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v2:${accId}:${slug}`;
+const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v3:${accId}:${slug}`;
 function readSpaceCache(accId:string, slug:string):string {
   try { return localStorage.getItem(spaceCacheKey(accId,slug)) || ''; } catch { return ''; }
 }
@@ -253,11 +286,13 @@ function writeSpaceCache(accId:string, slug:string, html:string) {
 window.addEventListener('message', async (e:MessageEvent) => {
   const d:any = e.data;
   if (d && d.__spaceOpenLink === true) {
-    const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
-    if (!frame || e.source !== frame.contentWindow) return;
+    // Sandboxed srcdoc has an opaque origin; source identity can differ
+    // after zoom/reload, so accept while a space_view modal is open.
+    if (modal?.kind !== 'space_view') return;
     const url = String(d.url||'');
     if (/^https?:\/\/[^\s]+$/i.test(url) && url.length<=2048)
-      void api.openExternalUrl(url).catch(()=>showToast('打开链接失败',true));
+      void api.openExternalUrl(url).then(()=>showToast('已在浏览器打开链接'))
+        .catch(()=>showToast('打开链接失败',true));
     return;
   }
   if (!d || d.__spaceProxy !== true) return;

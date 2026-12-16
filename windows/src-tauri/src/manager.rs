@@ -789,7 +789,13 @@ impl AppManager {
     let log = ScanLog::open(&base, id)?;
     log.event(action, "start", Value::Null);
     let result = self.scan_view(app, acc, dir, action, deadline, &log, request).await;
-    log.event(action, if result.is_ok() {"finish"} else {"failed"}, Value::Null);
+    // v1.8.42: notes/stage were projected but never logged, so debug.log
+    // could not evidence mailbox/space failures. Log them (no bodies).
+    let details = match &result {
+      Ok(v) => json!({"stage":v["stage"],"error":v["error"],"notes":v["notes"]}),
+      Err(e) => json!({"error":e}),
+    };
+    log.event(action, if result.is_ok() {"finish"} else {"failed"}, details);
     result
   }
 
@@ -859,7 +865,10 @@ impl AppManager {
           && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         let ok_path = path.len() <= 2048 && !path.contains("..")
           && (path.starts_with(&format!("/spaces/cvm/{slug}/"))
+            || path == format!("/spaces/cvm/{slug}")
             || path.starts_with("/api/spaces/")
+            || path.starts_with(&format!("/api/artifacts/{slug}/"))
+            || path.starts_with(&format!("/artifacts/{slug}/"))
             || path.starts_with("/assets/")
             || path.starts_with(&format!("/spaces/v2/{slug}/"))
             || path.starts_with(&format!("/spaces/{slug}/")));
@@ -1360,6 +1369,21 @@ impl AppManager {
     Ok(label)
   }
 
+  // Done pill auto-dismisses: clear finished downloads 10s after completion.
+  fn schedule_clear_finished(self: &Arc<Self>, app: &AppHandle) {
+    let mgr = Arc::clone(self);
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(Duration::from_secs(10)).await;
+      let cutoff = now_ms() - 9000;
+      {
+        let mut st = mgr.inner.lock().await;
+        st.downloads.retain(|d| d.status == "downloading" || d.updated_at_ms > cutoff);
+      }
+      mgr.emit_snapshot(&app_c).await;
+    });
+  }
+
   fn handle_download_event(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -1418,6 +1442,10 @@ impl AppManager {
           }
           mgr.emit_snapshot(&app_c).await;
           // Poll on-disk file growth every 180ms while downloading so Telegram-style pill updates live!
+          // v1.8.42: Finished can miss (blob/redirect URL mismatch), leaving
+          // the pill spinning forever. Size stable 3s after growth = done.
+          let mut last_size: i64 = 0;
+          let mut stable_since = tokio::time::Instant::now();
           loop {
             tokio::time::sleep(Duration::from_millis(180)).await;
             let mut changed = false;
@@ -1434,8 +1462,16 @@ impl AppManager {
                       item.updated_at_ms = now_ms();
                       changed = true;
                     }
-                  }
-                  true
+                    if sz != last_size { last_size = sz; stable_since = tokio::time::Instant::now(); }
+                    if sz > 0 && stable_since.elapsed() >= Duration::from_secs(3) {
+                      item.status = "done".into();
+                      item.total_bytes = sz.max(item.total_bytes);
+                      item.updated_at_ms = now_ms();
+                      changed = true;
+                      mgr.schedule_clear_finished(&app_c);
+                      false
+                    } else { true }
+                  } else { true }
                 }
               } else {
                 false
@@ -1461,7 +1497,11 @@ impl AppManager {
             let popped = st
               .pending_dl_by_url
               .get_mut(&url_key)
-              .and_then(VecDeque::pop_front);
+              .and_then(VecDeque::pop_front)
+              // URL mismatch (blob/redirect): fall back to oldest active.
+              .or_else(|| st.downloads.iter().rev()
+                .find(|d| d.status == "downloading")
+                .map(|d| (d.id.clone(), PathBuf::from(&d.path))));
             if let Some((dl_id, planned)) = popped {
               let final_path = path.unwrap_or(planned);
               let final_size = fs::metadata(&final_path).map(|m| m.len() as i64).unwrap_or(0);
@@ -1481,6 +1521,7 @@ impl AppManager {
             }
           }
           mgr.emit_snapshot(&app_c).await;
+          mgr.schedule_clear_finished(&app_c);
         });
         true
       }
