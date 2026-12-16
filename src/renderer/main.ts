@@ -2499,7 +2499,7 @@ function renderModal(): string {
 
   if (modal.kind === "tasks") {
     const spaces = modal.spaces;
-    const rows = !spaces && modal.items.length ? `<table style="width:100%;white-space:nowrap;text-align:left;border-spacing:12px 9px">
+    const rows = !spaces && modal.items.length ? `<table class="task-table">
       <thead><tr><th>${bi('账号','Account')}</th><th>${bi('任务名','Task')}</th><th>${bi('周期','Schedule')}</th><th>${bi('下次时间','Next run')}</th></tr></thead>
       <tbody>${modal.items.map(it=>`<tr><td><button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${esc(it.accountAlias)}</button></td>
         <td>${esc(it.title)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'—')}</td></tr>`).join('')}</tbody></table>` : modal.items
@@ -2523,7 +2523,7 @@ function renderModal(): string {
       .join("");
     return `
       <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box" style="width:min(94vw,${spaces?560:960}px)">
+        <div class="modal-box" style="width:min(94vw,${spaces?560:1280}px)">
           <div class="modal-head">
             <span>${spaces?ICO.layers:ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>

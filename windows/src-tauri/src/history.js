@@ -177,8 +177,8 @@
     const controls='button,[role=button],[role=menuitem],[role=option],[role=link]';
     const buttons=all(controls).filter(el=>visible(el) && !el.closest('a[href],form,[data-message-id],[data-message-author-role],.markdown'));
     const createSpace=/^(?:create a space|create space|新建空间|创建空间)$/i;
-    const viewTasks=/^(?:(?:view|show) (?:all )?scheduled tasks?|查看(?:全部|所有)?(?:定时|计划|预定)任务)$/i;
-    const boundary=/^(?:search|feed|ideas|goals|library|settings|main chat|side chats?|view scheduled tasks?|create a space|create space|搜索|设置|新建空间|创建空间|查看定时任务)$/i;
+    const viewTasks=/^(?:all reminders(?:\s*\(?\d+\)?)?|(?:view|show) (?:all )?scheduled tasks?|查看(?:全部|所有)?(?:定时|计划|预定)任务)$/i;
+    const boundary=/^(?:all reminders(?:\s*\(?\d+\)?)?|questions|search|feed|ideas|goals|library|settings|main chat|side chats?|view scheduled tasks?|create a space|create space|搜索|设置|新建空间|创建空间|查看定时任务)$/i;
     const named=(el,re)=>[text(el),el.title,el.getAttribute('aria-label')].some(v=>re.test(v?.trim()));
     const sequence=board ? all(controls+',input[type=button],input[type=image]').filter(el=>!el.closest('[data-message-id],[data-message-author-role],.markdown')) : [];
     const caption=el=>text(el) || el.value?.trim() || el.alt?.trim() || '';
@@ -187,7 +187,15 @@
     const listRoute=/^\/(?:history|chats|conversations|threads|side-chats)\/?$/i;
     const rowTitle=el=>text(el).split(/[\n\t]+/).map(s=>s.trim()).find(Boolean);
     const chatRoute=/^\/(?:c|chats?|side-chat|threads?|conversations?|session|tasks?)\/[\w-]+\/?$/;
-    const sideChats=buttons.findIndex(el=>/^(?:side chats|侧边聊天|侧边对话)$/i.test(text(el)));
+    const sideChats=buttons.findIndex(el=>named(el,/^(?:side chats|侧边聊天|侧边对话)(?:\s*\(?\d+\)?)?$/i));
+    const section=buttons[sideChats];
+    if ((action==='history' || (action==='detail' && !path?.route && state.index!==path?.index)) &&
+        section?.getAttribute('aria-expanded')==='false' && typeof section.click==='function' && !section.disabled && state.expanding!==section && !isCall(section)) {
+      state.expanding=section;
+      section.click();
+      return wait('展开侧栏对话');
+    }
+    if (section?.getAttribute('aria-expanded')==='true') state.expanding=null;
     const chatButtons=new Set();
     if (sideChats>=0) {
       for (const el of buttons.slice(sideChats+1)) {
@@ -225,6 +233,7 @@
       }
       // Prefer message text: a changed page heading is not a new conversation body.
       const parts=messages.size?messages:fallback;
+      const messageIds=JSON.stringify([...messages.keys()].map(el=>el.getAttribute('data-message-id')).filter(Boolean));
       const body=[...parts.values()].join('\n');
       if (typeof path==='string') {
         if (location.pathname!==path) return wait('对话跳转未到达');
@@ -237,19 +246,22 @@
         const listRoot=list && location.pathname===list && document.querySelector('main,[role=main]');
         const saved=!route && state.viewports?.get(path.title);
         const candidates=buttons.filter(el=>{
-          if (el.disabled || el.closest('header,footer,[role=toolbar],[role=menu],[aria-haspopup]')) return false;
+          if (el.disabled || el.closest('header,footer,[role=toolbar],[role=menu],[aria-haspopup]:not([aria-haspopup=false])') || named(el,boundary) || el===section) return false;
           // Keep the pre-1.8.22 destructive-control check separate from title discovery.
           const actionLabels=[rowTitle(el),el.getAttribute('aria-label'),el.title,el.getAttribute('data-testid'),el.getAttribute('data-action')];
           if (actionLabels.some(label=>/^(?:delete|remove|rename|archive|logout|sign.out|clear|confirm|删除|清空|移除|归档|退出|确认|注销)(?:$|[\s_-]|对话|会话)/i.test(label?.trim()))) return false;
-          if (rowTitle(el)!==path.title) return false;
+          const normalize=s=>s?.replace(/\s+/g,' ').trim();
+          if (![rowTitle(el),el.getAttribute('aria-label'),el.title].some(s=>normalize(s)===normalize(path.title))) return false;
           const id=el.getAttribute('data-conversation-id')||el.getAttribute('data-chat-id');
           if (route) return route===el.getAttribute('data-href') || route===el.getAttribute('data-path') || (id && route==='/c/'+id);
           return chatButtons.has(el) || el.closest(sidebarSelector) ||
-            (listRoot && listRoot.contains(el)) || (saved?.el===el && saved.inList) ||
+            (listRoot && listRoot.contains(el)) || saved?.el===el ||
             named(el,/^(?:chat|conversation|thread|对话|会话|聊天)\s*[:：]/i) ||
             /^(?:chat|conversation|thread)[_-](?:row|item)/i.test(el.getAttribute('data-testid')||'');
         });
-        const item=anchor || (candidates.length===1 && candidates[0]);
+        const scoped=candidates.filter(el=>chatButtons.has(el));
+        const item=anchor || (candidates.includes(saved?.el) && saved.el) ||
+          (scoped.length===1 && scoped[0]) || (candidates.length===1 && candidates[0]);
         if (item && !anchor && isCall(item)) return {error:'跳过 Call 按钮'};
         if (!item && (!route || location.pathname!==route)) {
           // After leaving a list page its links may no longer be mounted.
@@ -267,7 +279,7 @@
           }
           // A remounted sidebar has a different scroll container. Keep the
           // offset in the native row as well, across full document changes.
-          const peer=buttons.find(el=>chatButtons.has(el) || el.closest(sidebarSelector));
+          const peer=chatButtons.values().next().value || section || buttons.find(el=>el.closest(sidebarSelector));
           const seed=listRoot ? buttons.find(el=>listRoot.contains(el)) : peer;
           const box=saved?.box?.isConnected ? saved.box : seed && scrollBox(seed);
           const top=saved?.top ?? path.top;
@@ -282,19 +294,19 @@
         const active=route ? location.pathname===route : item.matches('[aria-current=page],[aria-selected=true],[data-active=true]');
         // Preserve the baseline on a retry if the selection changed before the text.
         const retry=active && state.pendingTitle===path.title && state.pendingRoute===route;
-        if (!retry) state.previous=active?'':body;
+        if (!retry) { state.previous=active?'':body; state.previousIds=messageIds; }
         state.pendingTitle=path.title; state.pendingRoute=route;
         state.hadMessages=retry?state.hadMessages:messages.size>0;
         state.anchor=!!anchor;
         if (!active) { item.click(); return {...wait('已点击侧栏对话'),phase:'body'}; }
       }
-      if (!body || body===state.previous || (state.hadMessages && !messages.size) || busy ||
+      if (!body || (body===state.previous && (messageIds==='[]' || state.previousIds==='[]' || messageIds===state.previousIds)) || (state.hadMessages && !messages.size) || busy ||
           /^(?:loading|please wait|加载中|正在加载|请稍候)[.。…\s]*$/i.test(body) ||
           (typeof path!=='string' && state.anchor && location.pathname!==path.route)) {
         state.last=null; state.stable=0;
         return {...wait('等待新对话正文'),phase:'body'};
       }
-      if (!settle(body)) return {...wait('等待正文稳定'),phase:'settle'};
+      if (!settle([messageIds,body])) return {...wait('等待正文稳定'),phase:'settle'};
       state.pendingTitle=null;
       for (const value of parts.values()) state.rows.set(value,value);
       if (!state.scrolled && scroll(parts.keys().next().value,true)) {
@@ -305,7 +317,7 @@
     }
     const config = {
       spaces:[/^\/spaces\/?$/i,/^(?:spaces|my spaces|空间|我的空间)$/i],
-      tasks:[/^\/(?:settings\/)?(?:scheduled-tasks|schedules|automations|cron-jobs|tasks)\/?$/i,/^(?:scheduled tasks|tasks|schedules|automations|定时任务|计划任务|定時任務|任务)$/i],
+      tasks:[/^\/(?:settings\/)?(?:scheduled-tasks|schedules|automations|cron-jobs|tasks)\/?$/i,/^(?:all reminders|reminders|scheduled tasks|tasks|schedules|automations|定时任务|计划任务|定時任務|任务)$/i],
       history:[/^\/(?:history|chats|conversations|threads|side-chats)\/?$/i,/^(?:all chats|chats|history|conversations|chat history|对话|会话|聊天|所有对话|全部对话|对话历史|历史记录|对话列表)$/i]
     }[action];
     if (!config) return {error:'未知操作'};
@@ -365,10 +377,12 @@
     const nextTime=el=>el.getAttribute('data-next-run-at') || el.getAttribute('data-next-run') ||
       el.querySelector('[data-next-run-at]')?.getAttribute('data-next-run-at') ||
       el.querySelector('time[datetime]')?.getAttribute('datetime') || '';
+    const parsedButtons=new Set();
     if (action==='tasks') {
       const period=/\b(?:daily|every|weekly|monthly|yearly|hourly|weekdays?|weekends?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b|每(?:天|日|周|星期|月|年|小时|隔)|工作日|周期/i;
       const time=/\d{1,2}(?:[:：]\d{2}|\s*(?:am|pm)\b|点|時|时)/i;
       const direct=new Map();
+      let lastDirect;
       let countButton;
       for (const el of sequence) {
         const raw=(caption(el)||el.getAttribute('aria-label')||el.title||'').replace(/\s+/g,' ').trim();
@@ -381,16 +395,21 @@
           if (visible(el) && !el.disabled) countButton=el;
           continue;
         }
-        if (!period.test(raw) || (!time.test(raw) && !nextTime(el) && !/\n/.test(caption(el)))) continue;
+        const once=state.preview && !state.originalButtons.has(text(el)) &&
+          (nextTime(el) || (time.test(raw) && /\b(?:today|tomorrow|next run)\b|今天|明天|下次运行/i.test(raw)));
+        if (!once && (!period.test(raw) || (!time.test(raw) && !nextTime(el) && !/\n/.test(caption(el))))) continue;
         const split=start>0 ? start : period.test(raw) ? raw.search(time) : -1;
         const title=split<0 ? raw : raw.slice(0,split).replace(/[\s·|,–—-]+$/,'');
         const schedule=split<0 ? '' : raw.slice(split);
         const id=el.getAttribute('data-task-id') || raw;
+        if (state.opened && !visible(el)) continue;
         direct.set(id,{id,title:title||raw,schedule,nextRunAt:nextTime(el)});
+        parsedButtons.add(el);
+        lastDirect=el;
       }
       const entry=buttons.find(el=>named(el,viewTasks) && !el.disabled) || countButton;
-      const expected=Number(countButton && (caption(countButton)||text(countButton)).match(/\d+/)?.[0]);
-      const partial=!direct.size || expected>direct.size || (entry && !countButton);
+      const expected=Number((text(countButton)||text(entry)).match(/\d+/)?.[0]);
+      const partial=!direct.size || expected>direct.size || (entry && entry!==countButton);
       if (!state.opened && partial && entry && !heading && !route.test(location.pathname) &&
           typeof entry.click==='function' && !isCall(entry)) {
         state.opened=Date.now();
@@ -399,6 +418,14 @@
         state.expected=expected;
         entry.click();
         return wait('打开定时任务');
+      }
+      // A reminder panel can update in place without a route, dialog or heading.
+      // Keep the preview separate until the expanded content actually changes.
+      if (state.preview && ([...direct.keys()].some(id=>!state.preview.has(id)) ||
+          (direct.size && (heading || route.test(location.pathname))))) state.expanded=true;
+      if (state.expanded) {
+        for (const [id,row] of direct) state.rows.set(id,row);
+        if (lastDirect && scroll(lastDirect)) { state.stable=0; return wait('加载更多提醒'); }
       }
       if (!state.opened && !heading && !route.test(location.pathname) && direct.size &&
           !all('[data-task-id],[data-testid*=task-row]').some(visible)) {
@@ -487,20 +514,21 @@
     const titles=new Set([...state.rows.values()].map(r=>r.title));
     for (const el of buttons) {
       const [title,...rest]=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
-      if (!title || taskCount.test(title) || named(el,boundary) || named(el,viewTasks) || title.length>180 || skip.test(title) || /^(?:spaces?|chats?|history|conversations?|tasks?|scheduled tasks|my spaces|all chats|scheduled tasks|schedules|automations|空间|我的空间|对话|聊天|会话|所有对话|全部对话|对话列表|任务|定时任务|计划任务|历史记录)$/i.test(title) || matches(el)) continue;
+      if (el===section || !title || taskCount.test(title) || named(el,boundary) || named(el,viewTasks) || title.length>180 || skip.test(title) || /^(?:spaces?|chats?|history|conversations?|tasks?|scheduled tasks|my spaces|all chats|scheduled tasks|schedules|automations|空间|我的空间|对话|聊天|会话|所有对话|全部对话|对话列表|任务|定时任务|计划任务|历史记录)$/i.test(title) || matches(el)) continue;
       const attr=name=>el.getAttribute(name);
       const path=attr('data-href') || attr('data-path') || '';
       const validPath=action==='tasks'?false:action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(path):/^\/(?:c|chats?|side-chat|threads?|conversations?|session)\/[\w-]+\/?$/.test(path);
       const id=action==='spaces'?attr('data-space-id'):action==='tasks'?attr('data-task-id'):attr('data-conversation-id')||attr('data-chat-id');
       const marked=id || kind.test(title) || kind.test(attr('aria-label')||'') || kind.test(attr('data-testid')||'');
       if (action==='spaces' && !route.test(location.pathname) && !heading && !marked && !validPath) continue;
+      if (action==='tasks' && state.expanded && parsedButtons.has(el)) continue;
       if (action==='tasks' && !id && state.originalButtons?.has(text(el)) && !(dialog && dialog.contains(el))) continue;
       if (action==='tasks' && dialog && !dialog.contains(el)) continue;
       if (action==='tasks' && !id && !dialog && el.closest(sidebarSelector) && !marked && !rest.length) continue;
       if (action==='history' && (scheduled.test(text(el)) || (!validPath && !id && isCall(el)))) continue;
       if (action==='history' && sidebar && sideChats>=0 && !chatButtons.has(el) && !validPath && !id) continue;
       if (!marked && !validPath) {
-        if (action==='tasks' && !heading && !route.test(location.pathname) && !state.opened) continue;
+        if (action==='tasks' && !heading && !route.test(location.pathname) && (!state.opened || (!dialog && !rest.length && !nextTime(el)))) continue;
         if (sidebar ? !el.closest(sidebarSelector) && !chatButtons.has(el) : !scope.contains(el)) continue;
         if (el.closest('header,footer,[role=toolbar]') || /^(?:space|chat|conversation|task)\b|^(?:空间|对话|任务)/i.test(title)) continue;
       }
@@ -536,7 +564,7 @@
     if (action==='tasks') {
       // Accumulate virtualized rows before settling; keep a partial preview
       // only when the expanded list yielded nothing.
-      if (last && (dialog || heading || route.test(location.pathname)) && scroll(last)) {
+      if (last && (dialog || heading || state.opened || route.test(location.pathname)) && scroll(last)) {
         state.stable=0;
         return wait('加载更多任务');
       }

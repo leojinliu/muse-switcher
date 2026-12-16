@@ -2499,3 +2499,18 @@ code {
 /* Keep native scrolling and keyboard access on both axes. */
 * { scrollbar-width: none !important; }
 *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+
+.task-table {
+  width: 100%;
+  table-layout: fixed;
+  text-align: left;
+  border-spacing: clamp(2px, 1vw, 12px) 9px;
+}
+.task-table th:first-child { width: 16%; }
+.task-table th:last-child { width: 27%; }
+.task-table :is(th, td, .btn) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.task-table .btn { max-width: 100%; height: auto; min-width: 0; }

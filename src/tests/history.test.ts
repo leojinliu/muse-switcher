@@ -380,3 +380,40 @@ test('title-only list rows survive document navigation and a remounted scroll bo
   assert.equal(read().phase,'body');
   assert.equal(clicks,1);
 });
+
+test('All reminders expands in place on five profiles without a route or dialog',()=>{
+  for (let n=1;n<=5;n++) {
+    const v=view('/');
+    let clicks=0;
+    const buttons=[element('Main chat'),element('Side chats'),element('Work'),
+      {...element('All reminders (3)'),click:()=>{
+        clicks++;
+        buttons.push(element(`Report ${n} Weekly 18:00`),element('Dentist Tomorrow 09:00'));
+      }},element('Backup Daily 08:00'),element('Questions')];
+    Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
+    for(let i=0;i<4;i++) v.poll('tasks');
+    const reply=v.poll('tasks');
+    assert.equal(clicks,1);
+    assert.equal(reply.warning,'');
+    assert.deepEqual(Array.from(reply.data,(r:any)=>r.title),['Backup',`Report ${n}`,'Dentist Tomorrow 09:00']);
+  }
+});
+
+test('reopen collapsed Side chats and resolve a remounted row by accessible title on the home route',()=>{
+  const v=view('/');
+  let expanded=false, clicks=0;
+  const section={...element('Side chats'),getAttribute:(k:string)=>k==='aria-expanded'?String(expanded):null,click:()=>{expanded=true;}};
+  const message=()=>({...element('same text'),getAttribute:(k:string)=>k==='data-message-id'?String(clicks):null});
+  const row=()=>({...element('Work'),matches:()=>false,click:()=>{ clicks++; }});
+  const buttons=[element('Main chat'),section,row(),element('All reminders'),element('Questions'),element('Other')];
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s==='[data-message-id]'?[message()]:[]});
+  for(let i=0;i<4;i++) v.poll('history');
+  assert.deepEqual(Array.from(v.poll('history').data,(r:any)=>r.title),['Work']);
+  assert.equal(expanded,true);
+  buttons[2]={...row(),innerText:'Work · 1',getAttribute:(k:string)=>k==='aria-label'?'Work':null};
+  const poll=()=>v.poll('detail',{index:'0:0',title:'Work',route:''} as any);
+  assert.equal(poll().phase,'body');
+  poll(); poll();
+  assert.equal(poll().data,'same text');
+  assert.equal(clicks,1);
+});

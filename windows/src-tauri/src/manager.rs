@@ -1088,9 +1088,53 @@ impl AppManager {
     .initialization_script(r#"(() => {
       if (!/(^|\.)muse\.ai$/i.test(location.hostname)) return;
       const hide = () => {
-        const style = document.createElement('style');
-        style.textContent = '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
-        (document.head || document.documentElement).append(style);
+        const seen = new WeakMap();
+        const css = '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
+        // Target the actual overflow element, not its layout wrapper. Preserve scrolling.
+        function suppress(el) {
+          if (!el?.style) return;
+          if (el === document.scrollingElement || el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) {
+            const style = getComputedStyle(el);
+            if (el === document.scrollingElement || /auto|scroll|overlay/.test(style.overflowX+' '+style.overflowY)) {
+              if (el.style.scrollbarWidth !== 'none' || !el.style.getPropertyPriority('scrollbar-width'))
+                el.style.setProperty('scrollbar-width','none','important');
+            }
+          }
+        }
+        function watch(root) {
+          if (seen.has(root)) return;
+          const style = document.createElement('style');
+          style.textContent = css;
+          seen.set(root,style);
+          const attach = () => (root.head || root.documentElement || root).append(style);
+          attach();
+          root.addEventListener('scroll',e=>suppress(e.target===document ? document.scrollingElement : e.target),true);
+          const visit = el => {
+            if (el.shadowRoot) watch(el.shadowRoot);
+            suppress(el);
+          };
+          const pending = new Set(), added = new Set();
+          let timer;
+          new MutationObserver(records=>{
+            if (!style.isConnected && (root===document || root.host.isConnected)) attach();
+            for (const r of records) {
+              for (const node of r.addedNodes) if (node.nodeType===1) added.add(node);
+              for (let el=r.target; el; el=el.parentElement) pending.add(el);
+            }
+            if (!timer) timer=setTimeout(()=>{
+              timer=null;
+              for (const el of added) if (el.isConnected) {
+                pending.add(el);
+                el.querySelectorAll('*').forEach(child=>pending.add(child));
+              }
+              added.clear();
+              for (const el of pending) if (el.isConnected) visit(el);
+              pending.clear();
+            },150);
+          }).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style']});
+          root.querySelectorAll('*').forEach(visit);
+        }
+        watch(document);
       };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hide, {once:true});
       else hide();
