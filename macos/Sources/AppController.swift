@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
 
-private let SIDEBAR_WIDTH: CGFloat = 284
+// Must match --sidebar-w in src/renderer/styles.css (330 since v1.8.34).
+private let SIDEBAR_WIDTH: CGFloat = 330
 private let TOP_BAR_HEIGHT: CGFloat = 44
 private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 44 // 44px main subbar
 private let MAX_WARM_VIEWS = 8
