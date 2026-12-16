@@ -321,22 +321,34 @@
   }
   async function exportSpace(get) {
     check(/^[\w-]{1,128}$/.test(exportSlug));
-    // muse-cli sends only x-request-id (no x-app-id/accept); try that first,
-    // then the legacy header set, then the cvm render route.
+    // Static Spaces export standalone; server-backed (dynamic) Spaces
+    // return HTTP 400 "can't be exported" — their only render source is
+    // the cvm shell, whose bundles/actions then flow through the proxy.
+    // Every try is noted (path/status/bytes) so debug.log shows which
+    // route served or failed instead of a silent white screen.
     const tries=[
-      ['/spaces/'+exportSlug+'/export.html',{raw:true,cli:true,wantError:true}],
-      ['/spaces/'+exportSlug+'/export.html',{raw:true,accept:'text/html',wantError:true}],
-      ['/spaces/cvm/'+exportSlug+'/',{raw:true,cli:true,wantError:true}],
+      ['/spaces/'+exportSlug+'/export.html',{raw:true,cli:true,wantError:true},'export'],
+      ['/spaces/cvm/'+exportSlug+'/',{raw:true,cli:true,wantError:true},'cvm'],
+      ['/spaces/'+exportSlug+'/export.html',{raw:true,accept:'text/html',wantError:true},'export'],
+      ['/spaces/v2/'+exportSlug+'/',{raw:true,cli:true,wantError:true},'v2'],
     ];
-    for(const [path,opts] of tries) {
+    for(const [path,opts,kind] of tries) {
       const raw=await get(path,null,opts);
       if(raw && raw.length && !raw.errorBody) {
-        result.html=new TextDecoder('utf-8',{fatal:false}).decode(raw);
-        if(/</.test(result.html)) { result.bytes=raw.length; result.stage='export.html 完成'; return; }
+        const html=new TextDecoder('utf-8',{fatal:false}).decode(raw);
+        if(/<(!doctype|html|head|body|script|div)[\s>]/i.test(html)) {
+          result.html=html; result.bytes=raw.length;
+          result.stage=kind+' shell 完成';
+          result.notes.push(path+' OK '+raw.length+'B');
+          return;
+        }
+        result.notes.push(path+' 非HTML '+raw.length+'B: '+html.replace(/\s+/g,' ').slice(0,120));
+        continue;
       }
-      if(raw?.errorBody) result.notes.push(path+' HTTP '+raw.status+': '+raw.errorBody.replace(/\s+/g,' ').slice(0,200));
+      result.notes.push(path+' HTTP '+(raw?.status??'?')+': '+
+        String(raw?.errorBody||'空响应').replace(/\s+/g,' ').slice(0,200));
     }
-    result.error='export 失败：'+(result.notes.join('；')||result.stage);
+    result.error='Space 拉取失败（export/cvm 均未返回页面）：'+result.notes.join('；');
     throw Error();
   }
   // Space data channel: only this Space's cvm/api routes may be proxied.
