@@ -39,6 +39,7 @@
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --topbar-h: 44px;
   --subbar-h: 44px;
+  /* Native stage offset mirrors this: SIDEBAR_WIDTH in manager.rs / AppController.swift. Change together. */
   --sidebar-w: 330px;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   font-size: 13.5px;
