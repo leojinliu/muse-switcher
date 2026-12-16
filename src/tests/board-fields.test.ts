@@ -29,3 +29,10 @@ test('next run sorts within a board without mutating cache; unknowns and ties st
   assert.deepEqual(orderedTasks(rows,now).map(r=>rows.indexOf(r)),[3,4,7,2,6,1,0,5]);
   assert.deepEqual(rows.map(r=>r.nextRun),values);
 });
+
+import { taskLabel } from '../shared/board-fields';
+test('task detail preserves hyphens in title and extra separators in details',()=>{
+  assert.deepEqual(taskLabel('Wi-Fi - check - 2026-01-02'),{title:'Wi-Fi',detail:'check - 2026-01-02'});
+  assert.deepEqual(taskLabel('Wi-Fi','check'),{title:'Wi-Fi',detail:'check'});
+  assert.deepEqual(taskLabel('Wi-Fi'),{title:'Wi-Fi',detail:''});
+});

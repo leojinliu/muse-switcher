@@ -2,7 +2,7 @@ import { isSpaceNoise, taskFields, orderedTasks } from '../shared/board-fields';
 import { historyRequest } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
-export type BoardItem = ScheduledTaskItem & { path?:string; icon?:string; nextRun?:string; nextStamp?:number };
+export type BoardItem = ScheduledTaskItem & { detail?:string; path?:string; icon?:string; nextRun?:string; nextStamp?:number };
 
 function taskTime(r:Record<string,any>) {
   const raw = r.schedule ?? r.cron ?? r.recurrence ?? '';
@@ -36,6 +36,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
       seen.add(key);
       items.push({id:key, accountId:a.id,accountAlias:a.alias,path,nextStamp,
         ...(spaces ? {title:title||key,schedule,nextRun} : taskFields(title||key,schedule,nextRun)),
+        detail:spaces ? undefined : String(r.detail || (r.description !== title && r.description) || ""),
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
         status:String(r.status ?? r.state ?? '')});
     }
@@ -64,7 +65,7 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
     }
     const rows=memory.get(key)||[];
     for (const row of spaces ? rows : orderedTasks(rows)) items.push({...row,accountAlias:a.alias});
-    if (failures.has(key)) warnings.push(`${a.alias} · ${failures.get(key)}${rows.length?' · 显示上次结果':''}`);
+    if (failures.has(key) && (!spaces || rows.length)) warnings.push(`${a.alias} · ${failures.get(key)}${rows.length?' · 显示上次结果':''}`);
   }
   return {items,warnings};
 }

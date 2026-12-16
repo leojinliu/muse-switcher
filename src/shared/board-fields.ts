@@ -57,3 +57,10 @@ export function orderedTasks<T extends {nextRun?:string; nextStamp?:number; sche
   }
   return rows.map(row=>({row,time:key(row)})).sort((a,b)=>a.time-b.time).map(x=>x.row);
 }
+
+// Preserve hyphenated words, dates and any further separators in the detail.
+export function taskLabel(title:string, detail='') {
+  const parts = /^(.+?)(?:\s+[-–—·|]\s+|[\r\n]+)([\s\S]+)$/.exec(title.trim());
+  if (detail.trim()) return {title:parts?.[2]===detail.trim() ? parts[1] : title, detail:detail.trim()};
+  return parts ? {title:parts[1].trim(), detail:parts[2].trim()} : {title,detail:''};
+}

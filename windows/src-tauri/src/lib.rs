@@ -1,3 +1,4 @@
+mod nas_search;
 mod four_way;
 mod crypto_backup;
 mod group_engine;
@@ -26,6 +27,11 @@ async fn muse_dispatch(
 ) -> Result<Value, String> {
   if webview.label() != "manager" {
     return Err("仅主管理视图可调用本地桥接".into());
+  }
+  if method == "nasSearch" {
+    let request = args.into_iter().next().unwrap_or_default();
+    return tokio::task::spawn_blocking(move || nas_search::search(request)).await
+      .map_err(|e| e.to_string())?;
   }
   if method == "desktopNotice" {
     use tauri_plugin_notification::NotificationExt;

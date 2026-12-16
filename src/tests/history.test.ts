@@ -485,3 +485,10 @@ test('home sidebar task cards without a dialog retain direct reminder previews',
   for(let i=0;i<3;i++) v.poll('tasks');
   assert.deepEqual(Array.from(v.poll('tasks').data||[],(r:any)=>r.title).sort(),['Backup','Report']);
 });
+
+test('multiline reminder keeps its detail separate from its schedule',()=>{
+  const v=view('/tasks',[],[element('Report\nInclude charts\nDaily 09:00')]);
+  for(let i=0;i<4;i++) v.poll('tasks');
+  const row=v.poll('tasks').data[0];
+  assert.deepEqual([row.title,row.detail,row.schedule],['Report','Include charts','Daily 09:00']);
+});

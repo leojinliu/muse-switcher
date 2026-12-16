@@ -1686,7 +1686,8 @@ impl AppManager {
       "museHistory" => {
         let id = arg0["id"].as_str().ok_or("缺少账号")?;
         let action = arg0["action"].as_str().ok_or("缺少操作")?;
-        if matches!(action, "history" | "spaces" | "tasks") {
+        if matches!(action, "history" | "detail") { return Err("聊天页面索引已关闭".into()); }
+        if matches!(action, "spaces" | "tasks") {
           return self.scan_account(app, id, action, &arg0).await;
         }
         let label = self.ensure_account_view(app, id, false).await?;

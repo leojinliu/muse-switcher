@@ -1,4 +1,4 @@
-import { orderedAccounts } from '../shared/board-fields';
+import { orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
 import { cachedBoard, refreshBoard, scanBoard, type BoardItem } from './boards';
@@ -66,7 +66,7 @@ let toastTimer: number | null = null;
 
 // Local UI state
 let sidebarCollapsed = false;
-const universal = createSearch(api, esc, render);
+const universal = createSearch(esc, render);
 let accountSearch = "";
 let selectedAccountTag = "";
 let skillsTab: "skills" | "plugins" | "sync_hub" = "skills";
@@ -231,10 +231,10 @@ function avatarStyleFor(acc: MuseAccountRecord): string {
 
 function resetSuffix(d:MuseAccountRecord['quotaDetail']) {
   const days = Math.ceil(((d?.freeResetMs || 0)-Date.now())/86400000);
-  if (days>0) return `  Reset in ${days} days`;
+  if (days>0) return `  Reset ${days} days`;
   if (!d || d.freeResetMs || !/\bfree\b|免费/i.test(d.planLabel)) return '';
   const match = d.planSubtext?.match(/(?:resets? in\s*|还有)?(\d+)\s*(?:days?\b|天后重置)/i);
-  return match ? `  Reset in ${match[1]} days` : '';
+  return match ? `  Reset ${match[1]} days` : '';
 }
 
 type ModalState =
@@ -968,11 +968,10 @@ function renderSidebar(): string {
         <div class="sidebar-top">
           <div class="search-box">
             <span class="search-box-ico">${ICO.search}</span>
-            <input class="search-input" id="account-search-input" ${isWinPlatform() ? 'type="search" placeholder="Universal Search ↵" title="回车搜索本地历史或已加载页面 · Esc 清除"' : 'placeholder="筛选账号 / 邮箱 / 标签…"'} value="${esc(accountSearch)}" />
+            <input class="search-input" id="account-search-input" ${isWinPlatform() ? 'type="search" placeholder="Universal Search ↵" title="回车搜索 NAS 聊天备份 · Esc 清除"' : 'placeholder="筛选账号 / 邮箱 / 标签…"'} value="${esc(accountSearch)}" />
           </div>
           <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
-        ${isWinPlatform() ? universal.controls() : ""}
         ${tagBarHtml}
         ${pendingAuthBanner}
         ${noticeHtml}
@@ -1757,6 +1756,7 @@ function renderSettingsStage(): string {
             </div>
           </div>
           ${isWinPlatform() ? '<div id="bridge-settings"></div>' : ''}
+          ${isWinPlatform() ? universal.settings() : ""}
           ${noticeHtml}
 
           <div class="panel-card">
@@ -2500,11 +2500,15 @@ function renderModal(): string {
   if (modal.kind === "tasks") {
     const spaces = modal.spaces;
     const items = modal.items;
+    const taskName = (it:BoardItem) => {
+      const {title,detail} = taskLabel(it.title,it.detail);
+      return esc(title) + (detail ? ` - <small class="task-detail">${esc(detail)}</small>` : '');
+    };
     const startsGroup = (i:number) => i > 0 && items[i-1].accountId !== items[i].accountId;
     const rows = !spaces && modal.items.length ? `<table class="task-table">
       <thead><tr><th>${bi('账号','Account')}</th><th>${bi('任务名','Task')}</th><th>${bi('周期','Schedule')}</th><th>${bi('下次时间','Next run')}</th></tr></thead>
       <tbody>${items.map((it,i)=>`<tr class="${startsGroup(i)?'group-start':''}"><td><button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${esc(it.accountAlias)}</button></td>
-        <td>${esc(it.title)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'—')}</td></tr>`).join('')}</tbody></table>` : modal.items
+        <td>${taskName(it)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'—')}</td></tr>`).join('')}</tbody></table>` : modal.items
       .map(
         (it,i) => `
           ${startsGroup(i)?'<hr class="muse-divider">':''}
@@ -3043,7 +3047,7 @@ function bindEvents(): void {
     void runAction(() => api.checkForUpdates(false));
   });
 
-  if (snapshot && isWinPlatform()) universal.bind(snapshot);
+  if (snapshot && isWinPlatform()) universal.bind();
   else document.getElementById("account-search-input")?.addEventListener("input", (e) => {
     accountSearch = (e.target as HTMLInputElement).value;
     render();

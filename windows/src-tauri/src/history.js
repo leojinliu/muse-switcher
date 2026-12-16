@@ -404,6 +404,8 @@
       }
       return [...rows.values()];
     }
+    const period=/\b(?:daily|every|weekly|monthly|yearly|hourly|weekdays?|weekends?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b|每(?:天|日|周|星期|月|年|小时|隔)|工作日|周期/i;
+    const time=/\d{1,2}(?:[:：]\d{2}|\s*(?:am|pm)\b|点|時|时)/i;
     if (action==='tasks') {
       // Keep a bounded partial result if scrolling or a busy marker never settles.
       state.taskStart ??= Date.now();
@@ -411,8 +413,6 @@
         const data=taskRows();
         if (data.length) return {data,warning:'任务列表未稳定，保留已读取条目'};
       }
-      const period=/\b(?:daily|every|weekly|monthly|yearly|hourly|weekdays?|weekends?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b|每(?:天|日|周|星期|月|年|小时|隔)|工作日|周期/i;
-      const time=/\d{1,2}(?:[:：]\d{2}|\s*(?:am|pm)\b|点|時|时)/i;
       const direct=new Map();
       let lastDirect;
       let countButton;
@@ -435,7 +435,10 @@
         const schedule=split<0 ? '' : raw.slice(split);
         const id=el.getAttribute('data-task-id') || raw;
         if (state.opened && !visible(el)) continue;
-        direct.set(id,{id,title:title||raw,schedule,nextRunAt:nextTime(el)});
+        const lines=caption(el).split(/\n+/).map(s=>s.trim()).filter(Boolean);
+        const first=lines[0];
+        const detail=lines.length>1 && title.startsWith(first+' ') ? title.slice(first.length).trim().replace(/^[-–—·|]\s*/, '') : '';
+        direct.set(id,{id,title:detail?first:title||raw,detail,schedule,nextRunAt:nextTime(el)});
         parsedButtons.add(el);
         lastDirect=el;
       }
@@ -527,10 +530,12 @@
         const status=rest.find(s=>/^(active|paused|disabled|enabled|completed|已启用|已暂停|暂停|已完成|运行中)$/i.test(s));
         const fields=rest.filter(s=>s!==status);
         const nextRunAt=nextTime(el) || (fields.length===2 && /^(?:today|tomorrow|in \d+|今天|明天|\d{4}[-/年]|\d{1,2}月)/i.test(fields[1]) ? fields.pop() : '');
+        const periodIndex=fields.findIndex(s=>period.test(s) || time.test(s));
+        const detail=periodIndex>0 ? fields.splice(0,periodIndex).join(' · ') : '';
         const schedule=fields.join(' · ');
         if (!schedule && !taskId) continue;
         const id=taskId || [...state.rows.values()].find(r=>r.title===title)?.id || title+' '+schedule;
-        state.rows.set(id,{id,title,status,schedule,nextRunAt}); last=el;
+        state.rows.set(id,{id,title,detail,status,schedule,nextRunAt}); last=el;
       }
     } else if (!board) {
       for (const a of links) {

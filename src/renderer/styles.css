@@ -2513,3 +2513,9 @@ code {
 .universal-results section + section, .account-list .acc-card + .acc-card {
   border-top: 1px solid var(--border-strong);
 }
+
+.modal-body.board-scroll { min-height: 0; scrollbar-width: auto !important; scrollbar-gutter: stable; }
+.board-scroll::-webkit-scrollbar { display: block !important; width: 10px !important; }
+.board-scroll::-webkit-scrollbar-thumb { background: var(--text-sub); border-radius: 6px; }
+.task-detail { font-size: .85em; color: var(--text-sub); }
+.nas-hit { padding: 6px; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
