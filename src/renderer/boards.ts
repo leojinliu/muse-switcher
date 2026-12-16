@@ -172,7 +172,8 @@ export async function spaceProxy(a:MuseAccountRecord, slug:string, path:string, 
   if (!r || !Number.isInteger(r.status)) throw new Error(r?.error || r?.stage || 'Space 数据通道无响应');
   return {status:r.status, text:String(r.text||'')};
 }
-export type MailboxResult = {address:string; threads:{subject:string;from:string;date:string;count:number;snippet:string}[]};
+export type MailboxResult = {address:string; threads:{id:string;subject:string;from:string;date:string;count:number;snippet:string}[]};
+export type EmailThreadResult = {subject:string; messages:{from:string;to:string;subject:string;date:string;body:string}[]};
 export async function fetchMailbox(a:MuseAccountRecord):Promise<MailboxResult> {
   let timer:ReturnType<typeof setTimeout>|undefined;
   try {
@@ -183,6 +184,18 @@ export async function fetchMailbox(a:MuseAccountRecord):Promise<MailboxResult> {
     if (r?.error) throw new Error(r.error);
     if (!r?.mailbox && !r?.threads) throw new Error(r?.stage || '邮箱无响应');
     return {address:String(r.mailbox?.address||''), threads:Array.isArray(r.threads)?r.threads:[]};
+  } finally { clearTimeout(timer); }
+}
+export async function fetchEmailThread(a:MuseAccountRecord, threadId:string):Promise<EmailThreadResult> {
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    const r=await Promise.race([
+      invoke<any>('museHistory',{id:a.id,action:'emailThread',threadId}),
+      new Promise<any>(resolve=>{ timer=setTimeout(()=>resolve({error:'线程读取超时（40 秒）'}),40000); })
+    ]);
+    if (r?.error) throw new Error(r.error);
+    if (!Array.isArray(r?.messages)) throw new Error(r?.stage || '线程无响应');
+    return {subject:String(r.subject||''), messages:r.messages};
   } finally { clearTimeout(timer); }
 }
 export type NotifySession = {id:string; updated:number; unread:number; title:string};

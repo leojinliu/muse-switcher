@@ -7,12 +7,15 @@
   const exportSlug = typeof window.__spaceExportSlug==='string' ? window.__spaceExportSlug : '';
   const proxyReq = window.__spaceProxy && typeof window.__spaceProxy==='object' ? window.__spaceProxy : null;
   const mailboxMode = window.__mailboxProbe===true;
+  const emailThreadId = typeof window.__emailThreadId==='string' ? window.__emailThreadId : '';
   const notifyMode = window.__notifyProbe===true;
   const subscribeMode = window.__notifySubscribe===true;
   if (exportSlug) {
     if (window.__spaceExportProbe) return window.__spaceExportProbe;
   } else if (proxyReq) {
     if (window.__spaceProxyProbe) return window.__spaceProxyProbe;
+  } else if (emailThreadId) {
+    if (window.__emailThreadResult) return window.__emailThreadResult;
   } else if (mailboxMode) {
     if (window.__mailboxResult) return window.__mailboxResult;
   } else if (subscribeMode) {
@@ -24,6 +27,8 @@
     ? window.__spaceExportProbe = {waiting:true, stage:'session', html:'', bytes:0, notes:[]}
     : proxyReq
     ? window.__spaceProxyProbe = {waiting:true, stage:'session', status:0, text:'', notes:[]}
+    : emailThreadId
+    ? window.__emailThreadResult = {waiting:true, stage:'session', subject:'', messages:[], notes:[]}
     : mailboxMode
     ? window.__mailboxResult = {waiting:true, stage:'session', mailbox:null, threads:[], notes:[]}
     : subscribeMode
@@ -340,7 +345,8 @@
     const method=/^(GET|POST|PUT|PATCH|DELETE)$/.test(proxyReq.method||'')?proxyReq.method:'GET';
     check(/^[\w-]{1,128}$/.test(slug));
     check(path.startsWith('/spaces/cvm/'+slug+'/') || path.startsWith('/api/spaces/') ||
-          path.startsWith('/spaces/'+slug+'/') || path.startsWith('/assets/'));
+          path.startsWith('/spaces/'+slug+'/') || path.startsWith('/spaces/v2/'+slug+'/') ||
+          path.startsWith('/assets/'));
     check(!path.includes('..') && path.length<=2048);
     const body = typeof proxyReq.body==='string' && proxyReq.body.length<=262144 ? proxyReq.body : null;
     const r=await get(path, method==='GET'?null:body, {method,cli:true,wantText:true,raw:true,
@@ -371,13 +377,35 @@
     result.notes.push('threads keys '+(tu&&typeof tu==='object'&&!Array.isArray(tu)?Object.keys(tu).slice(0,12).join(','):'array')+' rows '+(Array.isArray(rows)?rows.length:-1));
     if(Array.isArray(rows)) for(const row of rows.slice(0,50)) {
       const last=row?.last_message||{};
-      result.threads.push({subject:text(row?.subject||last.subject)||'(无主题)',
+      result.threads.push({id:text(row?.id||row?.thread_id),
+        subject:text(row?.subject||last.subject)||'(无主题)',
         from:text(last.header_from_name||last.header_from||row?.from),
         date:text(last.date||last.created_at||row?.updated_at||row?.last_message_at),
         count:Number(row?.message_count)||0,
         snippet:text(last.snippet||last.extracted_text).slice(0,160)});
     }
     result.stage='mailbox 完成';
+  }
+  // One mail thread over the gateway (email.threads.get). The official
+  // inbox has no direct web route (/mail 404, /inbox unsupported), so the
+  // panel renders the thread itself; Reply/Forward stay in the account page.
+  async function emailThread(get) {
+    check(/^[\w-]{1,128}$/.test(emailThreadId));
+    const unwrap=r=>r?.result??r;
+    const th=await get('/api/email/threads/'+emailThreadId,null,{cli:true,wantError:true});
+    if(th?.errorBody) { result.error='线程读取失败 HTTP '+th.status+': '+th.errorBody.replace(/\s+/g,' ').slice(0,200); throw Error(); }
+    const tu=unwrap(th);
+    const rows=Array.isArray(tu)?tu:(tu?.messages??tu?.data??tu?.items??tu?.thread?.messages??[]);
+    result.subject=text(tu?.subject||tu?.thread?.subject);
+    result.notes.push('thread keys '+(tu&&typeof tu==='object'&&!Array.isArray(tu)?Object.keys(tu).slice(0,12).join(','):'array')+' rows '+(Array.isArray(rows)?rows.length:-1));
+    if(Array.isArray(rows)) for(const m of rows.slice(0,50)) {
+      result.messages.push({from:text(m?.header_from_name||m?.header_from||m?.from),
+        to:text(m?.header_to||m?.to), subject:text(m?.subject),
+        date:text(m?.date||m?.created_at||m?.sent_at),
+        body:String(m?.extracted_text||m?.text||m?.body_text||m?.body||m?.snippet||'').slice(0,8000)});
+    }
+    if(!result.subject && result.messages.length) result.subject=result.messages[0].subject;
+    result.stage='emailThread 完成';
   }
   // Notification poll: session list only, projected id/updated/unread/title.
   async function notifyProbe(get) {
@@ -451,6 +479,7 @@
       const get=client(channel);
       if(exportSlug) await exportSpace(get);
       else if(proxyReq) await proxySpace(get);
+      else if(emailThreadId) await emailThread(get);
       else if(mailboxMode) await mailbox(get);
       else if(notifyMode) await notifyProbe(get);
       else await probe(get);

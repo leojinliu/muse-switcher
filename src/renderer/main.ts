@@ -1,7 +1,7 @@
 import { orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
-import { probeBoards, cachedBoard, refreshBoard, scanBoard, fetchSpaceHtml, spaceProxy, fetchMailbox, fetchNotifySessions, type BoardItem } from './boards';
+import { probeBoards, cachedBoard, refreshBoard, scanBoard, fetchSpaceHtml, spaceProxy, fetchMailbox, fetchEmailThread, fetchNotifySessions, type BoardItem } from './boards';
 import { spaceSlug } from '../shared/board-fields';
 import { historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
@@ -70,7 +70,7 @@ function spaceShim(slug:string) {
       if(d&&d.__spaceProxyReply&&pending.has(d.id)){ pending.get(d.id)(d); pending.delete(d.id); } });
     const proxied=u=>{ try{ const url=new URL(u,location.href);
       return url.pathname.startsWith('/spaces/cvm/'+slug+'/')||url.pathname.startsWith('/api/spaces/')||
-             url.pathname.startsWith('/spaces/'+slug+'/'); }catch{ return false; } };
+             url.pathname.startsWith('/spaces/'+slug+'/')||url.pathname.startsWith('/spaces/v2/'+slug+'/'); }catch{ return false; } };
     const viaParent=(path,method,body,contentType)=>new Promise(resolve=>{
       const id=++seq; pending.set(id,resolve);
       parent.postMessage({__spaceProxy:true,id,slug,path,method,body:body||'',contentType:contentType||'application/json'},'*');
@@ -87,6 +87,7 @@ function spaceShim(slug:string) {
       if(/^https?:\/\//i.test(href)) { e.preventDefault(); openExt(href); }
     },true);
     window.open=(url)=>{ if(url) openExt(String(url)); return null; };
+    let lastReq='';
     const origFetch=window.fetch.bind(window);
     window.fetch=async(input,init={})=>{
       const url=typeof input==='string'?input:input.url;
@@ -96,15 +97,54 @@ function spaceShim(slug:string) {
       }
       const u=new URL(url,location.href);
       const method=(init.method||(typeof input!=='string'&&input.method)||'GET').toUpperCase();
-      let body=''; try{ body=typeof init.body==='string'?init.body:init.body?String(init.body):''; }catch{}
-      const ct=(init.headers&&(init.headers['Content-Type']||init.headers['content-type']))||'application/json';
+      let body='';
+      try{ body=typeof init.body==='string'?init.body:init.body?String(init.body):''; }catch{}
+      if(!body && typeof input!=='string' && method!=='GET' && method!=='HEAD') {
+        try{ body=await input.clone().text(); }catch{}
+      }
+      let ct='application/json';
+      try{ const h=new Headers(init.headers||(typeof input!=='string'?input.headers:undefined));
+        ct=h.get('content-type')||ct; }catch{}
+      lastReq=method+' '+u.pathname;
       const r=await viaParent(u.pathname+u.search,method,body,ct);
+      lastReq+=' → '+r.status;
       if((r.status||200)>=400) showErr('数据接口 '+method+' '+u.pathname+' 返回 '+r.status+'：'+String(r.text||'').slice(0,160));
       return new Response(r.text,{status:r.status||200,headers:{'Content-Type':'application/json'}});
     };
+    // XHR (axios-style bundles) through the same proxy; non-proxied XHR
+    // keeps native behaviour.
+    const OrigXHR=window.XMLHttpRequest;
+    window.XMLHttpRequest=function(){
+      const xhr=new OrigXHR(); let method='GET',url='',async_=true,ct='application/json';
+      const origOpen=xhr.open.bind(xhr), origSend=xhr.send.bind(xhr),
+        origSet=xhr.setRequestHeader.bind(xhr);
+      xhr.open=(m,u,a=true,...rest)=>{ method=String(m).toUpperCase(); url=String(u); async_=a!==false;
+        if(!proxied(url)) return origOpen(m,u,a,...rest); };
+      xhr.setRequestHeader=(k,v)=>{ if(String(k).toLowerCase()==='content-type') ct=String(v);
+        if(!proxied(url)) return origSet(k,v); };
+      xhr.send=(body)=>{
+        if(!proxied(url)) return origSend(body);
+        const u=new URL(url,location.href);
+        lastReq=method+' '+u.pathname+' (XHR)';
+        viaParent(u.pathname+u.search,method,typeof body==='string'?body:body?String(body):'',ct)
+          .then(r=>{ lastReq+=' → '+r.status;
+            Object.defineProperty(xhr,'readyState',{value:4});
+            Object.defineProperty(xhr,'status',{value:r.status||200});
+            Object.defineProperty(xhr,'responseText',{value:r.text});
+            Object.defineProperty(xhr,'response',{value:r.text});
+            xhr.dispatchEvent(new Event('readystatechange'));
+            xhr.dispatchEvent(new Event('load')); xhr.dispatchEvent(new Event('loadend'));
+            if(typeof xhr.onreadystatechange==='function') xhr.onreadystatechange();
+            if(typeof xhr.onload==='function') xhr.onload();
+          }).catch(err=>{ showErr('XHR 数据请求失败：'+String(err?.message||err));
+            xhr.dispatchEvent(new Event('error'));
+            if(typeof xhr.onerror==='function') xhr.onerror(); });
+      };
+      return xhr;
+    };
     // v1.8.38: never silent-black. If nothing visible rendered in 4s, say so in-frame.
     setTimeout(()=>{ try{ const t=(document.body?.innerText||'').trim();
-      if(t.length<2) showErr('Space 页面已拉取但未渲染出内容（正文 '+t.length+' 字，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；'):'可能是数据接口未返回。')+'请截图此框。');
+      if(t.length<2) showErr('Space 页面已拉取但未渲染出内容（正文 '+t.length+' 字，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；'):'')+(lastReq?'最后数据请求：'+lastReq+'。':'无数据请求发出（bundle 可能未执行）。')+'请截图此框。');
     }catch{} },4000);
   })();</`+`script>`;
 }
@@ -127,29 +167,74 @@ let spaceZoom = [1,1.25,1.5].includes(Number(localStorage.getItem('spaceZoom')))
 // and stays white. Prefetch those subresources through the gateway proxy
 // and inline them before render. Caps keep a hostile Space bounded.
 async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string):Promise<string> {
-  const refs = [...html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)=["']([^"']+)["'][^>]*>/gi)].slice(0,16);
-  const jobs = refs.map(async ([tag,kind,ref]) => {
-    let path = '';
-    try {
-      const u = new URL(ref, `https://muse.ai/spaces/cvm/${slug}/`);
-      if (u.hostname !== 'muse.ai') return null;
-      if (!u.pathname.startsWith(`/spaces/cvm/${slug}/`) && !u.pathname.startsWith(`/spaces/${slug}/`)
-          && !u.pathname.startsWith('/assets/')) return null;
-      path = u.pathname + u.search;
-    } catch { return null; }
+  const budget = {left:24};
+  const fetchAsset = async (path:string):Promise<string|null> => {
+    if (budget.left-- <= 0) return null;
     try {
       const r = await spaceProxy(acc, slug, path, 'GET', '', 'application/json');
-      if (r.status !== 200 || !r.text || r.text.length > 2*1024*1024)
-        return {tag, fail:`${path} HTTP ${r.status}`};
-      const safe = r.text.replace(/<\/script/gi, '<\\/script');
-      return {tag, html: kind.toLowerCase()==='script' ? `<script>${safe}</`+'script>' : `<style>${safe}</style>`};
-    } catch (e) { return {tag, fail:`${path} ${e instanceof Error?e.message:e}`}; }
+      return r.status===200 && r.text && r.text.length<=2*1024*1024 ? r.text : null;
+    } catch { return null; }
+  };
+  const assetPath = (ref:string, base:string):string|null => {
+    try {
+      const u = new URL(ref, base);
+      if (u.hostname !== 'muse.ai') return null;
+      if (!u.pathname.startsWith(`/spaces/cvm/${slug}/`) && !u.pathname.startsWith(`/spaces/${slug}/`)
+          && !u.pathname.startsWith(`/spaces/v2/${slug}/`) && !u.pathname.startsWith('/assets/')) return null;
+      return u.pathname + u.search;
+    } catch { return null; }
+  };
+  // Module bundles import relative chunks; the sandboxed frame has no
+  // cookie/CORS path to them. Rewrite relative specifiers to data: URLs
+  // of recursively inlined chunks (bounded depth/count/size).
+  const inlineModule = async (code:string, base:string, depth:number):Promise<string> => {
+    if (depth > 3) return code;
+    const re = /(from\s*|import\s*\(\s*|import\s*)(["'])(\.{1,2}\/[^"']+)\2/g;
+    let out = '', last = 0, m:RegExpExecArray|null;
+    while ((m = re.exec(code))) {
+      const path = assetPath(m[3], base);
+      const chunk = path ? await fetchAsset(path) : null;
+      if (!chunk) continue;
+      const inner = await inlineModule(chunk, `https://muse.ai${path}`, depth+1);
+      const bytes = new TextEncoder().encode(inner); let bin = '';
+      for (let i=0;i<bytes.length;i+=8192) bin += String.fromCharCode(...bytes.subarray(i,i+8192));
+      const b64 = btoa(bin);
+      out += code.slice(last, m.index) + m[1] + m[2] + 'data:text/javascript;base64,' + b64 + m[2];
+      last = m.index + m[0].length;
+    }
+    return out + code.slice(last);
+  };
+  const base = `https://muse.ai/spaces/cvm/${slug}/`;
+  const refs = [...html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)=["']([^"']+)["'][^>]*>/gi)].slice(0,16);
+  const jobs = refs.map(async ([tag,kind,ref]) => {
+    const path = assetPath(ref, base);
+    if (!path) return null;
+    if (kind.toLowerCase()==='link') {
+      // Only stylesheets become <style>; modulepreload/preload of JS must
+      // not be inlined as CSS (garbage) nor left to fail without cookie.
+      if (!/rel=["']stylesheet["']/i.test(tag)) return {tag, html:''};
+      const css = await fetchAsset(path);
+      return css ? {tag, html:`<style>${css}</style>`} : {tag, fail:`${path} 拉取失败`};
+    }
+    const code = await fetchAsset(path);
+    if (!code) return {tag, fail:`${path} 拉取失败`};
+    const isModule = /type=["']module["']/i.test(tag) || /^\s*(import|export)\s/m.test(code);
+    const body = isModule ? await inlineModule(code, `https://muse.ai${path}`, 0) : code;
+    const safe = body.replace(/<\/script/gi, '<\\/script');
+    return {tag, html: isModule ? `<script type="module">${safe}</`+'script>' : `<script>${safe}</`+'script>'};
   });
   let out = html; const fails:string[] = [];
   for (const r of await Promise.all(jobs)) {
     if (!r) continue;
-    if (r.html) out = out.replace(r.tag, r.html);
+    if (r.html !== undefined) out = out.replace(r.tag, r.html);
     else if (r.fail) fails.push(r.fail);
+  }
+  // Inline module scripts importing relative chunks get the same rewrite.
+  const inlineMods = [...out.matchAll(/<script\b[^>]*type=["']module["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  for (const [tag,code] of inlineMods) {
+    if (!/from\s*["']\.|import\s*\(\s*["']\./.test(code)) continue;
+    const body = await inlineModule(code, base, 0);
+    out = out.replace(tag, `<script type="module">${body.replace(/<\/script/gi,'<\\/script')}</`+'script>');
   }
   if (fails.length) out = out.replace(/<head[^>]*>/i, h =>
     h + `<script>window.__spaceAssetFails=${JSON.stringify(fails)};</`+'script>');
@@ -157,7 +242,7 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
 }
 // Space cache: last inlined export per account+slug, shown instantly on
 // reopen while a fresh copy loads in the background for next time.
-const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v1:${accId}:${slug}`;
+const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v2:${accId}:${slug}`;
 function readSpaceCache(accId:string, slug:string):string {
   try { return localStorage.getItem(spaceCacheKey(accId,slug)) || ''; } catch { return ''; }
 }
@@ -552,7 +637,10 @@ type ModalState =
       loading?: boolean;
       error?: string;
       address?: string;
-      threads?: {subject:string;from:string;date:string;count:number;snippet:string}[];
+      threads?: {id:string;subject:string;from:string;date:string;count:number;snippet:string}[];
+      detail?: {subject:string;messages:{from:string;to:string;subject:string;date:string;body:string}[]};
+      detailLoading?: boolean;
+      detailError?: string;
     }
   | {
       kind: "command_palette";
@@ -2766,10 +2854,15 @@ function renderModal(): string {
 
   if (modal.kind === "mail_view") {
     const m = modal;
-    const rows = (m.threads||[]).map(t=>`<div class="panel-card" data-mail-open="1" style="padding:10px 12px;cursor:pointer" title="在账号页打开官方收件箱">
+    const rows = (m.threads||[]).map(t=>`<div class="panel-card" ${t.id?`data-mail-thread="${esc(t.id)}"`:''} style="padding:10px 12px;${t.id?'cursor:pointer':''}" title="查看线程">
       <div style="font-weight:600">${esc(t.subject)}</div>
       <div class="hint-text">${esc(t.from)}${t.date?' · '+esc(t.date):''}${t.count?' · '+t.count+' 封':''}</div>
       ${t.snippet?`<div class="hint-text">${esc(t.snippet)}</div>`:''}</div>`).join('');
+    const detail = m.detail ? `<div style="font-weight:600;margin-bottom:8px">${esc(m.detail.subject||'')}</div>` +
+      m.detail.messages.map(msg=>`<div class="panel-card" style="padding:10px 12px;margin-bottom:8px">
+        <div class="hint-text">${esc(msg.from)}${msg.to?' → '+esc(msg.to):''}${msg.date?' · '+esc(msg.date):''}</div>
+        ${msg.subject?`<div style="font-weight:600">${esc(msg.subject)}</div>`:''}
+        <div style="white-space:pre-wrap;word-break:break-word;margin-top:6px">${esc(msg.body)}</div></div>`).join('') : '';
     return `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box" style="width:min(760px,96vw)">
@@ -2778,9 +2871,12 @@ function renderModal(): string {
           <div class="modal-body board-scroll" style="max-height:62vh;overflow-y:auto">
             ${m.loading?'<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关读取邮箱…</div>':''}
             ${m.error?`<p class="hint-text">邮箱读取失败：${esc(m.error)}</p>`:''}
-            ${!m.loading && !m.error && !rows?'<p class="hint-text">收件箱是空的。</p>':rows}
+            ${m.detailLoading?'<div class="hint-text" style="padding:28px 0;text-align:center">正在读取线程…</div>'
+              : m.detailError?`<p class="hint-text">线程读取失败：${esc(m.detailError)}</p>`
+              : m.detail?detail
+              : !m.loading && !m.error && !rows?'<p class="hint-text">收件箱是空的。</p>':rows}
           </div>
-          <div class="modal-foot"><button class="btn" data-mail-open="1">在账号页打开官方收件箱</button><button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
+          <div class="modal-foot">${m.detail||m.detailLoading||m.detailError?'<button class="btn" data-mail-back="1">返回列表</button>':'<span class="hint-text">官方收件箱无直达路由，线程在此内嵌显示</span>'}<button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
         </div>
       </div>`;
   }
@@ -3529,17 +3625,28 @@ function bindEvents(): void {
     };
   });
 
-  document.querySelectorAll<HTMLElement>("[data-mail-open]").forEach((el) => {
+  document.querySelectorAll<HTMLElement>("[data-mail-thread]").forEach((el) => {
     el.onclick = () => {
       if (modal?.kind !== 'mail_view') return;
-      const accId = modal.accountId;
+      const view = modal, threadId = el.dataset.mailThread!;
+      const acc = snapshot?.accounts.find(a=>a.id===view.accountId);
+      view.detailLoading = true; view.detailError = undefined; view.detail = undefined; render();
       void (async () => {
-        await openModal(null);
-        await runAction(async () => {
-          await api.selectAccount(accId);
-          await historyRequest(accId,'/inbox',true);
-        });
+        try {
+          if (!acc) throw new Error('账号不存在');
+          const detail = await fetchEmailThread(acc, threadId);
+          if (modal === view) { view.detailLoading=false; view.detail=detail; render(); }
+        } catch (e) {
+          if (modal === view) { view.detailLoading=false;
+            view.detailError=e instanceof Error?e.message:String(e); render(); }
+        }
       })();
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-mail-back]").forEach((el) => {
+    el.onclick = () => {
+      if (modal?.kind !== 'mail_view') return;
+      modal.detail = undefined; modal.detailError = undefined; modal.detailLoading = false; render();
     };
   });
   document.querySelectorAll<HTMLElement>("[data-clear-account]").forEach((el) => {

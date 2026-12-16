@@ -801,7 +801,7 @@ impl AppManager {
     url.set_query(None);
     url.set_fragment(None);
     url.set_path("/");
-    let gateway_page = matches!(action, "gateway" | "spaceExport" | "spaceProxy" | "mailbox" | "notify");
+    let gateway_page = matches!(action, "gateway" | "spaceExport" | "spaceProxy" | "mailbox" | "emailThread" | "notify");
     if gateway_page {
       url = Url::parse("https://muse.ai/robots.txt").map_err(|_| "网关地址无效")?;
     }
@@ -860,6 +860,8 @@ impl AppManager {
         let ok_path = path.len() <= 2048 && !path.contains("..")
           && (path.starts_with(&format!("/spaces/cvm/{slug}/"))
             || path.starts_with("/api/spaces/")
+            || path.starts_with("/assets/")
+            || path.starts_with(&format!("/spaces/v2/{slug}/"))
             || path.starts_with(&format!("/spaces/{slug}/")));
         if !ok_slug || !ok_path {
           let _ = wv.close();
@@ -872,6 +874,15 @@ impl AppManager {
         format!("window.__spaceProxy={};{}", proxy, muse_scripts::BOARD_GATEWAY_JS)
       } else if action == "mailbox" {
         format!("window.__mailboxProbe=true;{}", muse_scripts::BOARD_GATEWAY_JS)
+      } else if action == "emailThread" {
+        // Only a validated thread id crosses into the page.
+        let tid = request["threadId"].as_str().unwrap_or_default();
+        if tid.is_empty() || tid.len() > 128
+          || !tid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+          let _ = wv.close();
+          return Err("邮件线程 id 无效".into());
+        }
+        format!("window.__emailThreadId={};{}", json!(tid), muse_scripts::BOARD_GATEWAY_JS)
       } else if action == "notify" {
         format!("window.__notifyProbe=true;{}", muse_scripts::BOARD_GATEWAY_JS)
       } else { muse_scripts::BOARD_GATEWAY_JS.to_owned() };
@@ -1830,7 +1841,7 @@ impl AppManager {
         let id = arg0["id"].as_str().ok_or("缺少账号")?;
         let action = arg0["action"].as_str().ok_or("缺少操作")?;
         if matches!(action, "history" | "detail") { return Err("聊天页面索引已关闭".into()); }
-        if matches!(action, "spaces" | "tasks" | "gateway" | "spaceExport" | "spaceProxy" | "mailbox" | "notify") {
+        if matches!(action, "spaces" | "tasks" | "gateway" | "spaceExport" | "spaceProxy" | "mailbox" | "emailThread" | "notify") {
           return self.scan_account(app, id, action, &arg0).await;
         }
         if action == "notifySubscribe" {
