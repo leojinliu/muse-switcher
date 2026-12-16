@@ -180,8 +180,9 @@
       await pause(550);
       const id=++stream;
       const header=(k,v)=>field(3,join(field(1,k),field(2,v)));
-      const http=join(field(1,body?'POST':'GET'),field(2,path),header('x-app-id',app),header('accept-encoding','identity'),
-        opts.accept?header('accept',opts.accept):empty,
+      const uuid=()=>{const b=crypto.getRandomValues(new Uint8Array(16));b[6]=64|(b[6]&15);b[8]=128|(b[8]&63);const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);};
+      const heads=opts.cli?header('x-request-id',uuid()):join(header('x-app-id',app),header('accept-encoding','identity'),opts.accept?header('accept',opts.accept):empty);
+      const http=join(field(1,body?'POST':'GET'),field(2,path),heads,
         body?join(header('content-type','application/json'),field(4,JSON.stringify(body))):empty,field(5,1));
       const envelope=join(field(1,0),field(2,join(field(1,id),field(2,http))));
       await channel.send(join(field(1,crypto.getRandomValues(new Uint32Array(1))[0]),field(2,0),field(3,1),field(4,envelope)));
@@ -207,7 +208,9 @@
         parts.push(msg[head?3:1]||empty);
         if(msg[head?4:2]===1) {
           check(Number.isInteger(status) && status>=100 && status<600);
-          if(status!==200) { result.stage+=' HTTP '+status; result.notes.push(result.stage); return null; }
+          if(status!==200) { result.stage+=' HTTP '+status; result.notes.push(result.stage);
+            if(opts.wantError) return {status,errorBody:new TextDecoder('utf-8',{fatal:false}).decode(join(...parts)).slice(0,300)};
+            return null; }
           const all=join(...parts);
           // Binary routes (channel "media") use the same ServiceFrame
           // response/body_chunk stream; only the body is not JSON.
@@ -290,12 +293,23 @@
   }
   async function exportSpace(get) {
     check(/^[\w-]{1,128}$/.test(exportSlug));
-    const raw=await get('/spaces/'+exportSlug+'/export.html',null,{raw:true,accept:'text/html'});
-    check(raw && raw.length);
-    result.html=new TextDecoder('utf-8',{fatal:false}).decode(raw);
-    check(/</.test(result.html));
-    result.bytes=raw.length;
-    result.stage='export.html 完成';
+    // muse-cli sends only x-request-id (no x-app-id/accept); try that first,
+    // then the legacy header set, then the cvm render route.
+    const tries=[
+      ['/spaces/'+exportSlug+'/export.html',{raw:true,cli:true,wantError:true}],
+      ['/spaces/'+exportSlug+'/export.html',{raw:true,accept:'text/html',wantError:true}],
+      ['/spaces/cvm/'+exportSlug+'/',{raw:true,cli:true,wantError:true}],
+    ];
+    for(const [path,opts] of tries) {
+      const raw=await get(path,null,opts);
+      if(raw && raw.length && !raw.errorBody) {
+        result.html=new TextDecoder('utf-8',{fatal:false}).decode(raw);
+        if(/</.test(result.html)) { result.bytes=raw.length; result.stage='export.html 完成'; return; }
+      }
+      if(raw?.errorBody) result.notes.push(path+' HTTP '+raw.status+': '+raw.errorBody.replace(/\s+/g,' ').slice(0,200));
+    }
+    result.error='export 失败：'+(result.notes.join('；')||result.stage);
+    throw Error();
   }
   (async()=>{
     try {

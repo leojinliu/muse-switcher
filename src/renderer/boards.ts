@@ -96,10 +96,10 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
     };
     if(protocol?.length) normalize(protocol);
     if(items.length) {
-      sources.set(keyName,'协议（合并缓存） · '+info);
+      sources.set(keyName,'协议已连接｜'+info);
       return spaces ? dedupeSpaces(items) : items;
     }
-    const fallback='协议无可用条目 · '+info;
+    const fallback='协议无可用条目，已用缓存｜'+info;
     sources.set(keyName,fallback);
     normalize(await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;}));
     if (spaces && !items.length) throw new Error(reason || '未找到空间');
@@ -131,7 +131,7 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
     const source=sources.get(key);
     const cached=rows.length?'缓存':'无缓存';
     if(source || failures.has(key) || rows.length) {
-      warnings.push([a.alias,source?.startsWith('协议无')?cached:source?'':cached,source,failures.get(key)].filter(Boolean).join(' · '));
+      warnings.push([a.alias,source?.startsWith('协议无')?'':source?'':cached,source,failures.get(key)].filter(Boolean).join(' · '));
     }
   }
   return {items,warnings};

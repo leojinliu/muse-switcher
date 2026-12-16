@@ -2580,7 +2580,7 @@ function renderModal(): string {
           </div>
           <div class="modal-body board-scroll" style="max-height:420px;overflow-y:auto">
             ${rows || (spaces ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi('暂无缓存','No cached entries')}</div>` : "")}
-            ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
+            ${(modal.warnings||[]).map(w=>{const [head,...rest]=String(w).split('｜');return rest.length?`<details class="board-diag"><summary>${esc(head)}</summary><p>${esc(rest.join('｜'))}</p></details>`:`<p class="hint-text">${esc(w)}</p>`;}).join('')}
           </div>
           <div class="modal-foot">
             <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
