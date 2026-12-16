@@ -791,6 +791,9 @@ impl AppManager {
     url.set_query(None);
     url.set_fragment(None);
     url.set_path("/");
+    if action == "gateway" {
+      url = Url::parse("https://muse.ai/robots.txt").map_err(|_| "网关地址无效")?;
+    }
     let host = match url.host_str() {
       Some(h @ ("muse.ai" | "www.muse.ai" | "app.muse.ai")) => h,
       _ => "*.muse.ai",
@@ -816,7 +819,9 @@ impl AppManager {
         }, true);
         if (window.showOpenFilePicker) window.showOpenFilePicker = async () => { throw new DOMException('Scan', 'AbortError'); };
       })()"#);
-    if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
+    if action == "gateway" {
+      builder = builder.initialization_script(&muse_scripts::timezone_override_js("Pacific/Auckland"));
+    } else if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
     }
     if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -825,6 +830,24 @@ impl AppManager {
     let wv = app.get_window("main").ok_or("主窗口不存在")?.add_child(
       builder,LogicalPosition::new(-4096.0,-4096.0),LogicalSize::new(1280.0,900.0),
     ).map_err(|e| format!("创建后台视图失败：{e}"))?;
+    // Never run DOM/network diagnostics on the token-bearing gateway page.
+    if action == "gateway" {
+      let mut last = json!({"stage":"robots.txt"});
+      let done = tokio::time::timeout_at(deadline, async {
+        loop {
+          tokio::time::sleep(Duration::from_millis(450)).await;
+          if let Some(v) = Self::eval_json(&wv, muse_scripts::BOARD_GATEWAY_JS).await.filter(Value::is_object) {
+            last = v;
+            if last["waiting"] == false { break; }
+          }
+        }
+      }).await;
+      let _ = wv.close();
+      if done.is_err() {
+        last["error"] = json!(format!("{} 超时", last["stage"].as_str().unwrap_or("网关")));
+      }
+      return Ok(last);
+    }
     // Keep the off-screen child rendering: hidden WebView2 pages may defer hydration.
     let scan = async {
       let mut reply = Self::wait_for_dom(&wv,action,Value::Null,log).await?;
@@ -1720,7 +1743,7 @@ impl AppManager {
         let id = arg0["id"].as_str().ok_or("缺少账号")?;
         let action = arg0["action"].as_str().ok_or("缺少操作")?;
         if matches!(action, "history" | "detail") { return Err("聊天页面索引已关闭".into()); }
-        if matches!(action, "spaces" | "tasks") {
+        if matches!(action, "spaces" | "tasks" | "gateway") {
           return self.scan_account(app, id, action, &arg0).await;
         }
         let label = self.ensure_account_view(app, id, false).await?;

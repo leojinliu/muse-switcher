@@ -111,3 +111,9 @@ MIT
    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
  </picture>
 </a>
+
+### Windows 1.8.32 — read-only board gateway
+
+Protocol ideas from [andrew-babo/muse4ai](https://github.com/andrew-babo/muse4ai) (MIT, fad7dcb), independently implemented with WebCrypto. At startup each eligible profile gets one off-screen `https://muse.ai/robots.txt` WebView2 attempt (two profiles at most, serial within a profile, 30 s budget). This can wake a sleeping VM. Session and notary credentials stay inside the page; the app does not log socket URLs or raw replies. No chat sends or file writes.
+
+Session list (up to 200) and recent message samples (first five sessions, 60 events each) merge into a separate per-profile IndexedDB index, **not** NAS JSONL search. `/session/<id>` is an internal index key, not a verified navigation URL. Board discovery is experimental: typed session metadata and bounded listings under `home` and `workspace`, at most three matching JSON manifests. The board footer reports counts, recognized types, candidate names and failure stage. Unknown/empty boards use the existing DOM reader and cache. No account was used to verify private schemas; cached rows are not evidence of protocol success.

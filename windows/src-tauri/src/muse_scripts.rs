@@ -3702,3 +3702,6 @@ pub const SCAN_SCHEDULED_TASKS_JS: &str = r####"(() => {
     return JSON.stringify({ ok: false, tasks: [], error: String(err && (err.message || err)) });
   }
 })();"####;
+
+// Synchronous WebView2 polling, async gateway work stays inside the disposable page.
+pub const BOARD_GATEWAY_JS: &str = include_str!("gateway.js");

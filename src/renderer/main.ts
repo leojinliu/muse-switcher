@@ -1,7 +1,7 @@
 import { orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
-import { cachedBoard, refreshBoard, scanBoard, type BoardItem } from './boards';
+import { probeBoards, cachedBoard, refreshBoard, scanBoard, type BoardItem } from './boards';
 import { historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
@@ -4296,17 +4296,21 @@ async function refreshBoards() {
   const accounts = (snapshot?.accounts || []).filter(a=>a.authState !== 'logged_out');
   if (!accounts.length) return;
   const native = isWinPlatform() ? null : api.scanScheduledTasks();
-  const queue = (native ? [false] : [false,true]).flatMap(spaces=>accounts.map(a=>({a,spaces})));
+  const queue = [...accounts];
   async function worker() {
-    for (let job; (job = queue.shift());) {
-      const {a,spaces} = job;
-      const valid = () => snapshot?.accounts.some(x=>x.id===a.id && x.email?.toLowerCase()===a.email?.toLowerCase() && x.authState!=='logged_out');
+    while (queue.length) {
+      const a=queue.shift()!;
+      const valid = () => !!snapshot?.accounts.some(x=>x.id===a.id && x.email?.toLowerCase()===a.email?.toLowerCase() && x.authState!=='logged_out');
       if (!valid()) continue;
-      await refreshBoard(a,spaces,async partial=>{
-        const rows = native ? (await native).filter(row=>row.accountId===a.id) : await scanBoard(a,spaces,partial);
-        return valid() ? rows : [];
-      });
-      if (modal?.kind==='tasks' && !!modal.spaces===spaces) render();
+      const gateway = native ? undefined : await probeBoards(a,valid);
+      for (const spaces of native ? [false] : [false,true]) {
+        if (!valid()) break;
+        await refreshBoard(a,spaces,async partial=>{
+          const rows = native ? (await native).filter(row=>row.accountId===a.id) : await scanBoard(a,spaces,partial,gateway);
+          return valid() ? rows : [];
+        });
+        if (modal?.kind==='tasks' && !!modal.spaces===spaces) render();
+      }
     }
   }
   await Promise.all([worker(),worker()]);

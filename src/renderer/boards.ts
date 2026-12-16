@@ -1,46 +1,92 @@
 import { isSpaceNoise, taskFields, orderedTasks } from '../shared/board-fields';
-import { historyRequest } from './history-store';
+import { invoke } from './bridge';
+import { mergeHistory } from '../shared/history';
+import { historyRequest, indexStore } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
 export type BoardItem = ScheduledTaskItem & { detail?:string; path?:string; icon?:string; nextRun?:string; nextStamp?:number };
 
-function taskTime(r:Record<string,any>) {
+function taskTime(r:Record<string,any>, zone?:string) {
   const raw = r.schedule ?? r.cron ?? r.recurrence ?? '';
   const schedule = typeof raw==='string' ? raw : JSON.stringify(raw);
   const split = schedule.split(/\s*(?:[·|,–—-]\s*)?(?:\bnext(?:\s+(?:run|execution|scheduled))?\b|下次(?:运行|执行|时间)?|下一次(?:运行|执行)?)\s*[:：]?\s*/i,2);
   const next = r.next_run_at || r.nextRunAt || r.scheduled_at || split[1] || '';
   const stamp = /^\d{10}(?:\d{3})?$/.test(next) ? Number(next)*(String(next).length===10?1000:1) :
     /^\d{4}-\d\d-\d\dT/.test(next) ? Date.parse(next) : NaN;
-  return {nextStamp:Number.isFinite(stamp)?stamp:undefined,schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Date(stamp).toLocaleString():String(next)};
+  return {nextStamp:Number.isFinite(stamp)?stamp:undefined,schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Date(stamp).toLocaleString(undefined,zone?{timeZone:zone}:undefined):String(next)};
 }
 
-export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(message:string)=>void) {
+type Gateway = {
+  spaces?:Record<string,unknown>[]; tasks?:Record<string,unknown>[];
+  history?:{path:string;title:string;body:string}[]; notes?:string[]; error?:string;
+};
+const sources=new Map<string,string>();
+
+// One attempt per profile per startup. A failed attempt never blocks either DOM job.
+export async function probeBoards(a:MuseAccountRecord, valid:()=>boolean) {
+  let probe:Gateway;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    probe=await Promise.race([
+      invoke<Gateway>('museHistory',{id:a.id,action:'gateway'}),
+      new Promise<Gateway>(resolve=>{ timer=setTimeout(()=>resolve({error:'网关桥接超时'}),35000); })
+    ]);
+  } catch { probe={error:'网关视图不可用'}; }
+  finally { clearTimeout(timer); }
+  const notes=[...(probe?.notes||[])];
+  if(probe?.error) notes.push(probe.error);
+  const history=probe?.history?.filter(row=>row.title||row.body);
+  if(history?.length && valid()) {
+    try {
+      const key=JSON.stringify(['gateway',a.id,a.email?.toLowerCase()]);
+      const merged=mergeHistory(history,await indexStore(key)||[]);
+      if(valid()) await indexStore(key,merged.entries);
+      notes.push(`协议索引 ${merged.accepted} · 正文 ${merged.bodies}`);
+    } catch { notes.push('聊天索引更新失败'); }
+  } else notes.push('未更新聊天索引');
+  return {probe,info:notes.join(' · ')};
+}
+
+export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(message:string)=>void, gateway?:Awaited<ReturnType<typeof probeBoards>>) {
     const items:BoardItem[] = [];
     let reason = '';
-    const rows:Record<string,any>[] = await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;});
-    const seen = new Set<string>();
-    for (const r of rows ?? []) {
-      if (!r || typeof r !== 'object') continue;
-      const id = String(r.id ?? r.spaceId ?? r.space_id ?? r.slug ?? '');
-      const title = String(r.title || r.name || r.label || r.description || id);
-      if (spaces && isSpaceNoise(title)) continue;
-      const {schedule,nextRun,nextStamp} = taskTime(r);
-      let path:string|undefined;
-      if (spaces && !r.titleOnly) {
-        const link = String(r.path || r.url || r.href || `/spaces/${id}`).replace(/^https:\/\/muse\.ai\//,'/');
-        if (!/^\/spaces?\/[\w-]+\/?$/.test(link)) { reason='链接不支持'; continue; }
-        path = link;
+    const keyName=cacheKey(a,spaces);
+    const protocol=gateway?.probe?.[spaces?'spaces':'tasks'];
+    const info=gateway?.info||'';
+    const normalize=(rows:Record<string,any>[])=>{
+      const seen = new Set<string>();
+      for (const r of rows ?? []) {
+        if (!r || typeof r !== 'object') continue;
+        const id = String(r.id ?? r.spaceId ?? r.space_id ?? r.slug ?? '');
+        const title = String(r.title || r.name || r.label || r.description || id);
+        if (spaces && isSpaceNoise(title)) continue;
+        const {schedule,nextRun,nextStamp} = taskTime(r,rows===protocol?'Pacific/Auckland':undefined);
+        let path:string|undefined;
+        if (spaces && !r.titleOnly) {
+          const link = String(r.path || r.url || r.href || `/spaces/${id}`).replace(/^https:\/\/muse\.ai\//,'/');
+          if (!/^\/spaces?\/[\w-]+\/?$/.test(link)) { reason='链接不支持'; continue; }
+          path = link;
+        }
+        const key = path || id || title+JSON.stringify(schedule);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({id:key, accountId:a.id,accountAlias:a.alias,path,nextStamp,
+          ...(spaces ? {title:title||key,schedule,nextRun} : taskFields(title||key,schedule,nextRun)),
+          detail:spaces ? undefined : String(r.detail || (r.description !== title && r.description) || ""),
+          icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
+          status:String(r.status ?? r.state ?? '')});
       }
-      const key = path || id || title+JSON.stringify(schedule);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push({id:key, accountId:a.id,accountAlias:a.alias,path,nextStamp,
-        ...(spaces ? {title:title||key,schedule,nextRun} : taskFields(title||key,schedule,nextRun)),
-        detail:spaces ? undefined : String(r.detail || (r.description !== title && r.description) || ""),
-        icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
-        status:String(r.status ?? r.state ?? '')});
+    };
+    if(protocol?.length) normalize(protocol);
+    if(items.length) {
+      sources.set(keyName,'协议（合并缓存） · '+info);
+      return items;
     }
-    if (spaces && !seen.size) throw new Error(reason || '未找到空间');
+    const fallback='协议无可用条目 · '+info;
+    sources.set(keyName,fallback);
+    normalize(await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;}));
+    if (spaces && !items.length) throw new Error(reason || '未找到空间');
+    if(items.length) sources.set(keyName,'DOM（合并缓存） · '+fallback);
     if (!spaces && reason) partial(reason);
     return items;
 }
@@ -65,7 +111,11 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
     }
     const rows=memory.get(key)||[];
     for (const row of spaces ? rows : orderedTasks(rows)) items.push({...row,accountAlias:a.alias});
-    if (failures.has(key) && (!spaces || rows.length)) warnings.push(`${a.alias} · ${failures.get(key)}${rows.length?' · 显示上次结果':''}`);
+    const source=sources.get(key);
+    const cached=rows.length?'缓存':'无缓存';
+    if(source || failures.has(key) || rows.length) {
+      warnings.push([a.alias,source?.startsWith('协议无')?cached:source?'':cached,source,failures.get(key)].filter(Boolean).join(' · '));
+    }
   }
   return {items,warnings};
 }

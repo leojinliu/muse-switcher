@@ -1,0 +1,264 @@
+// Protocol ideas: andrew-babo/muse4ai (MIT, fad7dcb). Independent WebView2 reader.
+// Polled synchronously by eval_with_callback; only projected data survives the closure.
+(() => {
+  if (location.href !== 'https://muse.ai/robots.txt' || document.readyState === 'loading') return null;
+  if (window.__boardProbe) return window.__boardProbe;
+  const result = window.__boardProbe = {waiting:true, stage:'session', spaces:[], tasks:[], history:[], notes:[]};
+  const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
+  const check = ok => { if (!ok) throw Error(); };
+  const bytes = s => new TextEncoder().encode(s);
+  const empty = bytes('');
+  function join(...parts) {
+    const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0));
+    let offset=0;
+    for (const p of parts) { out.set(p,offset); offset+=p.length; }
+    return out;
+  }
+  function integer(n) {
+    const a=[];
+    while (n>=128) { a.push(128+n%128); n=Math.floor(n/128); }
+    return Uint8Array.of(...a,n);
+  }
+  function field(k,v) {
+    if (typeof v==='number') return join(integer(k*8),integer(v));
+    if (typeof v==='string') v=bytes(v);
+    return join(integer(k*8+2),integer(v.length),v);
+  }
+  // Only singular fields are consumed. Preserve 64-bit chunk IDs exactly.
+  function unpack(data) {
+    check(data instanceof Uint8Array);
+    let i=0;
+    function read() {
+      let n=0n;
+      for(let shift=0n;shift<70n;shift+=7n) {
+        check(i<data.length);
+        const b=data[i++]; n|=BigInt(b&127)<<shift;
+        if (b<128) return n>BigInt(Number.MAX_SAFE_INTEGER)?n:Number(n);
+      }
+      throw Error();
+    }
+    const obj={};
+    while(i<data.length) {
+      const key=read(), k=key>>>3, wire=key&7;
+      check(k>0);
+      if (!wire) obj[k]=read();
+      else {
+        const len=wire===2?read():wire===1?8:wire===5?4:-1;
+        check(len>=0 && i+len<=data.length);
+        obj[k]=data.subarray(i,i+len); i+=len;
+      }
+    }
+    return obj;
+  }
+  const random = n=>crypto.getRandomValues(new Uint8Array(n));
+  const app='hatch-web';
+  async function api(path,body) {
+    result.stage=path.split('?')[0];
+    const r=await fetch(path,{method:body?'POST':'GET',body:JSON.stringify(body),cache:'no-store',
+      redirect:'error',headers:{'x-app-id':app,'Content-Type':'application/json'}});
+    if (!r.ok) { result.stage+=' HTTP '+r.status; throw Error(); }
+    return path.endsWith('/wake')?null:r.json();
+  }
+  let socket;
+  async function connect() {
+    const session=()=>api('/api/session?vm_state=live');
+    let info=await session();
+    const vmName=info.vm_id||info.vmId||new URL(info.endpoint_url||info.endpointUrl).hostname.split('.')[0];
+    check(vmName);
+    if (/disabled/i.test(info.vm_state)) { result.stage='VM disabled'; throw Error(); }
+    if (/^(sleeping|asleep|stopped|suspended|idle|sleep|paused|hibernated)$/i.test(info.vm_state)) {
+      await api('/api/hatch/vm/wake',{vm_id:vmName,retry_count:0});
+      for(let n=0;n<4;n++) {
+        await pause(1500); info=await session();
+        if (/^(running|live|ready|unknown)$/i.test(info.vm_state||'ready')) break;
+        result.stage='VM 唤醒超时'; check(n<3);
+      }
+    }
+    const vmAddress=info.endpoint_url||info.endpointUrl;
+    check(vmAddress);
+    const auth=await api('/api/hatch/token',{vmAddress,vmName});
+    check(typeof auth.token==='string' && auth.token);
+    let notary=auth.notary_token;
+    try { notary=(await api('/api/hatch/noise-notary-token',{vmName})).notaryToken||notary; } catch { /* optional */ }
+    const params=new URLSearchParams({vm_id:vmName,auth_token:auth.token,app_id:app,request_id:crypto.randomUUID()});
+    if (notary) params.set('notary_token',notary);
+    result.stage='WebSocket';
+    socket=new WebSocket('wss://hatch.metaaivm.com/v1/noise?'+params);
+    socket.binaryType='arraybuffer';
+    const queue=[];
+    let wake,closed=false,buffered=0;
+    socket.onmessage=e=>{
+      buffered+=e.data.byteLength;
+      if(buffered>8*1024*1024 || queue.length>512) { socket.close(); closed=true; }
+      else queue.push(new Uint8Array(e.data));
+      wake?.();
+    };
+    await new Promise((resolve,reject)=>{
+      socket.onopen=resolve;
+      socket.onerror=socket.onclose=()=>{ closed=true; reject(); wake?.(); };
+    });
+    return async ()=>{
+      if(!closed && !queue.length) await new Promise(resolve=>{wake=resolve;});
+      const next=queue.shift(); check(next); buffered-=next.length; return next;
+    };
+  }
+  async function noise(receive) {
+    result.stage='Noise X25519';
+    const c=crypto.subtle;
+    const pair=()=>c.generateKey('X25519',false,['deriveBits']);
+    const pub=async p=>new Uint8Array(await c.exportKey('raw',p.publicKey));
+    const ephemeral=await pair(), identity=await pair();
+    let chain=new Uint8Array(32);
+    chain.set(bytes('Noise_XX_25519_AESGCM_SHA256'));
+    let hash=chain;
+    async function mix(data) { hash=new Uint8Array(await c.digest('SHA-256',join(hash,data))); }
+    async function derive(material) {
+      const key=await c.importKey('raw',material,'HKDF',false,['deriveBits']);
+      const output=await c.deriveBits({name:'HKDF',hash:'SHA-256',salt:chain,info:empty},key,512);
+      chain=new Uint8Array(output,0,32);
+      return new Uint8Array(output,32);
+    }
+    async function cipher(raw) {
+      const key=await c.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
+      let counter=0;
+      return async (op,data,additionalData=empty)=>{
+        const iv=new Uint8Array(12); new DataView(iv.buffer).setUint32(8,counter++);
+        return new Uint8Array(await c[op]({name:'AES-GCM',iv,additionalData},key,data));
+      };
+    }
+    async function exchange(local,remote) {
+      const publicKey=await c.importKey('raw',remote,'X25519',false,[]);
+      const secret=await c.deriveBits({name:'X25519',public:publicKey},local.privateKey,256);
+      const crypt=await cipher(await derive(secret));
+      return async (op,input)=>{
+        const out=await crypt(op,input,hash);
+        await mix(op==='encrypt'?out:input); return out;
+      };
+    }
+    result.stage='Noise XX';
+    const first=await pub(ephemeral), hello=field(1,random(32));
+    for(const part of [empty,first,hello]) await mix(part);
+    socket.send(join(first,hello));
+    const reply=await receive(); check(reply.length>=96);
+    const remote=reply.slice(0,32); await mix(remote);
+    const ee=await exchange(ephemeral,remote);
+    const es=await exchange(ephemeral,await ee('decrypt',reply.slice(32,80)));
+    const payload=await es('decrypt',reply.slice(80));
+    if(payload.length) {
+      const f=unpack(payload);
+      if(f[1] && [1,2].includes(f[2]) && f[3]?.length===32) { result.stage='Noise challenge'; throw Error(); }
+    }
+    const encrypted=await es('encrypt',await pub(identity));
+    const se=await exchange(identity,remote);
+    socket.send(join(encrypted,await se('encrypt',empty)));
+    const inbound=await cipher(await derive(empty)), outbound=await cipher(chain);
+    return {send:async data=>socket.send(await outbound('encrypt',data)),read:async()=>await inbound('decrypt',await receive())};
+  }
+  function client(channel) {
+    let stream=0;
+    return async function request(path,body) {
+      result.stage=path.split('?')[0];
+      await pause(550);
+      const id=++stream;
+      const header=(k,v)=>field(3,join(field(1,k),field(2,v)));
+      const http=join(field(1,body?'POST':'GET'),field(2,path),header('x-app-id',app),header('accept-encoding','identity'),
+        body?join(header('content-type','application/json'),field(4,JSON.stringify(body))):empty,field(5,1));
+      const envelope=join(field(1,0),field(2,join(field(1,id),field(2,http))));
+      await channel.send(join(field(1,crypto.getRandomValues(new Uint32Array(1))[0]),field(2,0),field(3,1),field(4,envelope)));
+      const parts=[],groups=new Map();
+      let size=0,status=0;
+      for(let count=0;count<512;count++) {
+        const packet=unpack(await channel.read());
+        let data=packet[4]; size+=data.length; check(size<=4*1024*1024);
+        const total=packet[3]||1,index=packet[2]||0;
+        if(total!==1) {
+          check(total<=512 && index<total);
+          const chunks=groups.get(packet[1])||Array(total).fill(null);
+          check(chunks.length===total && !chunks[index]); chunks[index]=data;
+          groups.set(packet[1],chunks);
+          if(chunks.includes(null)) continue;
+          data=join(...chunks); groups.delete(packet[1]);
+        }
+        const frame=unpack(unpack(data)[1]);
+        if(frame[1]!==id) continue;
+        check(!frame[5]);
+        const head=!!frame[3], msg=unpack(frame[3]||frame[4]);
+        if(head) status=msg[1];
+        parts.push(msg[head?3:1]||empty);
+        if(msg[head?4:2]===1) {
+          check(Number.isInteger(status) && status>=100 && status<600);
+          if(status!==200) { result.notes.push(`${result.stage} HTTP ${status}`); return null; }
+          return JSON.parse(new TextDecoder().decode(join(...parts)));
+        }
+      }
+      throw Error();
+    };
+  }
+  const text=v=>typeof v==='string'?v.trim().slice(0,300):'';
+  const valid=v=>typeof v==='string' && /^[\w-]{1,128}$/.test(v);
+  function board(row,kind) {
+    const title=text(row?.title)||text(row?.name);
+    if(!title) return;
+    if(/^spaces?$/i.test(kind)) {
+      const id=row.space_id||row.id;
+      if(valid(id)) result.spaces.push({id,title,emoji:text(row.emoji)});
+    } else if(/^(scheduled_tasks?|tasks?|cron|schedule)$/i.test(kind)) {
+      const schedule=text(row.schedule)||text(row.cron)||text(row.recurrence);
+      const next=row.next_run_at??row.nextRunAt;
+      const next_run_at=Number.isFinite(next)?next:text(next);
+      const id=row.task_id||row.id;
+      if(valid(id) && (schedule||next_run_at)) result.tasks.push({id,title,schedule,next_run_at,status:text(row.status)});
+    }
+  }
+  async function probe(get) {
+    const list=(await get('/api/session/list?limit=200'))?.result?.sessions;
+    check(Array.isArray(list));
+    const sessions=list.slice(0,200).filter(s=>valid(s?.session_id));
+    const types=new Map();
+    for(const s of sessions) {
+      const type=text(s.session_type||s.type);
+      const label=/^(chat|main|side_chat|space|task|scheduled_task|cron|schedule)$/i.test(type)?type:'其他';
+      types.set(label,1+(types.get(label)||0));
+      board(s,type);
+      const title=text(s.title)||text(s.name);
+      result.history.push({path:'/session/'+s.session_id,title,body:''});
+    }
+    result.notes.push(`会话 ${sessions.length} `+[...types].map(([k,n])=>k+':'+n).join(' '));
+    async function history(i) {
+      const events=(await get('/chat/history?session_id='+sessions[i].session_id+'&limit=60'))?.result?.chat_events;
+      if(!Array.isArray(events)) { result.notes.push('history 结构不符'); return false; }
+      result.history[i].body=events.filter(e=>/^message\.(user|assistant)$/.test(e?.event_name||e?.event) && typeof e.display_text==='string')
+        .map(e=>e.display_text.slice(-16000)).join('\n').slice(-48000);
+      return true;
+    }
+    const more=sessions.length && await history(0);
+    // Only inspect fixed metadata filenames, never arbitrary user documents.
+    const folders=['home','workspace'];
+    let reads=0;
+    for(const path of folders) {
+      const response=await get('/fs/list',{path});
+      const entries=response?.entries??response?.result?.entries;
+      if(!Array.isArray(entries)) { result.notes.push(path+' 未识别'); continue; }
+      const hits=entries.filter(e=>typeof e?.name==='string' && /^(spaces|scheduled_tasks|tasks|cron)(\.json)?$/.test(e.name));
+      result.notes.push(path+':'+entries.length+' 匹配 '+(hits.map(e=>e.name).slice(0,6).join(',')||'0'));
+      for(const {name} of hits) {
+        const file=path+'/'+name;
+        if(!name.endsWith('.json')) {
+          if(folders.length<4 && !path.includes('/')) folders.push(file);
+          continue;
+        }
+        if(reads++>=3) continue;
+        const doc=await get('/fs/raw/'+file);
+        const key=name.split('.')[0], rows=Array.isArray(doc)?doc:doc?.[key];
+        if(Array.isArray(rows)) for(const row of rows.slice(0,200)) board(row,key);
+      }
+    }
+    if(more) for(let i=1;i<Math.min(5,sessions.length);i++) if(!await history(i)) break;
+  }
+  (async()=>{
+    try { await probe(client(await noise(await connect()))); }
+    catch { result.error=result.stage+' 失败或协议不匹配'; }
+    finally { socket?.close(); result.waiting=false; }
+  })();
+  return result;
+})()
