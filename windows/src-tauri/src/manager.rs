@@ -2907,10 +2907,13 @@ impl AppManager {
       }
 
       "openExternalUrl" => {
-        if let Some(u) = arg0.as_str().filter(|s| !s.is_empty()) {
-          let _ = open::that(u);
-        }
-        Ok(Value::Bool(true))
+        // Detached so the call returns at once; surface failure instead
+        // of silently reporting success (Space links appeared dead).
+        let ok = arg0.as_str()
+          .filter(|s| (s.starts_with("https://") || s.starts_with("http://")) && s.len() <= 2048)
+          .map(|u| open::that_detached(u).is_ok())
+          .unwrap_or(false);
+        Ok(Value::Bool(ok))
       }
 
       "revealDownload" => {
