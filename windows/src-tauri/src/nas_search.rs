@@ -1,22 +1,34 @@
 use serde_json::{json, Value};
-use std::{fs::File, io::{BufRead, BufReader}, path::Path};
+use std::{io::{BufRead, BufReader}, time::Duration};
 
 const SOURCES: [&str; 5] = ["xiaomitou", "xiaoxiaomitou", "mitouzi", "adada", "ada"];
 
 // Only the manager can request a search. Do not accept arbitrary filenames.
 pub fn search(request: Value) -> Result<Value, String> {
-  let root = Path::new(request["root"].as_str().unwrap_or_default());
+  let root = request["root"].as_str().unwrap_or_default().trim();
   let source = request["source"].as_str().unwrap_or_default();
   let query = request["query"].as_str().unwrap_or_default().trim().to_lowercase();
   let offset = request["offset"].as_u64().unwrap_or_default();
-  if !root.is_absolute() || !SOURCES.contains(&source) || query.is_empty() {
-    return Err("请检查备份绝对路径、账号和关键词".into());
+  if !SOURCES.contains(&source) || query.is_empty() {
+    return Err("请检查账号和关键词".into());
   }
-  let file = File::open(root.join(format!("{source}.jsonl"))).map_err(|e| e.to_string())?;
+  let mut url = reqwest::Url::parse(root).map_err(|e| e.to_string())?;
+  if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
+    return Err("请输入 HTTP 或 HTTPS 目录地址".into());
+  }
+  url.path_segments_mut().map_err(|_| "无效目录地址")?
+    .pop_if_empty().push(&format!("{source}.jsonl"));
+  let response = reqwest::blocking::Client::builder()
+    .no_proxy()
+    .redirect(reqwest::redirect::Policy::none())
+    .connect_timeout(Duration::from_secs(5))
+    .timeout(Duration::from_secs(60))
+    .build().and_then(|client| client.get(url).send()).map_err(|e| e.to_string())?;
+  if !response.status().is_success() { return Err(response.status().to_string()); }
   let mut hits = Vec::new();
   let mut total = 0u64;
   let mut skipped = 0usize;
-  for line in BufReader::with_capacity(128 * 1024, file).split(b'\n') {
+  for line in BufReader::with_capacity(128 * 1024, response).split(b'\n') {
     let line = line.map_err(|e| e.to_string())?;
     let bytes = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&line);
     if bytes.iter().all(u8::is_ascii_whitespace) { continue; }

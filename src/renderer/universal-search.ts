@@ -1,10 +1,10 @@
 import { invoke } from './bridge';
 
-const defaultRoot = String.raw`\\192.168.0.2\muse-chat-index`;
-const storageKey = 'muse.nas.root';
+const defaultRoot = 'http://192.168.0.2:18081';
+const storageKey = 'muse.nas.httpRoot';
 const sources = ['xiaomitou','xiaoxiaomitou','mitouzi','adada','ada'];
 type Page = {hits:{meta:string;text:string}[]; total:number; skipped:number};
-type Group = {source:string; offset:number; page?:Page; error?:string};
+type Group = {source:string; offset:number; page?:Page; unavailable?:boolean};
 
 export function createSearch(esc:(s:string)=>string, render:()=>void) {
   let draft = '', query = '';
@@ -12,16 +12,16 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
   const root = () => localStorage.getItem(storageKey) || defaultRoot;
 
   function settings() {
-    return `<div class="panel-card"><label for="nas-root">NAS 聊天备份目录</label>
+    return `<div class="panel-card"><label for="nas-root">NAS 聊天备份 HTTP(S) 地址</label>
       <input class="input" id="nas-root" value="${esc(root())}" placeholder="${esc(defaultRoot)}" />
-      <small>回车或离开输入框自动保存，留空恢复默认。仅在本机搜索五份 JSONL。</small></div>`;
+      <small>回车或离开输入框自动保存，留空恢复默认。填写目录地址，不含文件名。下载五份 JSONL 在本机搜索。</small></div>`;
   }
 
   function results() {
     if (!query) return '';
-    return `<div class="universal-results">${groups.map(({source,offset,page,error},i)=>`
+    return `<div class="universal-results">${groups.map(({source,offset,page,unavailable},i)=>unavailable ? '' : `
       <section data-source="${i}"><strong>${source}</strong>
-      ${error ? `<p>${esc(error)}</p>` : !page ? '<p>正在读取…</p>' : `
+      ${!page ? '<p>正在读取…</p>' : `
         <p>${page.total} 条匹配${page.skipped ? ` · 跳过 ${page.skipped} 行异常数据` : ''}</p>
         ${page.hits.map(hit=>`<div class="nas-hit"><p>${esc(hit.meta)}</p>${esc(hit.text)}</div>`).join('')}
         ${offset ? '<button class="btn xs" data-step="-50">上一页</button>' : ''}
@@ -32,7 +32,7 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
   async function load(g:Group) {
     try {
       g.page = await invoke<Page>('nasSearch',{root:root(),query,source:g.source,offset:g.offset});
-    } catch (e) { g.error = `无法读取 ${g.source}.jsonl：${e}`; }
+    } catch { g.unavailable = true; }
     if (!groups.includes(g)) return;
     const target = document.getElementById('search-results');
     if (target) target.innerHTML = results();
