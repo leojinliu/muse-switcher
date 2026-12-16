@@ -132,6 +132,27 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
       window.__museRuntimeInstalled = true;
 
       const initHost = (location.hostname || '').toLowerCase();
+      // v1.8.38 (Leo): chat list keep the small subtitle line (who/when),
+      // hide only the exact 'All reminders' / 'Questions' title leaf.
+      const hideChatTitles = () => {
+        try {
+          for (const el of document.querySelectorAll('a,button,[role="button"],[role="link"]')) {
+            for (const leaf of el.querySelectorAll('*')) {
+              if (leaf.children.length) continue;
+              const t = (leaf.textContent || '').trim();
+              if (t !== 'All reminders' && t !== 'Questions') continue;
+              const box = (el.textContent || '');
+              if (/·/.test(box) && box.length > t.length + 2) leaf.style.display = 'none';
+            }
+          }
+        } catch (_) {}
+      };
+      const startTitleWatch = () => {
+        hideChatTitles();
+        try { new MutationObserver(() => hideChatTitles()).observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
+      };
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startTitleWatch);
+      else startTitleWatch();
       const isMuseHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
       const origFetch = window.fetch;
       const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false };

@@ -63,7 +63,7 @@ function spaceShim(slug:string) {
         'border:1px solid #404040;border-radius:8px;padding:10px 12px;font:12px system-ui;white-space:pre-wrap';
         (document.body||document.documentElement).appendChild(el); }
       el.textContent='Space 运行错误：'+msg; }catch{} };
-    window.addEventListener('error',e=>showErr(String(e.message||e.error||'未知错误')));
+    window.addEventListener('error',e=>{ if(e.target&&e.target!==window&&e.target.src) showErr('资源加载失败：'+e.target.src); else showErr(String(e.message||e.error||'未知错误')); },true);
     window.addEventListener('unhandledrejection',e=>showErr(String(e.reason?.message||e.reason||'未知错误')));
     let seq=0; const pending=new Map();
     window.addEventListener('message',e=>{ const d=e.data;
@@ -88,7 +88,22 @@ function spaceShim(slug:string) {
       const r=await viaParent(u.pathname+u.search,method,body,ct);
       return new Response(r.text,{status:r.status||200,headers:{'Content-Type':'application/json'}});
     };
+    // v1.8.38: never silent-black. If nothing visible rendered in 4s, say so in-frame.
+    setTimeout(()=>{ try{ const t=(document.body?.innerText||'').trim();
+      if(t.length<2) showErr('Space 页面已拉取但未渲染出内容（正文 '+t.length+' 字，标题「'+document.title+'」）。可能是数据接口未返回或资源被挡，请截图此框。');
+    }catch{} },4000);
   })();</`+`script>`;
+}
+function spaceDocument(slug:string, html:string) {
+  // v1.8.38: export.html in srcdoc has about:srcdoc base, so relative/absolute
+  // asset and data paths resolve nowhere and the page stays black with no JS
+  // error. Give it the cvm base on muse.ai and put the shim inside <head>
+  // (prepending before <!DOCTYPE> also forced quirks mode).
+  const base = `<base href="https://muse.ai/spaces/cvm/${slug}/">`;
+  const inject = base + spaceShim(slug);
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (h)=>h+inject);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (h)=>h+'<head>'+inject+'</head>');
+  return inject + html;
 }
 window.addEventListener('message', async (e:MessageEvent) => {
   const d:any = e.data;
@@ -148,7 +163,7 @@ async function checkUnread() {
       } catch { /* VM asleep or protocol mismatch; retry next cycle. */ }
     }
   }
-  setTimeout(checkUnread,90000);
+  setTimeout(checkUnread,30000);
 }
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
@@ -2628,7 +2643,7 @@ function renderModal(): string {
             ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
             ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>
               <p class="hint-text">可改用旧方式在账号页打开。</p>` : ""}
-            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(spaceShim(m.slug)+m.html)}"></iframe>` : ""}
+            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(spaceDocument(m.slug,m.html))}"></iframe>` : ""}
           </div>
           <div class="modal-foot">
             <button class="btn" data-space-back="1">返回 Spaces</button>
@@ -2672,7 +2687,7 @@ function renderModal(): string {
     const rows = !spaces && modal.items.length ? `<table class="task-table">
       <thead><tr><th>${bi('账号','Account')}</th><th>${bi('任务名','Task')}</th><th>${bi('周期','Schedule')}</th><th>${bi('下次时间','Next run')}</th></tr></thead>
       <tbody>${items.map((it,i)=>`<tr class="${startsGroup(i)?'group-start':''}"><td><button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${esc(it.accountAlias)}</button></td>
-        <td>${taskName(it)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'—')}</td></tr>`).join('')}</tbody></table>` : modal.items
+        <td>${taskName(it)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'Paused')}</td></tr>`).join('')}</tbody></table>` : modal.items
       .map(
         (it,i) => `
           ${startsGroup(i)?'<hr class="muse-divider">':''}
@@ -3290,6 +3305,7 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-select-account]").forEach((el) => {
     const accId = el.dataset.selectAccount!;
     el.onclick = () => {
+      if (unread.get(accId)) { unread.set(accId,0); paintUnread(accId); }
       void runAction(() => api.selectAccount(accId));
     };
     el.addEventListener("dragstart", (e) => {

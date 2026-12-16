@@ -1258,20 +1258,28 @@ html, body, #app {
 }
 
 .compact-hover-ops {
-  display: none;
+  /* v1.8.38: overlay on hover, never takes layout space (no card jump) */
+  display: flex;
   align-items: center;
   gap: 1px;
-  flex-shrink: 0;
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  background: var(--card-hover);
+  border-radius: 8px;
+  padding: 2px;
 }
 
+.acc-card.compact { position: relative; }
 .acc-card.compact:hover .compact-hover-ops {
-  display: flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 
-.acc-card.compact:hover .kbd,
-.acc-card.compact:hover .compact-warm-pill {
-  display: none;
-}
+/* v1.8.38: hover keeps kbd/pill in place */
 
 .compact-hover-ops .icon-op {
   flex-shrink: 0;
