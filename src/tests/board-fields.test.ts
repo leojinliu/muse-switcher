@@ -14,3 +14,10 @@ test('extract next occurrence without overwriting structured values',()=>{
   assert.equal(taskFields('Brief','Every Monday 09:00','').nextRun,'09:00');
   assert.equal(taskFields('Brief 2026','','').title,'Brief 2026');
 });
+
+import { orderedAccounts } from '../shared/board-fields';
+test('named profiles first in fixed order, stable unknowns, no input mutation',()=>{
+  const accounts=['x','阿哒','阿哒哒','咪头子','小小咪头','y','小咪头'].map(alias=>({alias}));
+  assert.deepEqual(orderedAccounts(accounts).map(a=>a.alias),['小咪头','小小咪头','咪头子','阿哒哒','阿哒','x','y']);
+  assert.equal(accounts[0].alias,'x');
+});

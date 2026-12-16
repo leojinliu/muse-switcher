@@ -717,6 +717,7 @@ impl AppManager {
     // Advance only once per phase, even when the page repeatedly reports loading.
     let mut phase = 0;
     let mut until = start + Duration::from_secs(6);
+    let mut restoring = false;
     loop {
       if action == "detail" && tokio::time::Instant::now() >= until {
         return Err(match phase {
@@ -729,6 +730,10 @@ impl AppManager {
       if let Some(mut reply) = response.filter(Value::is_object) {
         if action == "detail" {
           match reply["phase"].as_str() {
+            Some("restore") if phase == 0 && !restoring => {
+              restoring = true;
+              until = tokio::time::Instant::now() + Duration::from_secs(6);
+            }
             Some("body") if phase == 0 => {
               phase = 1;
               until = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -743,6 +748,9 @@ impl AppManager {
         let done = !reply["data"].is_null();
         let snapshot = reply["debug"].take();
         if !snapshot.is_null() || done || reply["waiting"] != true {
+          // Keep stage and counts readable even in a truncated diagnostic excerpt.
+          log.event(action,"progress",json!({"stage":reply["error"],"phase":reply["phase"],
+            "waitMs":waited,"rows":reply["data"].as_array().map(Vec::len),"warning":reply["warning"]}));
           log.event(action, if done {"ready"} else {"probe"}, json!({"waitMs":waited,
             "stage":reply["error"],"page":snapshot,"rows":reply["data"].as_array().map(Vec::len)}));
         }
@@ -1087,57 +1095,46 @@ impl AppManager {
     .initialization_script(muse_scripts::RUNTIME_INIT_JS)
     .initialization_script(r#"(() => {
       if (!/(^|\.)muse\.ai$/i.test(location.hostname)) return;
-      const hide = () => {
-        const seen = new WeakMap();
-        const css = '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
-        // Target the actual overflow element, not its layout wrapper. Preserve scrolling.
-        function suppress(el) {
-          if (!el?.style) return;
-          if (el === document.scrollingElement || el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) {
-            const style = getComputedStyle(el);
-            if (el === document.scrollingElement || /auto|scroll|overlay/.test(style.overflowX+' '+style.overflowY)) {
-              if (el.style.scrollbarWidth !== 'none' || !el.style.getPropertyPriority('scrollbar-width'))
-                el.style.setProperty('scrollbar-width','none','important');
-            }
+      // A child WebView and each shadow tree have separate style scopes.
+      // Adopt before hydration; avoid layout reads on every SPA mutation.
+      const css = ':root,body,*{scrollbar-width:none!important}:root::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
+      const seen = new WeakSet();
+      let sheet;
+      try {
+        sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+      } catch { sheet = null; }
+      function install(root) {
+        if (seen.has(root)) return;
+        seen.add(root);
+        try {
+          if (sheet && root.adoptedStyleSheets) {
+            root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+            return;
           }
-        }
-        function watch(root) {
-          if (seen.has(root)) return;
-          const style = document.createElement('style');
-          style.textContent = css;
-          seen.set(root,style);
-          const attach = () => (root.head || root.documentElement || root).append(style);
-          attach();
-          root.addEventListener('scroll',e=>suppress(e.target===document ? document.scrollingElement : e.target),true);
-          const visit = el => {
-            if (el.shadowRoot) watch(el.shadowRoot);
-            suppress(el);
-          };
-          const pending = new Set(), added = new Set();
-          let timer;
-          new MutationObserver(records=>{
-            if (!style.isConnected && (root===document || root.host.isConnected)) attach();
-            for (const r of records) {
-              for (const node of r.addedNodes) if (node.nodeType===1) added.add(node);
-              for (let el=r.target; el; el=el.parentElement) pending.add(el);
-            }
-            if (!timer) timer=setTimeout(()=>{
-              timer=null;
-              for (const el of added) if (el.isConnected) {
-                pending.add(el);
-                el.querySelectorAll('*').forEach(child=>pending.add(child));
-              }
-              added.clear();
-              for (const el of pending) if (el.isConnected) visit(el);
-              pending.clear();
-            },150);
-          }).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style']});
-          root.querySelectorAll('*').forEach(visit);
-        }
-        watch(document);
+        } catch { /* Older WebView: use a style node. */ }
+        const style = document.createElement('style');
+        style.textContent = css;
+        const attach = () => (root.head || root.documentElement || root).append(style);
+        if (root === document && !document.documentElement)
+          document.addEventListener('DOMContentLoaded',attach,{once:true});
+        else attach();
+      }
+      install(document);
+      const attachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function(...args) {
+        const root = attachShadow.apply(this,args);
+        install(root);
+        return root;
       };
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hide, {once:true});
-      else hide();
+      function visit(root) {
+        for (const el of root.querySelectorAll('*')) if (el.shadowRoot) {
+          install(el.shadowRoot);
+          visit(el.shadowRoot);
+        }
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',()=>visit(document),{once:true});
+      else visit(document);
     })()"#);
 
     if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {

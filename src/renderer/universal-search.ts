@@ -25,7 +25,7 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
 
   function controls() {
     return `<div class="index-controls"><button class="btn xs" id="build-history"
-      title="并行读取历史，明文保存在本机，不发送聊天指令">${building ? (stopRetries ? '正在停止' : '停止重试') : '建立索引'}</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div><div id="index-errors">${esc(diagnostics.join("\n"))}</div>`;
+      title="并行读取历史，明文保存在本机，不发送聊天指令">${building ? (stopRetries ? '正在停止' : '停止重试') : '建立索引'}</button><button class="btn xs" id="clear-history" title="清除本机所有历史索引" ${building ? 'disabled' : ''}>清除</button><span id="index-progress">${esc(summary)}</span></div><div id="index-errors">${diagnostics.map(d=>`<div>${esc(d)}</div>`).join('')}</div>`;
   }
   function progress(message:string) {
     summary = message;
@@ -68,10 +68,10 @@ export function createSearch(api: MuseDesktopApi, esc: (s: string) => string, re
         } catch (e) {
           issues.set(key,`${a.alias} · ${stage}: ${e} · 等待重试`);
         }
-        diagnostics.splice(0,diagnostics.length,...issues.values());
+        diagnostics.splice(0,diagnostics.length,...accounts.flatMap(account=>issues.get(profile(account)) ?? []));
         progress(`已完成 ${completed}/${accounts.length}`);
         const errors = document.getElementById('index-errors');
-        if (errors) errors.textContent = diagnostics.join('\n');
+        if (errors) errors.replaceChildren(...diagnostics.map(d=>{ const el=document.createElement('div'); el.textContent=d; return el; }));
         if (success) return;
         const until=Date.now()+retryDelay(attempt);
         while (!stopRetries && valid(key) && Date.now()<until) await delay(500);

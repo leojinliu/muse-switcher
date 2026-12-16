@@ -100,21 +100,6 @@ html, body, #app {
   color: var(--text-main);
 }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 99px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
-}
-
 @keyframes modalIn {
   from { opacity: 0; transform: translateY(6px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -2497,8 +2482,8 @@ code {
 .sidebar.collapsed .index-controls { display: none; }
 
 /* Keep native scrolling and keyboard access on both axes. */
-* { scrollbar-width: none !important; }
-*::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+:root, body, * { scrollbar-width: none !important; }
+:root::-webkit-scrollbar, body::-webkit-scrollbar, *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
 
 .task-table {
   width: 100%;
@@ -2514,3 +2499,11 @@ code {
   vertical-align: top;
 }
 .task-table .btn { max-width: 100%; height: auto; min-width: 0; }
+
+.board-scroll > * { flex: none; min-width: 0; overflow-wrap: anywhere; }
+.muse-divider { margin: 0; border: 0; }
+.muse-divider, .task-table tr.group-start td, #index-errors > div + div,
+.universal-results section + section, .account-list .acc-card + .acc-card {
+  border-top: 1px solid var(--border-strong);
+  padding-top: 10px;
+}

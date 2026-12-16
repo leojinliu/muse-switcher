@@ -1,7 +1,8 @@
+import { orderedAccounts } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
 import { cachedBoard, refreshBoard, scanBoard, type BoardItem } from './boards';
-import { backgroundFirst, historyRequest, retryDelay } from './history-store';
+import { historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
@@ -927,8 +928,7 @@ function renderSidebar(): string {
           (acc.note || "").toLowerCase().includes(q) ||
           (acc.tags || []).some((t) => t.toLowerCase().includes(q))
         );
-      })
-      .sort((a, b) => Number(Boolean(b.acc.pinned)) - Number(Boolean(a.acc.pinned)) || a.idx - b.idx);
+      });
 
     const tagBarHtml =
       allTags.length > 0
@@ -2499,12 +2499,15 @@ function renderModal(): string {
 
   if (modal.kind === "tasks") {
     const spaces = modal.spaces;
+    const items = modal.items;
+    const startsGroup = (i:number) => i > 0 && items[i-1].accountId !== items[i].accountId;
     const rows = !spaces && modal.items.length ? `<table class="task-table">
       <thead><tr><th>${bi('账号','Account')}</th><th>${bi('任务名','Task')}</th><th>${bi('周期','Schedule')}</th><th>${bi('下次时间','Next run')}</th></tr></thead>
-      <tbody>${modal.items.map(it=>`<tr><td><button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${esc(it.accountAlias)}</button></td>
+      <tbody>${items.map((it,i)=>`<tr class="${startsGroup(i)?'group-start':''}"><td><button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${esc(it.accountAlias)}</button></td>
         <td>${esc(it.title)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'—')}</td></tr>`).join('')}</tbody></table>` : modal.items
       .map(
-        (it) => `
+        (it,i) => `
+          ${startsGroup(i)?'<hr class="muse-divider">':''}
           <div class="panel-card" style="padding:10px 12px">
             <div class="panel-card-head" style="margin-bottom:0">
               <div style="min-width:0">
@@ -2528,7 +2531,7 @@ function renderModal(): string {
             <span>${spaces?ICO.layers:ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
-          <div class="modal-body" style="max-height:420px;overflow-y:auto">
+          <div class="modal-body board-scroll" style="max-height:420px;overflow-y:auto">
             ${rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${bi('暂无缓存','No cached entries')}</div>`}
             ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
           </div>
@@ -2658,6 +2661,7 @@ function renderLockScreen(): string {
   `;
 }
 
+let renderedBoard = '';
 function render(): void {
   applyTheme();
   applyDynamicAvatarAccent();
@@ -2686,6 +2690,17 @@ function render(): void {
     inp?.focus();
     return;
   }
+
+  // Native status events and index progress need not replace a live board.
+  // Re-read local rows on profile changes (including sign-out), never scan here.
+  const board = root.querySelector<HTMLElement>('.board-scroll');
+  const boardTop = board?.scrollTop ?? 0;
+  if (modal?.kind === 'tasks') {
+    Object.assign(modal, cachedBoard(snapshot.accounts, !!modal.spaces));
+    const key = JSON.stringify([languagePref, modal.spaces, modal.items, modal.warnings]);
+    if (board && renderedBoard === key) return;
+    renderedBoard = key;
+  } else renderedBoard = '';
 
   const searchCursor = document.activeElement?.id === 'account-search-input'
     ? (document.activeElement as HTMLInputElement).selectionStart : null;
@@ -2722,6 +2737,8 @@ function render(): void {
   }
   if (focusedChoice) document.querySelector<HTMLElement>(`.confirm-box #${focusedChoice}`)?.focus();
 
+  const nextBoard = root.querySelector<HTMLElement>('.board-scroll');
+  if (nextBoard) nextBoard.scrollTop = boardTop;
   const nextSidebar = document.querySelector(".sidebar-body");
   if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
   const nextStage = document.querySelector(".stage-body");
@@ -2839,7 +2856,6 @@ function bindEvents(): void {
 
 
   const openTasksModal = (spaces=false) => {
-    if (isWinPlatform()) refreshBoards(spaces);
     return openModal({kind:'tasks', spaces, ...cachedBoard(snapshot?.accounts||[], spaces)});
   };
   document.getElementById('btn-spaces')?.addEventListener('click',()=>void openTasksModal(true));
@@ -4254,53 +4270,31 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
   return Boolean(metaEl || modal?.kind === "downloads");
 }
 
-// One pending job per profile and board, including delayed retries.
-const pendingBoards=new Set<string>();
-function refreshBoards(only?:boolean) {
-  const accounts=backgroundFirst(snapshot?.accounts||[],snapshot?.activeAccountId).filter(a=>a.authState!=='logged_out');
-  const windows=isWinPlatform();
-  const native=windows || !accounts.length ? null : api.scanScheduledTasks();
-  // Queue retries at the tail; a missing board never occupies a worker while waiting.
-  // Finish the first task sweep before slow space probes can occupy both workers.
-  const kinds=only!==undefined ? [only] : windows ? [false,true] : [false];
-  const queue=kinds.flatMap(spaces=>accounts.flatMap(a=>{
-    const key=JSON.stringify([a.id,a.email?.toLowerCase(),spaces]);
-    if (pendingBoards.has(key)) return [];
-    pendingBoards.add(key);
-    return [{a,spaces,key,attempt:0}];
-  }));
-  let running=0;
-  function pump() {
-    while (running<2 && queue.length) {
-      const job=queue.shift()!;
-      running++;
-      void run(job).finally(()=>{ running--; pump(); });
+// One bounded startup sweep. Opening a board only reads the cache.
+async function refreshBoards() {
+  const accounts = (snapshot?.accounts || []).filter(a=>a.authState !== 'logged_out');
+  if (!accounts.length) return;
+  const native = isWinPlatform() ? null : api.scanScheduledTasks();
+  const queue = (native ? [false] : [false,true]).flatMap(spaces=>accounts.map(a=>({a,spaces})));
+  async function worker() {
+    for (let job; (job = queue.shift());) {
+      const {a,spaces} = job;
+      const valid = () => snapshot?.accounts.some(x=>x.id===a.id && x.email?.toLowerCase()===a.email?.toLowerCase() && x.authState!=='logged_out');
+      if (!valid()) continue;
+      await refreshBoard(a,spaces,async partial=>{
+        const rows = native ? (await native).filter(row=>row.accountId===a.id) : await scanBoard(a,spaces,partial);
+        return valid() ? rows : [];
+      });
+      if (modal?.kind==='tasks' && !!modal.spaces===spaces) render();
     }
   }
-  async function run(job:typeof queue[number]) {
-    const {a,spaces,key}=job;
-    const valid=()=>snapshot?.accounts.some(x=>x.id===a.id && x.email?.toLowerCase()===a.email?.toLowerCase() && x.authState!=='logged_out');
-    if (!valid()) { pendingBoards.delete(key); return; }
-    const ok=await refreshBoard(a,spaces,async partial=>{
-      const rows=native ? (await native).filter(row=>row.accountId===a.id) : await scanBoard(a,spaces,partial);
-      return valid() ? rows : [];
-    });
-    if (!ok && windows && valid()) setTimeout(()=>{
-      queue.push({...job,attempt:job.attempt+1});
-      pump();
-    },retryDelay(job.attempt));
-    else pendingBoards.delete(key);
-    if (modal?.kind==='tasks' && !!modal.spaces===spaces) {
-      Object.assign(modal,cachedBoard(snapshot?.accounts||[],spaces));
-      render();
-    }
-  }
-  pump();
+  await Promise.all([worker(),worker()]);
 }
 
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
+    next = {...next, accounts:orderedAccounts(next.accounts)};
     document.documentElement.dataset.platform = next.platform || "darwin";
     if (patchUpdateProgressInPlace(next) || patchDownloadProgressInPlace(next)) {
       snapshot = next;
@@ -4325,6 +4319,7 @@ async function init(): Promise<void> {
   } catch {
     // ignore storage / bridge errors; applyTheme still falls back to dark
   }
+  snapshot.accounts = orderedAccounts(snapshot.accounts);
   render();
   if (isWinPlatform()) { void fourWay.init(); void checkUnread(); }
   void refreshBoards();

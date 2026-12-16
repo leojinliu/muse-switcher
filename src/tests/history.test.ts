@@ -417,3 +417,34 @@ test('reopen collapsed Side chats and resolve a remounted row by accessible titl
   assert.equal(poll().data,'same text');
   assert.equal(clicks,1);
 });
+
+test('task preview and non-overlapping expanded rows are both retained',()=>{
+  const v=view('/');
+  const buttons=[{...element('All reminders (2)'),click:()=>buttons.splice(1,1)},element('Backup Daily 08:00')];
+  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nWeekly')]};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[role=dialog],dialog')?[dialog]:[]});
+  for(let i=0;i<4;i++) v.poll('tasks');
+  assert.deepEqual(Array.from(v.poll('tasks').data,(r:any)=>r.title),['Report','Backup']);
+});
+
+test('an initially empty task route waits for late rows',()=>{
+  const rows:object[]=[];
+  const v=view('/tasks',[],rows);
+  for(let i=0;i<6;i++) assert.equal(v.poll('tasks').waiting,true);
+  rows.push(element('Report\nWeekly'));
+  for(let i=0;i<3;i++) v.poll('tasks');
+  assert.equal(v.poll('tasks').data[0].title,'Report');
+});
+
+test('task words in a chat title do not end Side chats; sidebar loaders do not block detail',()=>{
+  const v=view('/');
+  let body='before';
+  const items=['Side chats','讨论定时任务','Work','All reminders'].map(title=>({...element(title),matches:()=>false,click:()=>{body='after';}}));
+  const loader={...element(''),closest:()=>({})};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?items:s==='[data-message-id]'?[element(body)]:body==='after' && s.startsWith('main [aria-busy')?[loader]:[]});
+  for(let i=0;i<3;i++) v.poll('history');
+  assert.deepEqual(Array.from(v.poll('history').data,(r:any)=>r.title),['讨论定时任务','Work']);
+  const read=()=>v.poll('detail',{index:'0:0',title:'讨论定时任务',route:''} as any);
+  read(); read(); read();
+  assert.equal(read().data,'after');
+});

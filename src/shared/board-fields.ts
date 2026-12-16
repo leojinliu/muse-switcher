@@ -24,3 +24,12 @@ export function taskFields(title:string, schedule:string, nextRun:string) {
   }
   return {title,schedule,nextRun};
 }
+
+const museOrder = ['小咪头', '小小咪头', '咪头子', '阿哒哒', '阿哒'];
+export function orderedAccounts<T extends {alias:string}>(accounts:T[]):T[] {
+  const rank = (a:T) => {
+    const i = museOrder.indexOf(a.alias.trim());
+    return i < 0 ? museOrder.length : i;
+  };
+  return [...accounts].sort((a,b)=>rank(a)-rank(b));
+}
