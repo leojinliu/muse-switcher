@@ -1,7 +1,8 @@
 import { orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
-import { probeBoards, cachedBoard, refreshBoard, scanBoard, type BoardItem } from './boards';
+import { probeBoards, cachedBoard, refreshBoard, scanBoard, fetchSpaceHtml, type BoardItem } from './boards';
+import { spaceSlug } from '../shared/board-fields';
 import { historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
@@ -314,6 +315,16 @@ type ModalState =
       items: BoardItem[];
       spaces?:boolean;
       warnings?:string[];
+    }
+  | {
+      kind: "space_view";
+      title: string;
+      accountId: string;
+      path: string;
+      slug: string;
+      html?: string;
+      error?: string;
+      loading?: boolean;
     }
   | {
       kind: "command_palette";
@@ -2504,6 +2515,31 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "space_view") {
+    const m = modal;
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box space-view-box">
+          <div class="modal-head">
+            <span>${ICO.layers} ${esc(m.title)}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body space-view-body">
+            ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
+            ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>
+              <p class="hint-text">可改用旧方式在账号页打开。</p>` : ""}
+            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(m.html)}"></iframe>` : ""}
+          </div>
+          <div class="modal-foot">
+            <button class="btn" data-space-back="1">返回 Spaces</button>
+            <button class="btn" data-space-fallback="1">在账号页打开（旧方式）</button>
+            <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (modal.kind === "tasks") {
     const spaces = modal.spaces;
     const items = modal.items;
@@ -2529,7 +2565,7 @@ function renderModal(): string {
                 </div>
                 <div class="panel-card-desc">${spaces?esc(it.path || ''):esc([it.schedule,it.status].filter(Boolean).join(' · '))}</div>
               </div>
-              <button class="btn xs" data-path="${esc(it.path||'')}" data-task-open-acc="${esc(it.accountId)}">${spaces && it.path?"Open":t("tasksOpenAccount", languagePref)}</button>
+              <button class="btn xs" data-path="${esc(it.path||'')}" ${spaces?`data-space-slug="${esc(spaceSlug(it))}" data-space-title="${esc(it.title)}"`:''} data-task-open-acc="${esc(it.accountId)}">${spaces && it.path?"Open":t("tasksOpenAccount", languagePref)}</button>
             </div>
           </div>
         `
@@ -2712,6 +2748,8 @@ function render(): void {
     if (board && renderedBoard === key) return;
     renderedBoard = key;
   } else renderedBoard = '';
+  // A live Space iframe must not reload on native snapshot events.
+  if (modal?.kind === 'space_view' && modal.html && root.querySelector('.space-frame')) return;
 
   const searchCursor = document.activeElement?.id === 'account-search-input'
     ? (document.activeElement as HTMLInputElement).selectionStart : null;
@@ -2914,11 +2952,45 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-task-open-acc]").forEach((el) => {
     el.onclick = () => {
       const accId = el.dataset.taskOpenAcc!;
+      const slug = el.dataset.spaceSlug;
+      if (slug !== undefined) {
+        // Spaces open in-app via export.html; never navigate muse.ai first.
+        const view = {kind:'space_view' as const,title:el.dataset.spaceTitle||'Space',accountId:accId,
+          path:el.dataset.path||'',slug,loading:true};
+        void (async () => {
+          await openModal(view);
+          const acc = snapshot?.accounts.find(a=>a.id===accId);
+          try {
+            if (!acc) throw new Error('账号不存在');
+            const html = await fetchSpaceHtml(acc,slug);
+            if (modal === view) { Object.assign(view,{html,loading:false}); render(); }
+          } catch (e) {
+            if (modal === view) { Object.assign(view,{error:e instanceof Error?e.message:String(e),loading:false}); render(); }
+          }
+        })();
+        return;
+      }
       void (async () => {
         await openModal(null);
         await runAction(async () => {
           await api.selectAccount(accId);
           if (el.dataset.path) await historyRequest(accId,el.dataset.path,true);
+        });
+      })();
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-space-back]").forEach((el) => {
+    el.onclick = () => void openTasksModal(true);
+  });
+  document.querySelectorAll<HTMLElement>("[data-space-fallback]").forEach((el) => {
+    el.onclick = () => {
+      if (modal?.kind !== 'space_view') return;
+      const {accountId,path} = modal;
+      void (async () => {
+        await openModal(null);
+        await runAction(async () => {
+          await api.selectAccount(accountId);
+          if (path) await historyRequest(accountId,path,true);
         });
       })();
     };

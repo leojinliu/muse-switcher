@@ -1,10 +1,10 @@
-import { isSpaceNoise, taskFields, orderedTasks } from '../shared/board-fields';
+import { isSpaceNoise, taskFields, orderedTasks, dedupeSpaces, spaceSlug } from '../shared/board-fields';
 import { invoke } from './bridge';
 import { mergeHistory } from '../shared/history';
 import { historyRequest, indexStore } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
-export type BoardItem = ScheduledTaskItem & { detail?:string; path?:string; icon?:string; nextRun?:string; nextStamp?:number };
+export type BoardItem = ScheduledTaskItem & { detail?:string; path?:string; slug?:string; icon?:string; nextRun?:string; nextStamp?:number };
 
 function taskTime(r:Record<string,any>, zone?:string) {
   const raw = r.schedule ?? r.cron ?? r.recurrence ?? '';
@@ -47,6 +47,22 @@ export async function probeBoards(a:MuseAccountRecord, valid:()=>boolean) {
   return {probe,info:notes.join(' · ')};
 }
 
+type SpaceExport = {html?:string; bytes?:number; stage?:string; error?:string; notes?:string[]};
+// In-app Space render source: standalone export.html over the same gateway.
+// Throws with the failing stage so the UI can show it and fall back to Open.
+export async function fetchSpaceHtml(a:MuseAccountRecord, slug:string):Promise<string> {
+  if (!/^[\w-]{1,128}$/.test(slug)) throw new Error('Space slug 无效');
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    const r=await Promise.race([
+      invoke<SpaceExport>('museHistory',{id:a.id,action:'spaceExport',slug}),
+      new Promise<SpaceExport>(resolve=>{ timer=setTimeout(()=>resolve({error:'export.html 超时（65 秒）'}),65000); })
+    ]);
+    if (r?.html && r.html.length<=8*1024*1024 && /</.test(r.html)) return r.html;
+    throw new Error(r?.error || (r?.stage ? r.stage+' 未返回 HTML' : 'export.html 未返回 HTML'));
+  } finally { clearTimeout(timer); }
+}
+
 export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(message:string)=>void, gateway?:Awaited<ReturnType<typeof probeBoards>>) {
     const items:BoardItem[] = [];
     let reason = '';
@@ -68,9 +84,10 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
           path = link.replace(/^\/spaces?\//,'/library/artifacts/');
         }
         const key = path || id || title+JSON.stringify(schedule);
-        if (seen.has(key)) continue;
+        if (!spaces && seen.has(key)) continue;
         seen.add(key);
-        items.push({id:key, accountId:a.id,accountAlias:a.alias,path,nextStamp,
+        items.push({id:key, accountId:a.id,accountAlias:a.alias,path,
+          slug:spaces ? (spaceSlug({slug:String(r.slug||''),path}) || undefined) : undefined,nextStamp,
           ...(spaces ? {title:title||key,schedule,nextRun} : taskFields(title||key,schedule,nextRun)),
           detail:spaces ? undefined : String(r.detail || (r.description !== title && r.description) || ""),
           icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
@@ -80,7 +97,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
     if(protocol?.length) normalize(protocol);
     if(items.length) {
       sources.set(keyName,'协议（合并缓存） · '+info);
-      return items;
+      return spaces ? dedupeSpaces(items) : items;
     }
     const fallback='协议无可用条目 · '+info;
     sources.set(keyName,fallback);
@@ -88,7 +105,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
     if (spaces && !items.length) throw new Error(reason || '未找到空间');
     if(items.length) sources.set(keyName,'DOM（合并缓存） · '+fallback);
     if (!spaces && reason) partial(reason);
-    return items;
+    return spaces ? dedupeSpaces(items) : items;
 }
 
 const memory = new Map<string,BoardItem[]>();
@@ -110,7 +127,7 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
       } catch { /* A corrupt entry must not prevent the other profiles loading. */ }
     }
     const rows=memory.get(key)||[];
-    for (const row of spaces ? rows : orderedTasks(rows)) items.push({...row,accountAlias:a.alias});
+    for (const row of spaces ? dedupeSpaces(rows) : orderedTasks(rows)) items.push({...row,accountAlias:a.alias});
     const source=sources.get(key);
     const cached=rows.length?'缓存':'无缓存';
     if(source || failures.has(key) || rows.length) {
@@ -139,7 +156,7 @@ export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:(pa
         status:row.status || old.status, nextStamp:row.nextRun ? row.nextStamp : old.nextStamp, nextRun:row.nextRun || old.nextRun,
         icon:!row.icon || row.icon==='🗂️' ? old.icon || row.icon : row.icon} : row);
     }
-    const rows=[...merged.values()];
+    const rows=spaces ? dedupeSpaces([...merged.values()]) : [...merged.values()];
     memory.set(key,rows);
     failures.delete(key);
     try { localStorage.setItem(key,JSON.stringify(rows)); }

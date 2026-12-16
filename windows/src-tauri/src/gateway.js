@@ -2,8 +2,15 @@
 // Polled synchronously by eval_with_callback; only projected data survives the closure.
 (() => {
   if (location.href !== 'https://muse.ai/robots.txt' || document.readyState === 'loading') return null;
-  if (window.__boardProbe) return window.__boardProbe;
-  const result = window.__boardProbe = {waiting:true, stage:'session', spaces:[], tasks:[], history:[], notes:[]};
+  // spaceExport: manager injects only a validated slug before this script.
+  // spaces.export_html route idea: nikships/muse-cli (MIT); own implementation.
+  const exportSlug = typeof window.__spaceExportSlug==='string' ? window.__spaceExportSlug : '';
+  if (exportSlug) {
+    if (window.__spaceExportProbe) return window.__spaceExportProbe;
+  } else if (window.__boardProbe) return window.__boardProbe;
+  const result = exportSlug
+    ? window.__spaceExportProbe = {waiting:true, stage:'session', html:'', bytes:0, notes:[]}
+    : window.__boardProbe = {waiting:true, stage:'session', spaces:[], tasks:[], history:[], notes:[]};
   const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
   const check = ok => { if (!ok) throw Error(); };
   const bytes = s => new TextEncoder().encode(s);
@@ -93,7 +100,7 @@
       socket.binaryType='arraybuffer';
       socket.onmessage=e=>{
         buffered+=e.data.byteLength;
-        if(buffered>8*1024*1024 || queue.length>512) { socket.close(); closed=true; }
+        if(buffered>10*1024*1024 || queue.length>1024) { socket.close(); closed=true; }
         else queue.push(new Uint8Array(e.data));
         wake?.();
       };
@@ -168,20 +175,21 @@
   }
   function client(channel) {
     let stream=0;
-    return async function request(path,body) {
+    return async function request(path,body,opts={}) {
       result.stage=path.split('?')[0];
       await pause(550);
       const id=++stream;
       const header=(k,v)=>field(3,join(field(1,k),field(2,v)));
       const http=join(field(1,body?'POST':'GET'),field(2,path),header('x-app-id',app),header('accept-encoding','identity'),
+        opts.accept?header('accept',opts.accept):empty,
         body?join(header('content-type','application/json'),field(4,JSON.stringify(body))):empty,field(5,1));
       const envelope=join(field(1,0),field(2,join(field(1,id),field(2,http))));
       await channel.send(join(field(1,crypto.getRandomValues(new Uint32Array(1))[0]),field(2,0),field(3,1),field(4,envelope)));
       const parts=[],groups=new Map();
       let size=0,status=0;
-      for(let count=0;count<512;count++) {
+      for(let count=0;count<(opts.raw?4096:512);count++) {
         const packet=unpack(await channel.read());
-        let data=packet[4]; size+=data.length; check(size<=4*1024*1024);
+        let data=packet[4]; size+=data.length; check(size<=(opts.raw?8*1024*1024:4*1024*1024));
         const total=packet[3]||1,index=packet[2]||0;
         if(total!==1) {
           check(total<=512 && index<total);
@@ -199,8 +207,12 @@
         parts.push(msg[head?3:1]||empty);
         if(msg[head?4:2]===1) {
           check(Number.isInteger(status) && status>=100 && status<600);
-          if(status!==200) { result.notes.push(`${result.stage} HTTP ${status}`); return null; }
-          return JSON.parse(new TextDecoder().decode(join(...parts)));
+          if(status!==200) { result.stage+=' HTTP '+status; result.notes.push(result.stage); return null; }
+          const all=join(...parts);
+          // Binary routes (channel "media") use the same ServiceFrame
+          // response/body_chunk stream; only the body is not JSON.
+          if(opts.raw) { check(all.length<=8*1024*1024); return all; }
+          return JSON.parse(new TextDecoder().decode(all));
         }
       }
       throw Error();
@@ -276,8 +288,20 @@
     }
     if(more) for(let i=1;i<Math.min(5,sessions.length);i++) if(!await history(i)) break;
   }
+  async function exportSpace(get) {
+    check(/^[\w-]{1,128}$/.test(exportSlug));
+    const raw=await get('/spaces/'+exportSlug+'/export.html',null,{raw:true,accept:'text/html'});
+    check(raw && raw.length);
+    result.html=new TextDecoder('utf-8',{fatal:false}).decode(raw);
+    check(/</.test(result.html));
+    result.bytes=raw.length;
+    result.stage='export.html 完成';
+  }
   (async()=>{
-    try { await probe(client(await noise(await connect()))); }
+    try {
+      const get=client(await noise(await connect()));
+      if(exportSlug) await exportSpace(get); else await probe(get);
+    }
     catch { result.error=result.stage+' 失败或协议不匹配'; }
     finally { socket?.close(); result.waiting=false; }
   })();

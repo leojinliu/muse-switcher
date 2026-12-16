@@ -36,3 +36,18 @@ test('task detail preserves hyphens in title and extra separators in details',()
   assert.deepEqual(taskLabel('Wi-Fi','check'),{title:'Wi-Fi',detail:'check'});
   assert.deepEqual(taskLabel('Wi-Fi'),{title:'Wi-Fi',detail:''});
 });
+
+import { dedupeSpaces } from '../shared/board-fields';
+test('spaces dedupe merges DOM icon row with protocol slug/path row',()=>{
+  const rows=[
+    {id:'dom-1',accountId:'a',title:'Bridge',icon:'https://muse.ai/icon.png',schedule:'',status:''},
+    {id:'/library/artifacts/bridge-x',accountId:'a',title:' bridge ',slug:'bridge-x',path:'/library/artifacts/bridge-x',icon:'🗂️',schedule:'',status:''},
+    {id:'/library/artifacts/roon',accountId:'a',title:'Roon',slug:'roon',path:'/library/artifacts/roon',icon:'🎵',schedule:'',status:''},
+    {id:'dom-2',accountId:'b',title:'Bridge',icon:'🌉',schedule:'',status:''}];
+  const out=dedupeSpaces(rows);
+  assert.equal(out.length,3);
+  assert.equal(out[0].slug,'bridge-x');
+  assert.equal(out[0].path,'/library/artifacts/bridge-x');
+  assert.equal(out[0].icon,'https://muse.ai/icon.png');
+  assert.equal(out[2].accountId,'b');
+});

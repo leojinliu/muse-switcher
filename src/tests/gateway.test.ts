@@ -10,7 +10,7 @@ function page() {
 }
 function helpers() {
   return runInNewContext(script.slice(0,script.lastIndexOf('  (async()=>'))+
-    'return {field,join,unpack,probe,result,client}; })()',page());
+    'return {field,join,unpack,probe,result,client,exportSpace}; })()',page());
 }
 test('gateway only runs on the isolated exact URL and never returns credentials on socket failure',async()=>{
   const context=page();
@@ -51,4 +51,24 @@ test('session/history projections and manifest allowlist, no synthetic task from
   assert.equal(result.spaces[1].title,'Work');
   assert.equal(result.history[0].body,'hello');
   assert.doesNotMatch(JSON.stringify(result),/secret/);
+});
+
+test('export.html raw body chunks reassemble as HTML, HTTP error keeps stage',async()=>{
+  const html='<html><body>Bridge</body></html>';
+  const {client,join,field,result}=helpers();
+  const mk=(status:number,body:string,id=1)=>{
+    const head=join(field(1,status),field(3,body.slice(0,10)),field(4,0));
+    const chunk=join(field(1,body.slice(10)),field(2,1));
+    return [join(field(1,7),field(2,0),field(3,1),field(4,join(field(1,join(field(1,id),field(3,head)))))),
+            join(field(1,8),field(2,0),field(3,1),field(4,join(field(1,join(field(1,id),field(4,chunk))))))];
+  };
+  const frames=mk(200,html);
+  const get=client({send:(d:Uint8Array)=>assert.match(new TextDecoder().decode(d),/\/spaces\/bridge-x\/export\.html/),
+    read:()=>frames.shift()});
+  const raw=await get('/spaces/bridge-x/export.html',null,{raw:true,accept:'text/html'});
+  assert.equal(new TextDecoder().decode(raw),html);
+  const errFrames=mk(404,'not found');
+  const get2=client({send:()=>{},read:()=>errFrames.shift()});
+  assert.equal(await get2('/spaces/nope/export.html',null,{raw:true}),null);
+  assert.match(result.stage,/export\.html HTTP 404/);
 });

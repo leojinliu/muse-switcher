@@ -64,3 +64,40 @@ export function taskLabel(title:string, detail='') {
   if (detail.trim()) return {title:parts?.[2]===detail.trim() ? parts[1] : title, detail:detail.trim()};
   return parts ? {title:parts[1].trim(), detail:parts[2].trim()} : {title,detail:''};
 }
+
+// Protocol rows carry slug/path; DOM/cache rows may carry only an icon and a
+// different id. Merge same-account rows by slug or normalized title, keeping
+// the real icon plus the protocol slug/path.
+export type SpaceRow = {id:string; accountId:string; title:string; path?:string; slug?:string; icon?:string;
+  schedule?:string; status?:string; nextRun?:string; nextStamp?:number};
+export function spaceSlug(row:Partial<SpaceRow>):string {
+  if (typeof row.slug==='string' && /^[\w-]{1,128}$/.test(row.slug)) return row.slug;
+  const m=/^\/(?:spaces?|library\/artifacts)\/([\w-]{1,128})\/?$/.exec(row.path||'');
+  return m ? m[1] : '';
+}
+export function normalizedSpaceTitle(title:string):string {
+  return title.normalize('NFKC').toLowerCase().replace(/[\s\-_·|•:：,，.。!！?？'"“”‘’()（）[\]【】]+/g,'');
+}
+const realIcon=(icon?:string)=>!!icon && icon!=='🗂️';
+export function dedupeSpaces<T extends SpaceRow>(rows:T[]):T[] {
+  const out:T[]=[];
+  for (const row of rows) {
+    const slug=spaceSlug(row), title=normalizedSpaceTitle(row.title||'');
+    const i=out.findIndex(old=>old.accountId===row.accountId &&
+      ((slug && spaceSlug(old)===slug) || (title && normalizedSpaceTitle(old.title||'')===title)));
+    if (i<0) { out.push(slug && !row.slug ? {...row,slug} : row); continue; }
+    const old=out[i], oldSlug=spaceSlug(old);
+    // An explicit slug (protocol) beats a path-derived one; otherwise the
+    // later (fresher) row's path wins.
+    const keepSlug = row.slug ? slug : old.slug ? oldSlug : slug || oldSlug;
+    const path = keepSlug ? '/library/artifacts/'+keepSlug : row.path || old.path;
+    out[i]={...old,...row,
+      title:old.title || row.title,
+      slug:keepSlug || undefined, path,
+      id:path || keepSlug || row.id || old.id,
+      icon:realIcon(row.icon) ? row.icon : realIcon(old.icon) ? old.icon : row.icon || old.icon,
+      schedule:row.schedule || old.schedule, status:row.status || old.status,
+      nextRun:row.nextRun || old.nextRun, nextStamp:row.nextRun ? row.nextStamp : old.nextStamp};
+  }
+  return out;
+}

@@ -768,7 +768,7 @@ impl AppManager {
   // shares the account's WebView2 profile, but not its navigation stack.
   async fn scan_account(&self, app: &AppHandle, id: &str, action: &str, request: &Value) -> Result<Value,String> {
     // Each job owns a separate child view and deadline, even within one profile.
-    let limit = if action == "history" { 360 } else { 30 };
+    let limit = if action == "history" { 360 } else if action == "spaceExport" { 60 } else { 30 };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
     let (acc, dir, base) = {
       let st = tokio::time::timeout_at(deadline, self.inner.lock()).await
@@ -791,7 +791,8 @@ impl AppManager {
     url.set_query(None);
     url.set_fragment(None);
     url.set_path("/");
-    if action == "gateway" {
+    let gateway_page = matches!(action, "gateway" | "spaceExport");
+    if gateway_page {
       url = Url::parse("https://muse.ai/robots.txt").map_err(|_| "网关地址无效")?;
     }
     let host = match url.host_str() {
@@ -819,7 +820,7 @@ impl AppManager {
         }, true);
         if (window.showOpenFilePicker) window.showOpenFilePicker = async () => { throw new DOMException('Scan', 'AbortError'); };
       })()"#);
-    if action == "gateway" {
+    if gateway_page {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js("Pacific/Auckland"));
     } else if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
@@ -831,12 +832,21 @@ impl AppManager {
       builder,LogicalPosition::new(-4096.0,-4096.0),LogicalSize::new(1280.0,900.0),
     ).map_err(|e| format!("创建后台视图失败：{e}"))?;
     // Never run DOM/network diagnostics on the token-bearing gateway page.
-    if action == "gateway" {
+    if gateway_page {
+      // Only a validated slug crosses into the page; tokens stay in its closure.
+      let script = if action == "spaceExport" {
+        let slug = request["slug"].as_str().unwrap_or_default();
+        if slug.is_empty() || slug.len() > 128 || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+          let _ = wv.close();
+          return Err("Space slug 无效".into());
+        }
+        format!("window.__spaceExportSlug={};{}", json!(slug), muse_scripts::BOARD_GATEWAY_JS)
+      } else { muse_scripts::BOARD_GATEWAY_JS.to_owned() };
       let mut last = json!({"stage":"robots.txt"});
       let done = tokio::time::timeout_at(deadline, async {
         loop {
           tokio::time::sleep(Duration::from_millis(450)).await;
-          if let Some(v) = Self::eval_json(&wv, muse_scripts::BOARD_GATEWAY_JS).await.filter(Value::is_object) {
+          if let Some(v) = Self::eval_json(&wv, &script).await.filter(Value::is_object) {
             last = v;
             if last["waiting"] == false { break; }
           }
@@ -1743,7 +1753,7 @@ impl AppManager {
         let id = arg0["id"].as_str().ok_or("缺少账号")?;
         let action = arg0["action"].as_str().ok_or("缺少操作")?;
         if matches!(action, "history" | "detail") { return Err("聊天页面索引已关闭".into()); }
-        if matches!(action, "spaces" | "tasks" | "gateway") {
+        if matches!(action, "spaces" | "tasks" | "gateway" | "spaceExport") {
           return self.scan_account(app, id, action, &arg0).await;
         }
         let label = self.ensure_account_view(app, id, false).await?;
