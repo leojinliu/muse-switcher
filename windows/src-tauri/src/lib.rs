@@ -111,14 +111,20 @@ pub fn run() {
       }
       let _ = tray_builder.build(app)?;
 
+      // Dark from the first frame: Leo reported a white flash on launch.
+      // Window and WebViews get the app's dark background (#0d0d0d) and the
+      // window stays hidden until the manager view has had a chance to paint.
       let main_window = tauri::window::WindowBuilder::new(app, "main")
         .title("Muse Space")
         .inner_size(1360.0, 880.0)
         .min_inner_size(980.0, 640.0)
+        .background_color(tauri::window::Color(13, 13, 13, 255))
+        .visible(false)
         .build()?;
 
       let manager_builder =
         tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
+          .background_color(tauri::window::Color(13, 13, 13, 255))
           .disable_drag_drop_handler()
           .on_navigation(|url| {
             url.scheme() == "tauri"
@@ -131,6 +137,17 @@ pub fn run() {
         LogicalPosition::new(0.0, 0.0),
         LogicalSize::new(1360.0, 880.0),
       )?;
+
+      // Reveal only after the first frame can have painted (dark bg above
+      // covers the gap either way, so no white flash).
+      {
+        let win = main_window.clone();
+        std::thread::spawn(move || {
+          std::thread::sleep(std::time::Duration::from_millis(400));
+          let _ = win.show();
+          let _ = win.set_focus();
+        });
+      }
 
       let app_for_ev = app.handle().clone();
       let mgr_for_ev = Arc::clone(&mgr);
