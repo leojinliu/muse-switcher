@@ -107,7 +107,9 @@ function spaceShim(slug:string) {
     const onLink=e=>{ const href=linkOf(e); if(!href) return;
       try{ const u=new URL(href,location.href);
         if(/^https?:$/.test(u.protocol) && !proxied(u.href)) {
-          e.preventDefault(); e.stopPropagation(); openExt(u.href); }
+          e.preventDefault(); e.stopPropagation(); openExt(u.href);
+          showErr('已交给外部浏览器打开：'+u.href.slice(0,120));
+          setTimeout(()=>{ const el=document.getElementById('__space_err'); if(el) el.remove(); },3000); }
       }catch{} };
     document.addEventListener('click',onLink,true);
     document.addEventListener('auxclick',onLink,true);
@@ -275,7 +277,7 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
 }
 // Space cache: last inlined export per account+slug, shown instantly on
 // reopen while a fresh copy loads in the background for next time.
-const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v3:${accId}:${slug}`;
+const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v4:${accId}:${slug}`;
 function readSpaceCache(accId:string, slug:string):string {
   try { return localStorage.getItem(spaceCacheKey(accId,slug)) || ''; } catch { return ''; }
 }
@@ -291,7 +293,7 @@ window.addEventListener('message', async (e:MessageEvent) => {
     if (modal?.kind !== 'space_view') return;
     const url = String(d.url||'');
     if (/^https?:\/\/[^\s]+$/i.test(url) && url.length<=2048)
-      void api.openExternalUrl(url).then(()=>showToast('已在浏览器打开链接'))
+      void api.openExternalUrl(url).then((ok:any)=>showToast(ok===false?'打开链接失败':'已在浏览器打开链接',ok===false))
         .catch(()=>showToast('打开链接失败',true));
     return;
   }
@@ -732,6 +734,17 @@ function esc(s: unknown): string {
 
 function showToast(text: string, isError = false): void {
   localToast = { text, isError };
+  // render() early-returns while a Space frame is live, which hid the
+  // link-opened toast; paint a fixed toast directly in that state.
+  if (modal?.kind === 'space_view' && document.querySelector('.space-frame')) {
+    let el = document.getElementById('space-toast');
+    if (!el) { el = document.createElement('div'); el.id = 'space-toast';
+      el.style.cssText = 'position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:99999;'+
+        'background:#1a1a1a;color:#f5f5f5;border:1px solid #404040;border-radius:8px;padding:10px 14px;font:13px system-ui';
+      document.body.appendChild(el); }
+    el.textContent = text;
+    setTimeout(()=>el?.remove(), 3500);
+  }
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     localToast = null;
@@ -3342,9 +3355,14 @@ function bindEvents(): void {
             if (!acc) throw new Error('账号不存在');
             const html = await inlineSpaceAssets(acc,slug,await fetchSpaceHtml(acc,slug));
             writeSpaceCache(accId,slug,html);
-            // With cache on screen, keep it (no reload flicker); the fresh
-            // copy serves the next open. Without cache, show it now.
-            if (modal === view && !cached) { Object.assign(view,{html,loading:false}); render(); }
+            if (modal === view && html !== cached) {
+              Object.assign(view,{html,loading:false});
+              // render() early-returns while a Space frame is live, so swap
+              // srcdoc in place; otherwise a stale cached shell (the old
+              // white-screen Roon) would stay on screen forever.
+              const frame=document.querySelector<HTMLIFrameElement>('.space-frame');
+              if (frame && cached) frame.srcdoc=spaceDocument(slug,html); else render();
+            }
           } catch (e) {
             if (modal === view && !cached) { Object.assign(view,{error:e instanceof Error?e.message:String(e),loading:false}); render(); }
           }
