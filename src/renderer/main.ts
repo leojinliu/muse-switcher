@@ -231,10 +231,10 @@ function avatarStyleFor(acc: MuseAccountRecord): string {
 
 function resetSuffix(d:MuseAccountRecord['quotaDetail']) {
   const days = Math.ceil(((d?.freeResetMs || 0)-Date.now())/86400000);
-  if (days>0) return ` · Reset in ${days} days`;
+  if (days>0) return `  Reset in ${days} days`;
   if (!d || d.freeResetMs || !/\bfree\b|免费/i.test(d.planLabel)) return '';
   const match = d.planSubtext?.match(/(?:resets? in\s*|还有)?(\d+)\s*(?:days?\b|天后重置)/i);
-  return match ? ` · Reset in ${match[1]} days` : '';
+  return match ? `  Reset in ${match[1]} days` : '';
 }
 
 type ModalState =
@@ -724,7 +724,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       if (pPct !== null && pPct >= 100 && ePct !== null) {
         compactBarPct = ePct;
         compactBarCls = ePct >= 95 ? "danger" : ePct >= 80 ? "warn" : "";
-        compactQuotaLabel = `基础已满 · 额外 ${ePct}%`;
+        compactQuotaLabel = `基础已满  额外 ${ePct}%`;
       } else if (pPct !== null) {
         compactBarPct = pPct;
         compactBarCls = pPct >= 95 ? "danger" : pPct >= 80 ? "warn" : "";

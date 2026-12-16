@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isSpaceNoise, taskFields} from '../shared/board-fields';
+import {isSpaceNoise, taskFields, orderedTasks} from '../shared/board-fields';
 
 test('only remove the library action from Spaces',()=>{
   assert.ok(isSpaceNoise(' Show in\nLibrary '));
@@ -20,4 +20,12 @@ test('named profiles first in fixed order, stable unknowns, no input mutation',(
   const accounts=['x','阿哒','阿哒哒','咪头子','小小咪头','y','小咪头'].map(alias=>({alias}));
   assert.deepEqual(orderedAccounts(accounts).map(a=>a.alias),['小咪头','小小咪头','咪头子','阿哒哒','阿哒','x','y']);
   assert.equal(accounts[0].alias,'x');
+});
+
+test('next run sorts within a board without mutating cache; unknowns and ties stay stable',()=>{
+  const now=new Date(2026,11,16,7);
+  const values=['—','Tomorrow 8 AM','下午2:00','09:00','Today 9 AM','', '12月17日 07:00','localized'];
+  const rows=values.map((nextRun,i)=>({nextRun,schedule:'',nextStamp:i===7?new Date(2026,11,16,10).getTime():undefined}));
+  assert.deepEqual(orderedTasks(rows,now).map(r=>rows.indexOf(r)),[3,4,7,2,6,1,0,5]);
+  assert.deepEqual(rows.map(r=>r.nextRun),values);
 });

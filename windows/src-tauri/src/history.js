@@ -285,11 +285,24 @@
           const seed=listRoot ? buttons.find(el=>listRoot.contains(el)) : peer;
           const box=saved?.box?.isConnected ? saved.box : seed && scrollBox(seed);
           const top=saved?.top ?? path.top;
-          if (box && Number.isFinite(top) && box.scrollTop!==top) {
-            box.scrollTop=top;
-            return {...wait('恢复侧栏对话位置'),phase:'restore'};
+          if (box && Number.isFinite(top)) {
+            // Reordering on selection and variable row heights shift virtual windows.
+            // Search near the original offset, never select by position alone.
+            if (state.restore?.index!==path.index || state.restore.box!==box) {
+              state.restore={index:path.index,box,step:0};
+            }
+            const stride=Math.floor(box.clientHeight*0.75);
+            const limit=Math.max(0,box.scrollHeight-box.clientHeight);
+            while (state.restore.step<=8) {
+              const n=state.restore.step++;
+              const offset=n ? top+(n%2?1:-1)*Math.ceil(n/2)*stride : top;
+              if (n && (!stride || offset<0 || offset>limit)) continue;
+              if (box.scrollTop===offset) continue;
+              box.scrollTop=offset;
+              return {...wait('恢复侧栏对话位置'),phase:'restore'};
+            }
           }
-          return wait('未定位侧栏对话');
+          return wait(`未定位侧栏对话 · 侧栏 ${chatButtons.size} · 匹配 ${candidates.length} · 可恢复 ${Number(!!box && Number.isFinite(top))}`);
         }
         state.index=path.index; state.scrolled=false;
         state.rows=new Map(); state.stable=0; state.last=null;
@@ -380,6 +393,7 @@
     const nextTime=el=>el.getAttribute('data-next-run-at') || el.getAttribute('data-next-run') ||
       el.querySelector('[data-next-run-at]')?.getAttribute('data-next-run-at') ||
       el.querySelector('time[datetime]')?.getAttribute('datetime') || '';
+    const taskCards='[data-task-id],[data-testid*=task-row],[class*=task-item i],[class*=task-card i]';
     const parsedButtons=new Set();
     function taskRows() {
       const rows=new Map(state.rows);
@@ -413,8 +427,8 @@
           if (visible(el) && !el.disabled) countButton=el;
           continue;
         }
-        const once=state.preview && !state.originalButtons.has(text(el)) &&
-          (nextTime(el) || (time.test(raw) && /\b(?:today|tomorrow|next run)\b|今天|明天|下次运行/i.test(raw)));
+        const once=state.originalButtons && !state.originalButtons.has(text(el)) && !chatButtons.has(el) &&
+          (nextTime(el) || /\S+\s+\d{1,2}[:：]\d{2}(?:\s*[ap]m)?$/i.test(raw) || (time.test(raw) && /\b(?:today|tomorrow|next run)\b|今天|明天|下次运行/i.test(raw)));
         if (!once && (!period.test(raw) || (!time.test(raw) && !nextTime(el) && !/\n/.test(caption(el))))) continue;
         const split=start>0 ? start : period.test(raw) ? raw.search(time) : -1;
         const title=split<0 ? raw : raw.slice(0,split).replace(/[\s·|,–—-]+$/,'');
@@ -443,13 +457,15 @@
           (direct.size && (heading || route.test(location.pathname))))) state.expanded=true;
       if (state.expanded || heading || route.test(location.pathname)) {
         for (const [id,row] of direct) state.rows.set(id,row);
-        if (lastDirect && scroll(lastDirect)) { state.stable=0; return wait('加载更多提醒'); }
+        if (lastDirect && !(state.expected && taskRows().length>=state.expected) && scroll(lastDirect)) { state.stable=0; return wait('加载更多提醒'); }
       }
-      if (!state.opened && !heading && !route.test(location.pathname) && direct.size &&
-          !all('[data-task-id],[data-testid*=task-row]').some(visible)) {
-        const rows=[...direct.values()];
-        if (!settle(rows)) return wait('等待任务按钮');
-        return {data:rows};
+      if (!state.opened && !heading && !route.test(location.pathname) && direct.size) {
+        if (all(taskCards).some(visible)) state.preview=direct;
+        else {
+          const rows=[...direct.values()];
+          if (!settle(rows)) return wait('等待任务按钮');
+          return {data:rows};
+        }
       }
     }
     if (!route.test(location.pathname) && !heading && !(board && state.opened)) {
@@ -498,12 +514,12 @@
       }
     }
     if (action==='tasks') {
-      const candidates=new Set([...root.querySelectorAll(taskSelector),...all('[data-task-id],[data-testid*=task-row],[class*=task-item i]')]);
+      const candidates=new Set([...root.querySelectorAll(taskSelector),...all(taskCards)]);
       for (const el of candidates) {
-        if (!visible(el) || el.closest('header,footer,form')) continue;
+        if (!visible(el) || el.closest('header,footer,form,[data-message-id],.markdown')) continue;
         const taskId=el.getAttribute('data-task-id');
-        if (!taskId && !dialog && el.closest(sidebarSelector) && !el.matches('[data-testid*=task-row],[class*=task-item i]')) continue;
-        if (!taskId && !heading && !route.test(location.pathname) && !state.opened && !el.matches('[data-task-id],[data-testid*=schedule i],[class*=task-card i]')) continue;
+        if (!taskId && !dialog && el.closest(sidebarSelector) && !el.matches(taskCards)) continue;
+        if (!taskId && !heading && !route.test(location.pathname) && !state.opened && !el.matches(taskCards+',[data-testid*=schedule i]')) continue;
         const lines=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
         if (!lines.length || lines.length>12 || el.querySelector('th')) continue;
         const [title,...rest]=lines;
@@ -582,17 +598,22 @@
     if (action==='tasks') {
       // Accumulate virtualized rows before settling; keep a partial preview
       // only when the expanded list yielded nothing.
-      if (last && (dialog || heading || state.opened || route.test(location.pathname)) && scroll(last)) {
+      const complete=state.expected && taskRows().length>=state.expected;
+      if (!complete && last && (dialog || heading || state.opened || route.test(location.pathname)) && scroll(last)) {
         state.stable=0;
         return wait('加载更多任务');
       }
       if (state.expected>taskRows().length && Date.now()-state.opened<10000) return wait('等待剩余任务');
       if (!state.rows.size && state.preview?.size) return {data:[...state.preview.values()],warning:'仅发现任务预览'};
-      if (busy || ((last || state.opened || !state.rows.size) && !settle([...state.rows.values()]))) return wait('等待任务列表稳定');
+      // A streaming chat behind a reminder panel is not a task loader.
+      const taskScope=dialog || (heading || route.test(location.pathname) ? root : last?.parentElement);
+      const taskBusy=loaders.some(loader=>taskScope?.contains(loader));
+      if (taskBusy) return wait('任务区域仍在加载');
+      if ((last || state.opened || !state.rows.size) && !settle([...state.rows.values()])) return wait('等待任务列表稳定');
     }
     if (action==='tasks') {
       const data=taskRows();
-      if (!data.length && Date.now()-state.taskStart<20000) return wait('等待任务条目');
+      if (!data.length && Date.now()-state.taskStart<20000) return wait(`等待任务条目 · 已打开 ${Number(!!state.opened)} · 弹窗 ${Number(!!dialog)} · 任务卡 ${all(taskCards).length}`);
       const warning = !data.length ? '未找到任务条目' : state.expected>data.length ? `任务 ${data.length}/${state.expected}` : '';
       return {data,warning};
     }

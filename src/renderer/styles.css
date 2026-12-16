@@ -1212,6 +1212,8 @@ html, body, #app {
 }
 
 .compact-quota-row {
+  min-width: 0;
+  overflow-x: clip;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1237,6 +1239,7 @@ html, body, #app {
 }
 
 .compact-quota-text {
+  min-width: 0;
   flex: none;
   max-width: calc(100% - 7px);
   font-size: 11px;
@@ -1246,6 +1249,8 @@ html, body, #app {
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
+
+.compact-quota-text, .plan-quota > strong { white-space: pre; }
 
 .compact-quota-text.danger {
   color: var(--danger);
@@ -2502,8 +2507,9 @@ code {
 
 .board-scroll > * { flex: none; min-width: 0; overflow-wrap: anywhere; }
 .muse-divider { margin: 0; border: 0; }
+.task-table tr.group-start td { padding-top: 9px; }
+#index-errors > div + div { margin-top: 8px; padding-top: 8px; }
 .muse-divider, .task-table tr.group-start td, #index-errors > div + div,
 .universal-results section + section, .account-list .acc-card + .acc-card {
   border-top: 1px solid var(--border-strong);
-  padding-top: 10px;
 }

@@ -33,3 +33,27 @@ export function orderedAccounts<T extends {alias:string}>(accounts:T[]):T[] {
   };
   return [...accounts].sort((a,b)=>rank(a)-rank(b));
 }
+
+// Keep the original timestamp for sorting; the localized display text may not round-trip.
+export function orderedTasks<T extends {nextRun?:string; nextStamp?:number; schedule:string}>(rows:T[], now=new Date()) {
+  function key(row:T) {
+    if (row.nextStamp != null && Number.isFinite(row.nextStamp)) return row.nextStamp;
+    const value=(row.nextRun || taskFields('',row.schedule,'').nextRun).trim().replace('：',':');
+    if (!value) return Infinity;
+    const time=/^(.*?)(上午|下午)?(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*([ap]m)?$/i.exec(value);
+    if (!time || !(time[4] || time[6])) return Date.parse(value) || Infinity;
+    const [,prefix,cn,h,m,sec,en]=time;
+    const meridian=cn || en;
+    const hour=meridian ? Number(h)%12 + (/pm|下午/i.test(meridian)?12:0) : Number(h);
+    const day=prefix.trim().replace(/(?:[,，]?\s*at|[,，])$/i,'').trim();
+    const when=new Date(now);
+    if (/^(tomorrow|明天)$/i.test(day)) when.setDate(when.getDate()+1);
+    else if (day && !/^(today|今天)$/i.test(day)) {
+      const numeric=/^(?:(\d{4})[-/年])?(\d{1,2})[-/月](\d{1,2})日?$/.exec(day);
+      if (numeric) when.setFullYear(Number(numeric[1]) || now.getFullYear(),Number(numeric[2])-1,Number(numeric[3]));
+      else when.setTime(Date.parse(/\d{4}/.test(day)?day:`${day} ${now.getFullYear()}`));
+    }
+    return when.setHours(hour,Number(m||0),Number(sec||0),0) || Infinity;
+  }
+  return rows.map(row=>({row,time:key(row)})).sort((a,b)=>a.time-b.time).map(x=>x.row);
+}

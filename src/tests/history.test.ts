@@ -448,3 +448,40 @@ test('task words in a chat title do not end Side chats; sidebar loaders do not b
   read(); read(); read();
   assert.equal(read().data,'after');
 });
+
+test('a busy chat outside the reminders dialog does not block stable tasks',()=>{
+  const v=view('/');
+  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nWeekly')]};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('main [aria-busy')?[element('Loading')]:
+    s.startsWith('[role=dialog],dialog')?[dialog]:s.startsWith('button,')?[{...element('All reminders'),click(){}}]:[]});
+  for(let i=0;i<4;i++) v.poll('tasks');
+  assert.equal(v.poll('tasks').data?.[0].title,'Report');
+});
+
+test('in-place reminders include a one-off time-only button and structured sidebar rows',()=>{
+  const v=view('/');
+  const buttons=[{...element('All reminders (2)'),click(){buttons.push({...element('Dentist 09:00'),click(){}});}}];
+  const row={...element('Report\nWeekly'),matches:(s:string)=>s.includes('task-item'),closest:(s:string)=>s.startsWith('nav,')?{}:null};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[data-task-id]') && buttons.length>1?[row]:[]});
+  for(let i=0;i<4;i++) v.poll('tasks');
+  assert.deepEqual(Array.from(v.poll('tasks').data||[],(r:any)=>r.title).sort(),['Dentist 09:00','Report']);
+});
+
+test('detail searches neighboring virtual windows when the saved offset shifted',()=>{
+  const v=view('/');
+  let clicks=0;
+  const box={scrollTop:500,clientHeight:200,scrollHeight:1500};
+  const item={...element('Notes'),matches:()=>false,click:()=>clicks++};
+  Object.assign(v.document,{scrollingElement:box,querySelectorAll:(s:string)=>s.startsWith('button,')?
+    [element('Side chats'),box.scrollTop>=600 && box.scrollTop<800?item:element('Other')]:[]});
+  for(let i=0;i<8 && !clicks;i++) v.poll('detail',{index:'0:1',title:'Notes',route:'',top:500} as any);
+  assert.equal(clicks,1);
+});
+
+test('home sidebar task cards without a dialog retain direct reminder previews',()=>{
+  const v=view('/');
+  const card={...element('Report\nWeekly'),matches:(s:string)=>s.includes('task-card'),closest:(s:string)=>s.startsWith('nav,')?{}:null};
+  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[element('Backup Daily 08:00')]:s.startsWith('[data-task-id]') && s.includes('task-card')?[card]:[]});
+  for(let i=0;i<3;i++) v.poll('tasks');
+  assert.deepEqual(Array.from(v.poll('tasks').data||[],(r:any)=>r.title).sort(),['Backup','Report']);
+});

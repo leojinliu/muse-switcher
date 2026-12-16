@@ -1,8 +1,8 @@
-import { isSpaceNoise, taskFields } from '../shared/board-fields';
+import { isSpaceNoise, taskFields, orderedTasks } from '../shared/board-fields';
 import { historyRequest } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
-export type BoardItem = ScheduledTaskItem & { path?:string; icon?:string; nextRun?:string };
+export type BoardItem = ScheduledTaskItem & { path?:string; icon?:string; nextRun?:string; nextStamp?:number };
 
 function taskTime(r:Record<string,any>) {
   const raw = r.schedule ?? r.cron ?? r.recurrence ?? '';
@@ -11,7 +11,7 @@ function taskTime(r:Record<string,any>) {
   const next = r.next_run_at || r.nextRunAt || r.scheduled_at || split[1] || '';
   const stamp = /^\d{10}(?:\d{3})?$/.test(next) ? Number(next)*(String(next).length===10?1000:1) :
     /^\d{4}-\d\d-\d\dT/.test(next) ? Date.parse(next) : NaN;
-  return {schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Date(stamp).toLocaleString():String(next)};
+  return {nextStamp:Number.isFinite(stamp)?stamp:undefined,schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Date(stamp).toLocaleString():String(next)};
 }
 
 export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(message:string)=>void) {
@@ -24,7 +24,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
       const id = String(r.id ?? r.spaceId ?? r.space_id ?? r.slug ?? '');
       const title = String(r.title || r.name || r.label || r.description || id);
       if (spaces && isSpaceNoise(title)) continue;
-      const {schedule,nextRun} = taskTime(r);
+      const {schedule,nextRun,nextStamp} = taskTime(r);
       let path:string|undefined;
       if (spaces && !r.titleOnly) {
         const link = String(r.path || r.url || r.href || `/spaces/${id}`).replace(/^https:\/\/muse\.ai\//,'/');
@@ -34,7 +34,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
       const key = path || id || title+JSON.stringify(schedule);
       if (seen.has(key)) continue;
       seen.add(key);
-      items.push({id:key, accountId:a.id,accountAlias:a.alias,path,
+      items.push({id:key, accountId:a.id,accountAlias:a.alias,path,nextStamp,
         ...(spaces ? {title:title||key,schedule,nextRun} : taskFields(title||key,schedule,nextRun)),
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
         status:String(r.status ?? r.state ?? '')});
@@ -63,7 +63,7 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
       } catch { /* A corrupt entry must not prevent the other profiles loading. */ }
     }
     const rows=memory.get(key)||[];
-    for (const row of rows) items.push({...row,accountAlias:a.alias});
+    for (const row of spaces ? rows : orderedTasks(rows)) items.push({...row,accountAlias:a.alias});
     if (failures.has(key)) warnings.push(`${a.alias} · ${failures.get(key)}${rows.length?' · 显示上次结果':''}`);
   }
   return {items,warnings};
@@ -81,7 +81,7 @@ export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:(pa
     for (const row of fresh) {
       const old=merged.get(row.id);
       merged.set(row.id,old ? {...old,...row, schedule:row.schedule || old.schedule,
-        status:row.status || old.status, nextRun:row.nextRun || old.nextRun,
+        status:row.status || old.status, nextStamp:row.nextRun ? row.nextStamp : old.nextStamp, nextRun:row.nextRun || old.nextRun,
         icon:!row.icon || row.icon==='🗂️' ? old.icon || row.icon : row.icon} : row);
     }
     const rows=[...merged.values()];
