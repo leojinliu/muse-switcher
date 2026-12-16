@@ -8,12 +8,15 @@
   const proxyReq = window.__spaceProxy && typeof window.__spaceProxy==='object' ? window.__spaceProxy : null;
   const mailboxMode = window.__mailboxProbe===true;
   const notifyMode = window.__notifyProbe===true;
+  const subscribeMode = window.__notifySubscribe===true;
   if (exportSlug) {
     if (window.__spaceExportProbe) return window.__spaceExportProbe;
   } else if (proxyReq) {
     if (window.__spaceProxyProbe) return window.__spaceProxyProbe;
   } else if (mailboxMode) {
     if (window.__mailboxResult) return window.__mailboxResult;
+  } else if (subscribeMode) {
+    if (window.__notifySub) return window.__notifySub;
   } else if (notifyMode) {
     if (window.__notifyResult) return window.__notifyResult;
   } else if (window.__boardProbe) return window.__boardProbe;
@@ -23,6 +26,8 @@
     ? window.__spaceProxyProbe = {waiting:true, stage:'session', status:0, text:'', notes:[]}
     : mailboxMode
     ? window.__mailboxResult = {waiting:true, stage:'session', mailbox:null, threads:[], notes:[]}
+    : subscribeMode
+    ? window.__notifySub = {waiting:true, stage:'session', state:'connecting', events:[], notes:[]}
     : notifyMode
     ? window.__notifyResult = {waiting:true, stage:'session', sessions:[], notes:[]}
     : window.__boardProbe = {waiting:true, stage:'session', spaces:[], tasks:[], history:[], notes:[]};
@@ -350,11 +355,20 @@
     const mb=await get('/api/email/mailbox',null,{cli:true,wantError:true});
     if(mb?.errorBody) { result.error='邮箱未开通或不可用 HTTP '+mb.status+': '+mb.errorBody.replace(/\s+/g,' ').slice(0,200); throw Error(); }
     const box=unwrap(mb);
-    result.mailbox={address:text(box?.address||box?.email||box?.mailbox?.address||box?.mailbox?.email),
+    // Address field name varies; deep-find the first email-shaped string.
+    const findAddr=(v,d=0)=>{ if(d>4||v==null) return '';
+      if(typeof v==='string') return /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(v.trim())?v.trim():'';
+      if(typeof v==='object') for(const x of Object.values(v)) { const r=findAddr(x,d+1); if(r) return r; }
+      return ''; };
+    result.mailbox={address:text(box?.address||box?.email||box?.mailbox?.address||box?.mailbox?.email)||findAddr(box),
       enabled:box?.enabled!==false};
-    const th=await get('/api/email/threads',{}, {cli:true,wantError:true});
-    if(th?.errorBody) { result.notes.push('threads HTTP '+th.status); return; }
-    const rows=unwrap(th)?.data??unwrap(th)?.threads??[];
+    result.notes.push('mailbox keys '+(box&&typeof box==='object'?Object.keys(box).slice(0,12).join(','):'none'));
+    // email.threads.list is GET (nikships/muse-cli routes.json); POST returned empty.
+    const th=await get('/api/email/threads',null,{cli:true,wantError:true});
+    if(th?.errorBody) { result.notes.push('threads HTTP '+th.status+': '+th.errorBody.replace(/\s+/g,' ').slice(0,160)); return; }
+    const tu=unwrap(th);
+    const rows=Array.isArray(tu)?tu:(tu?.data??tu?.threads??tu?.items??[]);
+    result.notes.push('threads keys '+(tu&&typeof tu==='object'&&!Array.isArray(tu)?Object.keys(tu).slice(0,12).join(','):'array')+' rows '+(Array.isArray(rows)?rows.length:-1));
     if(Array.isArray(rows)) for(const row of rows.slice(0,50)) {
       const last=row?.last_message||{};
       result.threads.push({subject:text(row?.subject||last.subject)||'(无主题)',
@@ -380,17 +394,69 @@
     }
     result.stage='notify 完成';
   }
+  // Realtime notifications: one long-lived chat.subscribe stream per account
+  // (ndjson body chunks; sessions.updated covers side chats). Events queue on
+  // window.__notifySub.events for the native side to drain; the 30s session
+  // poll stays as reconciliation/fallback.
+  async function subscribeEvents(channel) {
+    const id=1;
+    const header=(k,v)=>field(3,join(field(1,k),field(2,v)));
+    const payload=JSON.stringify({capabilities:['chat_cancel','delta_stream']});
+    const http=join(field(1,'POST'),field(2,'/chat/subscribe'),header('x-app-id',app),
+      header('accept-encoding','identity'),header('content-type','application/json'),
+      field(4,payload),field(5,1));
+    const envelope=join(field(1,0),field(2,join(field(1,id),field(2,http))));
+    await channel.send(join(field(1,crypto.getRandomValues(new Uint32Array(1))[0]),field(2,0),field(3,1),field(4,envelope)));
+    result.state='live'; result.stage='订阅中'; result.waiting=false;
+    const groups=new Map(); let buf='';
+    const push=rec=>{
+      const kind=text(rec?.type||rec?.event||rec?.kind);
+      if(!/sessions\.updated|message_done|message\.assistant|delta\.message/.test(kind)) return;
+      const sess=rec?.session||rec?.payload?.session||{};
+      result.events.push({kind,session:text(sess.session_id||rec?.session_id),
+        title:text(sess.title||rec?.title).slice(0,80),at:Date.now()});
+      if(result.events.length>100) result.events.splice(0,result.events.length-100);
+    };
+    for(;;) {
+      const packet=unpack(await channel.read());
+      let data=packet[4];
+      const total=packet[3]||1,index=packet[2]||0;
+      if(total!==1) {
+        if(total>512||index>=total) continue;
+        const chunks=groups.get(packet[1])||Array(total).fill(null);
+        chunks[index]=data; groups.set(packet[1],chunks);
+        if(chunks.includes(null)) continue;
+        data=join(...chunks); groups.delete(packet[1]);
+      }
+      const frame=unpack(unpack(data)[1]);
+      if(frame[1]!==id) continue;
+      const head=!!frame[3], msg=unpack(frame[3]||frame[4]);
+      const body=msg[head?3:1];
+      if(body?.length) {
+        buf+=new TextDecoder('utf-8',{fatal:false}).decode(body);
+        let nl;
+        while((nl=buf.indexOf('\n'))>=0) {
+          const line=buf.slice(0,nl).trim(); buf=buf.slice(nl+1);
+          if(line) { try { push(JSON.parse(line)); } catch { /* partial record */ } }
+        }
+        if(buf.length>262144) buf=buf.slice(-65536);
+      }
+      if(msg[head?4:2]===1) { result.state='ended'; result.stage='订阅结束'; return; }
+    }
+  }
   (async()=>{
     try {
-      const get=client(await noise(await connect()));
+      const channel=await noise(await connect());
+      if(subscribeMode) { await subscribeEvents(channel); return; }
+      const get=client(channel);
       if(exportSlug) await exportSpace(get);
       else if(proxyReq) await proxySpace(get);
       else if(mailboxMode) await mailbox(get);
       else if(notifyMode) await notifyProbe(get);
       else await probe(get);
     }
-    catch { result.error=result.stage+' 失败或协议不匹配'; }
-    finally { socket?.close(); result.waiting=false; }
+    catch { result.error=result.stage+' 失败或协议不匹配'; if(subscribeMode) result.state='error'; }
+    finally { if(!subscribeMode||result.state!=='live') socket?.close(); result.waiting=false; }
   })();
   return result;
 })()

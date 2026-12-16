@@ -2554,10 +2554,10 @@ code {
   padding: 6px 0; background: var(--sidebar-bg);
 }
 .search-filters select.input { flex: 1; min-width: 0; width: auto; height: 34px; padding: 4px 8px; font-size: 12px; line-height: 1.4; }
-.modal-box.space-view-box { width: min(96vw, 1100px); }
+.modal-box.space-view-box { width: min(98vw, 1500px); }
 .space-view-body { display: flex; flex-direction: column; min-height: 0; }
 .space-frame {
-  width: 100%; height: min(72vh, 820px); border: 1px solid var(--border);
+  width: 100%; height: min(82vh, 1040px); border: 1px solid var(--border);
   border-radius: 8px; background: #fff;
 }
 

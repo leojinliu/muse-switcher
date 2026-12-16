@@ -77,15 +77,26 @@ function spaceShim(slug:string) {
       setTimeout(()=>{ if(pending.has(id)){ pending.delete(id);
         resolve({status:504,text:JSON.stringify({error:'space proxy timeout'})}); } },60000);
     });
+    // External links go to the local default browser via the parent.
+    document.addEventListener('click',e=>{
+      const a=e.target?.closest?.('a[href]'); if(!a) return;
+      const href=a.getAttribute('href')||'';
+      if(/^https?:\/\//i.test(href)) { e.preventDefault();
+        parent.postMessage({__spaceOpenLink:true,url:href},'*'); }
+    },true);
     const origFetch=window.fetch.bind(window);
     window.fetch=async(input,init={})=>{
       const url=typeof input==='string'?input:input.url;
-      if(!proxied(url)) return origFetch(input,init);
+      if(!proxied(url)) {
+        try { return await origFetch(input,init); }
+        catch(err) { showErr('数据请求被挡：'+String(url).slice(0,160)); throw err; }
+      }
       const u=new URL(url,location.href);
       const method=(init.method||(typeof input!=='string'&&input.method)||'GET').toUpperCase();
       let body=''; try{ body=typeof init.body==='string'?init.body:init.body?String(init.body):''; }catch{}
       const ct=(init.headers&&(init.headers['Content-Type']||init.headers['content-type']))||'application/json';
       const r=await viaParent(u.pathname+u.search,method,body,ct);
+      if((r.status||200)>=400) showErr('数据接口 '+method+' '+u.pathname+' 返回 '+r.status+'：'+String(r.text||'').slice(0,160));
       return new Response(r.text,{status:r.status||200,headers:{'Content-Type':'application/json'}});
     };
     // v1.8.38: never silent-black. If nothing visible rendered in 4s, say so in-frame.
@@ -105,8 +116,43 @@ function spaceDocument(slug:string, html:string) {
   if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (h)=>h+'<head>'+inject+'</head>');
   return inject + html;
 }
+
+let spaceZoom = [1,1.25,1.5].includes(Number(localStorage.getItem('spaceZoom')))
+  ? Number(localStorage.getItem('spaceZoom')) : 1.25;
+// Action Spaces (Roon) ship a shell whose JS/CSS bundles live under the cvm
+// route; the sandboxed srcdoc frame loads them without the account cookie
+// and stays white. Prefetch those subresources through the gateway proxy
+// and inline them before render. Caps keep a hostile Space bounded.
+async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string):Promise<string> {
+  const refs = [...html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)=["']([^"']+)["'][^>]*>/gi)].slice(0,12);
+  let out = html;
+  for (const [tag,kind,ref] of refs) {
+    let path = '';
+    try {
+      const u = new URL(ref, `https://muse.ai/spaces/cvm/${slug}/`);
+      if (u.hostname !== 'muse.ai') continue;
+      if (!u.pathname.startsWith(`/spaces/cvm/${slug}/`) && !u.pathname.startsWith(`/spaces/${slug}/`)) continue;
+      path = u.pathname + u.search;
+    } catch { continue; }
+    try {
+      const r = await spaceProxy(acc, slug, path, 'GET', '', 'application/json');
+      if (r.status !== 200 || !r.text || r.text.length > 1024*1024) continue;
+      const safe = r.text.replace(/<\/script/gi, '<\\/script');
+      out = out.replace(tag, kind.toLowerCase()==='script' ? `<script>${safe}</`+'script>' : `<style>${safe}</style>`);
+    } catch { /* leave the tag; in-frame diagnostics will name it */ }
+  }
+  return out;
+}
 window.addEventListener('message', async (e:MessageEvent) => {
   const d:any = e.data;
+  if (d && d.__spaceOpenLink === true) {
+    const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
+    if (!frame || e.source !== frame.contentWindow) return;
+    const url = String(d.url||'');
+    if (/^https?:\/\/[^\s]+$/i.test(url) && url.length<=2048)
+      void api.openExternalUrl(url).catch(()=>showToast('打开链接失败',true));
+    return;
+  }
   if (!d || d.__spaceProxy !== true) return;
   const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
   if (!frame || e.source !== frame.contentWindow) return;
@@ -164,6 +210,28 @@ async function checkUnread() {
     }
   }
   setTimeout(checkUnread,30000);
+}
+// Realtime drain: local IPC only, events pushed by each account's
+// chat.subscribe stream. Badge/notice immediately; checkUnread poll
+// remains reconciliation + fallback when a stream is down.
+const lastNotifyAt = new Map<string,number>();
+async function drainNotify() {
+  const state = snapshot;
+  if (state) for (const a of state.accounts) {
+    if (!state.warmAccountIds.includes(a.id) || a.authState==='logged_out') continue;
+    try {
+      const r:any = await invoke('museHistory',{id:a.id,action:'notifySubscribe'});
+      const events = Array.isArray(r?.events) ? r.events : [];
+      if (!events.length || a.id===state.activeAccountId) continue;
+      unread.set(a.id,(unread.get(a.id)||0)+events.length); paintUnread(a.id);
+      const now = Date.now();
+      if (now-(lastNotifyAt.get(a.id)||0) > 10000) {
+        lastNotifyAt.set(a.id,now);
+        notify(`Muse · ${a.alias} 新消息${events[events.length-1].title?'：'+events[events.length-1].title:''}`);
+      }
+    } catch { /* stream down; 30s poll covers it */ }
+  }
+  setTimeout(drainNotify,2000);
 }
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
@@ -914,11 +982,6 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
                   </div>`
             }
             ${tagPills}
-          </div>
-          <div class="compact-hover-ops" data-stop-prop="1">
-            <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
-            <button class="icon-op" data-edit-account="${esc(acc.id)}" title="配置账号">${ICO.sliders}</button>
-            <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
           </div>
         </div>
       </div>
@@ -2643,9 +2706,10 @@ function renderModal(): string {
             ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
             ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>
               <p class="hint-text">可改用旧方式在账号页打开。</p>` : ""}
-            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(spaceDocument(m.slug,m.html))}"></iframe>` : ""}
+            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html))}"></iframe>` : ""}
           </div>
           <div class="modal-foot">
+            ${[1,1.25,1.5].map(z=>`<button class="btn ${spaceZoom===z?'primary':''}" data-space-zoom="${z}">${Math.round(z*100)}%</button>`).join('')}
             <button class="btn" data-space-back="1">返回 Spaces</button>
             <button class="btn" data-space-fallback="1">在账号页打开（旧方式）</button>
             <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
@@ -3098,7 +3162,7 @@ function bindEvents(): void {
           const acc = snapshot?.accounts.find(a=>a.id===accId);
           try {
             if (!acc) throw new Error('账号不存在');
-            const html = await fetchSpaceHtml(acc,slug);
+            const html = await inlineSpaceAssets(acc,slug,await fetchSpaceHtml(acc,slug));
             if (modal === view) { Object.assign(view,{html,loading:false}); render(); }
           } catch (e) {
             if (modal === view) { Object.assign(view,{error:e instanceof Error?e.message:String(e),loading:false}); render(); }
@@ -3114,6 +3178,10 @@ function bindEvents(): void {
         });
       })();
     };
+  });
+  document.querySelectorAll<HTMLElement>("[data-space-zoom]").forEach((el) => {
+    el.onclick = () => { spaceZoom = Number(el.dataset.spaceZoom)||1;
+      localStorage.setItem('spaceZoom',String(spaceZoom)); render(); };
   });
   document.querySelectorAll<HTMLElement>("[data-space-back]").forEach((el) => {
     el.onclick = () => void openTasksModal(true);
@@ -4562,7 +4630,7 @@ async function init(): Promise<void> {
   }
   snapshot.accounts = orderedAccounts(snapshot.accounts);
   render();
-  if (isWinPlatform()) { void fourWay.init(); void checkUnread(); }
+  if (isWinPlatform()) { void fourWay.init(); void checkUnread(); void drainNotify(); }
   void refreshBoards();
   maybeAutoPromptUpdate(snapshot);
 }

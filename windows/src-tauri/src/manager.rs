@@ -116,6 +116,7 @@ struct InnerState {
   notice: Option<String>,
   update_state: UpdateState,
   warm_pool: HashMap<String, WarmEntry>,
+  notify_views: HashMap<String, String>,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   syncing_account_ids: HashSet<String>,
@@ -196,6 +197,7 @@ impl AppManager {
         notice: None,
         update_state: UpdateState::initial(app_version),
         warm_pool: HashMap::new(),
+        notify_views: HashMap::new(),
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         syncing_account_ids: HashSet::new(),
@@ -947,6 +949,49 @@ impl AppManager {
     // Cleanup must run even when timeout_at cancels a pending eval.
     wv.close().map_err(|e| format!("关闭后台视图失败：{e}"))?;
     result
+  }
+
+
+  // Realtime notifications: one persistent off-screen gateway view per warm
+  // account holding the chat.subscribe Noise stream. The renderer drains its
+  // event queue over local IPC every 2s; no network polling. A dead/errored
+  // view is recreated on the next drain (renderer keeps the 30s poll as
+  // reconciliation and fallback).
+  async fn notify_subscribe(&self, app: &AppHandle, id: &str) -> Result<Value,String> {
+    let (label, acc, dir) = {
+      let mut st = self.inner.lock().await;
+      let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?.clone();
+      let label = st.notify_views.get(id).cloned();
+      (label, acc, st.user_data_dir.join("profiles").join(id))
+    };
+    let drain = "(()=>{const s=window.__notifySub;if(!s)return null;const events=s.events.splice(0);return {state:s.state,stage:s.stage,events};})()";
+    if let Some(label) = &label {
+      if let Some(wv) = app.get_webview(label) {
+        if let Some(v) = Self::eval_json(&wv, drain).await.filter(Value::is_object) {
+          if v["state"] != "error" && v["state"] != "ended" { return Ok(v); }
+        }
+        let _ = wv.close();
+      }
+      self.inner.lock().await.notify_views.remove(id);
+    }
+    let url = Url::parse("https://muse.ai/robots.txt").map_err(|_| "网关地址无效")?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let label = format!("notify-{}", uuid::Uuid::new_v4());
+    let mut builder = tauri::webview::WebviewBuilder::new(
+      label.clone(), tauri::WebviewUrl::External(url),
+    ).data_directory(dir).focused(false)
+      .initialization_script(&muse_scripts::timezone_override_js("Pacific/Auckland"));
+    if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
+      builder = builder.proxy_url(Url::parse(px).map_err(|_| "代理网址无效")?);
+    }
+    app.get_window("main").ok_or("主窗口不存在")?.add_child(
+      builder, LogicalPosition::new(-4096.0,-4096.0), LogicalSize::new(800.0,600.0),
+    ).map_err(|e| format!("创建订阅视图失败：{e}"))?;
+    self.inner.lock().await.notify_views.insert(id.to_owned(), label.clone());
+    let wv = app.get_webview(&label).ok_or("订阅视图不存在")?;
+    let script = format!("window.__notifySubscribe=true;{}", muse_scripts::BOARD_GATEWAY_JS);
+    let _ = Self::eval_json(&wv, &script).await;
+    Ok(json!({"state":"connecting","stage":"session","events":[]}))
   }
 
   async fn eval_json(wv: &tauri::Webview, js: &str) -> Option<Value> {
@@ -1786,6 +1831,9 @@ impl AppManager {
         if matches!(action, "history" | "detail") { return Err("聊天页面索引已关闭".into()); }
         if matches!(action, "spaces" | "tasks" | "gateway" | "spaceExport" | "spaceProxy" | "mailbox" | "notify") {
           return self.scan_account(app, id, action, &arg0).await;
+        }
+        if action == "notifySubscribe" {
+          return self.notify_subscribe(app, id).await;
         }
         let label = self.ensure_account_view(app, id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号未打开")?;
