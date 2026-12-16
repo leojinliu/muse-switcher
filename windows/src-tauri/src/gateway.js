@@ -340,7 +340,7 @@
     const method=/^(GET|POST|PUT|PATCH|DELETE)$/.test(proxyReq.method||'')?proxyReq.method:'GET';
     check(/^[\w-]{1,128}$/.test(slug));
     check(path.startsWith('/spaces/cvm/'+slug+'/') || path.startsWith('/api/spaces/') ||
-          path.startsWith('/spaces/'+slug+'/'));
+          path.startsWith('/spaces/'+slug+'/') || path.startsWith('/assets/'));
     check(!path.includes('..') && path.length<=2048);
     const body = typeof proxyReq.body==='string' && proxyReq.body.length<=262144 ? proxyReq.body : null;
     const r=await get(path, method==='GET'?null:body, {method,cli:true,wantText:true,raw:true,

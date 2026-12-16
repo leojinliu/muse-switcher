@@ -78,12 +78,15 @@ function spaceShim(slug:string) {
         resolve({status:504,text:JSON.stringify({error:'space proxy timeout'})}); } },60000);
     });
     // External links go to the local default browser via the parent.
+    const openExt=url=>{ try{ const u=new URL(url,location.href);
+      if(/^https?:$/.test(u.protocol)) parent.postMessage({__spaceOpenLink:true,url:u.href},'*');
+    }catch{} };
     document.addEventListener('click',e=>{
       const a=e.target?.closest?.('a[href]'); if(!a) return;
-      const href=a.getAttribute('href')||'';
-      if(/^https?:\/\//i.test(href)) { e.preventDefault();
-        parent.postMessage({__spaceOpenLink:true,url:href},'*'); }
+      const href=a.href||a.getAttribute('href')||'';
+      if(/^https?:\/\//i.test(href)) { e.preventDefault(); openExt(href); }
     },true);
+    window.open=(url)=>{ if(url) openExt(String(url)); return null; };
     const origFetch=window.fetch.bind(window);
     window.fetch=async(input,init={})=>{
       const url=typeof input==='string'?input:input.url;
@@ -101,7 +104,7 @@ function spaceShim(slug:string) {
     };
     // v1.8.38: never silent-black. If nothing visible rendered in 4s, say so in-frame.
     setTimeout(()=>{ try{ const t=(document.body?.innerText||'').trim();
-      if(t.length<2) showErr('Space 页面已拉取但未渲染出内容（正文 '+t.length+' 字，标题「'+document.title+'」）。可能是数据接口未返回或资源被挡，请截图此框。');
+      if(t.length<2) showErr('Space 页面已拉取但未渲染出内容（正文 '+t.length+' 字，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；'):'可能是数据接口未返回。')+'请截图此框。');
     }catch{} },4000);
   })();</`+`script>`;
 }
@@ -124,24 +127,43 @@ let spaceZoom = [1,1.25,1.5].includes(Number(localStorage.getItem('spaceZoom')))
 // and stays white. Prefetch those subresources through the gateway proxy
 // and inline them before render. Caps keep a hostile Space bounded.
 async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string):Promise<string> {
-  const refs = [...html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)=["']([^"']+)["'][^>]*>/gi)].slice(0,12);
-  let out = html;
-  for (const [tag,kind,ref] of refs) {
+  const refs = [...html.matchAll(/<(script|link)\b[^>]*\b(?:src|href)=["']([^"']+)["'][^>]*>/gi)].slice(0,16);
+  const jobs = refs.map(async ([tag,kind,ref]) => {
     let path = '';
     try {
       const u = new URL(ref, `https://muse.ai/spaces/cvm/${slug}/`);
-      if (u.hostname !== 'muse.ai') continue;
-      if (!u.pathname.startsWith(`/spaces/cvm/${slug}/`) && !u.pathname.startsWith(`/spaces/${slug}/`)) continue;
+      if (u.hostname !== 'muse.ai') return null;
+      if (!u.pathname.startsWith(`/spaces/cvm/${slug}/`) && !u.pathname.startsWith(`/spaces/${slug}/`)
+          && !u.pathname.startsWith('/assets/')) return null;
       path = u.pathname + u.search;
-    } catch { continue; }
+    } catch { return null; }
     try {
       const r = await spaceProxy(acc, slug, path, 'GET', '', 'application/json');
-      if (r.status !== 200 || !r.text || r.text.length > 1024*1024) continue;
+      if (r.status !== 200 || !r.text || r.text.length > 2*1024*1024)
+        return {tag, fail:`${path} HTTP ${r.status}`};
       const safe = r.text.replace(/<\/script/gi, '<\\/script');
-      out = out.replace(tag, kind.toLowerCase()==='script' ? `<script>${safe}</`+'script>' : `<style>${safe}</style>`);
-    } catch { /* leave the tag; in-frame diagnostics will name it */ }
+      return {tag, html: kind.toLowerCase()==='script' ? `<script>${safe}</`+'script>' : `<style>${safe}</style>`};
+    } catch (e) { return {tag, fail:`${path} ${e instanceof Error?e.message:e}`}; }
+  });
+  let out = html; const fails:string[] = [];
+  for (const r of await Promise.all(jobs)) {
+    if (!r) continue;
+    if (r.html) out = out.replace(r.tag, r.html);
+    else if (r.fail) fails.push(r.fail);
   }
+  if (fails.length) out = out.replace(/<head[^>]*>/i, h =>
+    h + `<script>window.__spaceAssetFails=${JSON.stringify(fails)};</`+'script>');
   return out;
+}
+// Space cache: last inlined export per account+slug, shown instantly on
+// reopen while a fresh copy loads in the background for next time.
+const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v1:${accId}:${slug}`;
+function readSpaceCache(accId:string, slug:string):string {
+  try { return localStorage.getItem(spaceCacheKey(accId,slug)) || ''; } catch { return ''; }
+}
+function writeSpaceCache(accId:string, slug:string, html:string) {
+  try { if (html.length <= 4*1024*1024) localStorage.setItem(spaceCacheKey(accId,slug), html); }
+  catch { /* quota: cache is best-effort */ }
 }
 window.addEventListener('message', async (e:MessageEvent) => {
   const d:any = e.data;
@@ -232,6 +254,29 @@ async function drainNotify() {
     } catch { /* stream down; 30s poll covers it */ }
   }
   setTimeout(drainNotify,2000);
+}
+// New-mail watch: gateway mailbox poll once a minute per warm account,
+// sequential. Silent baseline first; a thread key never seen before
+// raises the card badge + Windows notice.
+const mailBaseline = new Map<string,Set<string>>();
+async function checkMail() {
+  const state = snapshot;
+  if (state) for (const a of state.accounts) {
+    if (!state.warmAccountIds.includes(a.id) || a.authState==='logged_out') continue;
+    try {
+      const box = await fetchMailbox(a);
+      const keys = new Set(box.threads.map(t=>t.subject+'|'+t.date+'|'+t.count));
+      const prev = mailBaseline.get(a.id);
+      mailBaseline.set(a.id,keys);
+      if (!prev) continue;
+      const fresh = box.threads.filter(t=>!prev.has(t.subject+'|'+t.date+'|'+t.count));
+      if (fresh.length && a.id!==state.activeAccountId) {
+        unread.set(a.id,(unread.get(a.id)||0)+fresh.length); paintUnread(a.id);
+        notify(`Muse 邮箱 · ${a.alias} 新邮件：${fresh[0].subject}`);
+      }
+    } catch { /* mailbox not set up or VM asleep; retry next minute */ }
+  }
+  setTimeout(checkMail,60000);
 }
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
@@ -2721,7 +2766,7 @@ function renderModal(): string {
 
   if (modal.kind === "mail_view") {
     const m = modal;
-    const rows = (m.threads||[]).map(t=>`<div class="panel-card" style="padding:10px 12px">
+    const rows = (m.threads||[]).map(t=>`<div class="panel-card" data-mail-open="1" style="padding:10px 12px;cursor:pointer" title="在账号页打开官方收件箱">
       <div style="font-weight:600">${esc(t.subject)}</div>
       <div class="hint-text">${esc(t.from)}${t.date?' · '+esc(t.date):''}${t.count?' · '+t.count+' 封':''}</div>
       ${t.snippet?`<div class="hint-text">${esc(t.snippet)}</div>`:''}</div>`).join('');
@@ -2735,7 +2780,7 @@ function renderModal(): string {
             ${m.error?`<p class="hint-text">邮箱读取失败：${esc(m.error)}</p>`:''}
             ${!m.loading && !m.error && !rows?'<p class="hint-text">收件箱是空的。</p>':rows}
           </div>
-          <div class="modal-foot"><button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
+          <div class="modal-foot"><button class="btn" data-mail-open="1">在账号页打开官方收件箱</button><button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
         </div>
       </div>`;
   }
@@ -3158,14 +3203,19 @@ function bindEvents(): void {
         const view = {kind:'space_view' as const,title:el.dataset.spaceTitle||'Space',accountId:accId,
           path:el.dataset.path||'',slug,loading:true};
         void (async () => {
+          const cached = readSpaceCache(accId,slug);
+          if (cached) Object.assign(view,{html:cached,loading:false});
           await openModal(view);
           const acc = snapshot?.accounts.find(a=>a.id===accId);
           try {
             if (!acc) throw new Error('账号不存在');
             const html = await inlineSpaceAssets(acc,slug,await fetchSpaceHtml(acc,slug));
-            if (modal === view) { Object.assign(view,{html,loading:false}); render(); }
+            writeSpaceCache(accId,slug,html);
+            // With cache on screen, keep it (no reload flicker); the fresh
+            // copy serves the next open. Without cache, show it now.
+            if (modal === view && !cached) { Object.assign(view,{html,loading:false}); render(); }
           } catch (e) {
-            if (modal === view) { Object.assign(view,{error:e instanceof Error?e.message:String(e),loading:false}); render(); }
+            if (modal === view && !cached) { Object.assign(view,{error:e instanceof Error?e.message:String(e),loading:false}); render(); }
           }
         })();
         return;
@@ -3181,7 +3231,14 @@ function bindEvents(): void {
   });
   document.querySelectorAll<HTMLElement>("[data-space-zoom]").forEach((el) => {
     el.onclick = () => { spaceZoom = Number(el.dataset.spaceZoom)||1;
-      localStorage.setItem('spaceZoom',String(spaceZoom)); render(); };
+      localStorage.setItem('spaceZoom',String(spaceZoom));
+      // render() early-returns while a Space frame is live (never reload it),
+      // so apply zoom to the frame and button states in place. No refetch.
+      const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
+      if (frame) frame.style.zoom = String(spaceZoom);
+      document.querySelectorAll<HTMLElement>("[data-space-zoom]").forEach(b =>
+        b.classList.toggle('primary', Number(b.dataset.spaceZoom) === spaceZoom));
+    };
   });
   document.querySelectorAll<HTMLElement>("[data-space-back]").forEach((el) => {
     el.onclick = () => void openTasksModal(true);
@@ -3472,6 +3529,19 @@ function bindEvents(): void {
     };
   });
 
+  document.querySelectorAll<HTMLElement>("[data-mail-open]").forEach((el) => {
+    el.onclick = () => {
+      if (modal?.kind !== 'mail_view') return;
+      const accId = modal.accountId;
+      void (async () => {
+        await openModal(null);
+        await runAction(async () => {
+          await api.selectAccount(accId);
+          await historyRequest(accId,'/inbox',true);
+        });
+      })();
+    };
+  });
   document.querySelectorAll<HTMLElement>("[data-clear-account]").forEach((el) => {
     el.onclick = () => {
       confirmAction("确定清理该账号隔离容器内的所有登录态并重新登录？", () => api.clearAccountSession(el.dataset.clearAccount!));
@@ -4630,7 +4700,7 @@ async function init(): Promise<void> {
   }
   snapshot.accounts = orderedAccounts(snapshot.accounts);
   render();
-  if (isWinPlatform()) { void fourWay.init(); void checkUnread(); void drainNotify(); }
+  if (isWinPlatform()) { void fourWay.init(); void checkUnread(); void drainNotify(); void checkMail(); }
   void refreshBoards();
   maybeAutoPromptUpdate(snapshot);
 }

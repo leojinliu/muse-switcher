@@ -418,8 +418,9 @@ impl AppManager {
         // 分屏时等宽并排（主账号左、第二中、第三右）；单屏占满舞台。
         // 最后一列吃掉余数，避免浮点缝隙。
         let idx = pane_index.unwrap_or(0);
-        // No extra gap between native WebViews.
-        let gap = 0.0;
+        // 2px gap: the grey split-backdrop shows through as the centre
+        // divider line between panes (gap 0 covered it entirely).
+        let gap = if pane_count > 1 { 2.0 } else { 0.0 };
         let col_w = (stage_w - gap * (pane_count - 1) as f64) / pane_count as f64;
         let offset = (col_w + gap) * idx as f64;
         let x = left_w + offset;
