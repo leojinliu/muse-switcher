@@ -37,6 +37,8 @@ test('gateway reassembles out-of-order chunks and rejects truncated protobuf',as
 test('session/history projections and manifest allowlist, no synthetic task from chat status',async()=>{
   const {probe,result}=helpers();
   await probe(async(path:string,body:any)=>{
+    if(path==='/spaces/v2') return {spaces:[{slug:'bridge-x',space_id:'uuid-1',name:'Bridge'}]};
+    if(path==='/tasks') return {schedules:[{id:'job1',title:'Daily',cadence:'daily 07:30',next_run_at_utc:1797399000,enabled:true}]};
     if(path.startsWith('/api/session/list')) return {result:{sessions:[{session_id:'abc',type:'chat',title:'Test',status:'running',token:'secret'}]}};
     if(path.startsWith('/chat/history')) return {result:{chat_events:[{event_name:'message.user',display_text:'hello'}]}};
     if(path==='/fs/list') return {entries:body.path==='home'?[{name:'spaces.json'},{name:'secret.json'},{name:'tasks.json'}]:[]};
@@ -44,8 +46,9 @@ test('session/history projections and manifest allowlist, no synthetic task from
     if(path==='/fs/raw/home/tasks.json') return [{id:'t',title:'Report',cron:'0 9 * * *'}];
     throw Error(path);
   });
-  assert.equal(result.tasks.length,1);
-  assert.equal(result.spaces[0].title,'Work');
+  assert.equal(result.tasks.length,2);
+  assert.equal(result.spaces[0].path,'/library/artifacts/bridge-x');
+  assert.equal(result.spaces[1].title,'Work');
   assert.equal(result.history[0].body,'hello');
   assert.doesNotMatch(JSON.stringify(result),/secret/);
 });

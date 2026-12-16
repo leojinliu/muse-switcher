@@ -1,4 +1,4 @@
-// Protocol ideas: andrew-babo/muse4ai (MIT, fad7dcb). Independent WebView2 reader.
+// Protocol ideas: andrew-babo/muse4ai (MIT, fad7dcb); route names nikships/muse-cli (MIT). Independent WebView2 reader.
 // Polled synchronously by eval_with_callback; only projected data survives the closure.
 (() => {
   if (location.href !== 'https://muse.ai/robots.txt' || document.readyState === 'loading') return null;
@@ -63,6 +63,8 @@
   async function connect() {
     const session=()=>api('/api/session?vm_state=live');
     let info=await session();
+    for(let n=0;info?.status==='unavailable' && n<3;n++) { result.stage='session unavailable 重试'; await pause(2000); info=await session(); }
+    check(info?.status!=='unavailable');
     const vmName=info.vm_id||info.vmId||new URL(info.endpoint_url||info.endpointUrl).hostname.split('.')[0];
     check(vmName);
     if (/disabled/i.test(info.vm_state)) { result.stage='VM disabled'; throw Error(); }
@@ -82,21 +84,31 @@
     try { notary=(await api('/api/hatch/noise-notary-token',{vmName})).notaryToken||notary; } catch { /* optional */ }
     const params=new URLSearchParams({vm_id:vmName,auth_token:auth.token,app_id:app,request_id:crypto.randomUUID()});
     if (notary) params.set('notary_token',notary);
-    result.stage='WebSocket';
-    socket=new WebSocket('wss://hatch.metaaivm.com/v1/noise?'+params);
-    socket.binaryType='arraybuffer';
     const queue=[];
     let wake,closed=false,buffered=0;
-    socket.onmessage=e=>{
-      buffered+=e.data.byteLength;
-      if(buffered>8*1024*1024 || queue.length>512) { socket.close(); closed=true; }
-      else queue.push(new Uint8Array(e.data));
-      wake?.();
-    };
-    await new Promise((resolve,reject)=>{
-      socket.onopen=resolve;
-      socket.onerror=socket.onclose=()=>{ closed=true; reject(); wake?.(); };
-    });
+    // VM asleep/restarting: gateway upgrade fails (502) though auth passed. Wake once, retry.
+    for(let attempt=0;;attempt++) {
+      result.stage='WebSocket'+(attempt?' 重试'+attempt:'');
+      socket=new WebSocket('wss://hatch.metaaivm.com/v1/noise?'+params);
+      socket.binaryType='arraybuffer';
+      socket.onmessage=e=>{
+        buffered+=e.data.byteLength;
+        if(buffered>8*1024*1024 || queue.length>512) { socket.close(); closed=true; }
+        else queue.push(new Uint8Array(e.data));
+        wake?.();
+      };
+      try {
+        await new Promise((resolve,reject)=>{
+          socket.onopen=resolve;
+          socket.onerror=socket.onclose=()=>{ reject(); wake?.(); };
+        });
+        break;
+      } catch {
+        if(attempt>=2) { closed=true; result.stage='WebSocket 升级失败'; throw Error(); }
+        if(attempt===0) { try { await api('/api/hatch/vm/wake',{vm_id:vmName,retry_count:0}); } catch { /* retry anyway */ } }
+        await pause(2500);
+      }
+    }
     return async ()=>{
       if(!closed && !queue.length) await new Promise(resolve=>{wake=resolve;});
       const next=queue.shift(); check(next); buffered-=next.length; return next;
@@ -200,17 +212,25 @@
     const title=text(row?.title)||text(row?.name);
     if(!title) return;
     if(/^spaces?$/i.test(kind)) {
-      const id=row.space_id||row.id;
-      if(valid(id)) result.spaces.push({id,title,emoji:text(row.emoji)});
-    } else if(/^(scheduled_tasks?|tasks?|cron|schedule)$/i.test(kind)) {
-      const schedule=text(row.schedule)||text(row.cron)||text(row.recurrence);
-      const next=row.next_run_at??row.nextRunAt;
+      const slug=valid(row.slug)?row.slug:'';
+      const id=slug||row.space_id||row.id;
+      if(valid(id)) result.spaces.push({id,title,emoji:text(row.emoji),slug,path:slug?'/library/artifacts/'+slug:''});
+    } else if(/^(scheduled_tasks?|tasks?|cron|schedule|schedules)$/i.test(kind)) {
+      const schedule=text(row.schedule)||text(row.cron)||text(row.recurrence)||text(row.cadence)||text(row.mode);
+      const next=row.next_run_at??row.nextRunAt??row.next_run_at_utc;
       const next_run_at=Number.isFinite(next)?next:text(next);
       const id=row.task_id||row.id;
-      if(valid(id) && (schedule||next_run_at)) result.tasks.push({id,title,schedule,next_run_at,status:text(row.status)});
+      if(valid(id)) result.tasks.push({id,title,schedule,next_run_at,status:text(row.status)||(row.enabled===false?'paused':'')});
     }
   }
   async function probe(get) {
+    const unwrap=r=>r?.result??r;
+    const sp=unwrap(await get('/spaces/v2'));
+    if(Array.isArray(sp?.spaces)) { for(const row of sp.spaces.slice(0,200)) board(row,'spaces'); result.notes.push('spaces.list '+result.spaces.length); }
+    else result.notes.push('spaces.list 未识别');
+    const tk=unwrap(await get('/tasks'));
+    if(Array.isArray(tk?.schedules)) { for(const row of tk.schedules.slice(0,200)) board(row,'schedules'); result.notes.push('tasks.list '+result.tasks.length); }
+    else result.notes.push('tasks.list 未识别');
     const list=(await get('/api/session/list?limit=200'))?.result?.sessions;
     check(Array.isArray(list));
     const sessions=list.slice(0,200).filter(s=>valid(s?.session_id));
@@ -233,12 +253,13 @@
     }
     const more=sessions.length && await history(0);
     // Only inspect fixed metadata filenames, never arbitrary user documents.
-    const folders=['home','workspace'];
+    const folders=['','/','home','workspace'];
     let reads=0;
     for(const path of folders) {
       const response=await get('/fs/list',{path});
       const entries=response?.entries??response?.result?.entries;
-      if(!Array.isArray(entries)) { result.notes.push(path+' 未识别'); continue; }
+      if(!Array.isArray(entries)) { result.notes.push((path||'根')+' 未识别'); continue; }
+      if(!path||path==='/') result.notes.push('根:'+entries.map(e=>text(e?.name)).filter(Boolean).slice(0,12).join(','));
       const hits=entries.filter(e=>typeof e?.name==='string' && /^(spaces|scheduled_tasks|tasks|cron)(\.json)?$/.test(e.name));
       result.notes.push(path+':'+entries.length+' 匹配 '+(hits.map(e=>e.name).slice(0,6).join(',')||'0'));
       for(const {name} of hits) {

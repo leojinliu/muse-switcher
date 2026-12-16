@@ -63,9 +63,9 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
         const {schedule,nextRun,nextStamp} = taskTime(r,rows===protocol?'Pacific/Auckland':undefined);
         let path:string|undefined;
         if (spaces && !r.titleOnly) {
-          const link = String(r.path || r.url || r.href || `/spaces/${id}`).replace(/^https:\/\/muse\.ai\//,'/');
-          if (!/^\/spaces?\/[\w-]+\/?$/.test(link)) { reason='链接不支持'; continue; }
-          path = link;
+          const link = String(r.path || r.url || r.href || (r.slug?`/library/artifacts/${r.slug}`:`/spaces/${id}`)).replace(/^https:\/\/muse\.ai\//,'/');
+          if (!/^\/(spaces?|library\/artifacts)\/[\w-]+\/?$/.test(link)) { reason='链接不支持'; continue; }
+          path = link.replace(/^\/spaces?\//,'/library/artifacts/');
         }
         const key = path || id || title+JSON.stringify(schedule);
         if (seen.has(key)) continue;
