@@ -3,7 +3,7 @@ import { invoke } from './bridge';
 const defaultRoot = 'http://192.168.0.2:18081';
 const storageKey = 'muse.nas.httpRoot';
 const sources = ['xiaomitou','xiaoxiaomitou','mitouzi','adada','ada'];
-type Page = {hits:{meta:string;text:string}[]; total:number; skipped:number};
+type Page = {hits:{chat:string;meta:string;text:string}[]; total:number; skipped:number};
 type Group = {source:string; offset:number; page?:Page; unavailable?:boolean};
 
 export function createSearch(esc:(s:string)=>string, render:()=>void) {
@@ -23,7 +23,7 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
       <section data-source="${i}"><strong>${source}</strong>
       ${!page ? '<p>正在读取…</p>' : `
         <p>${page.total} 条匹配${page.skipped ? ` · 跳过 ${page.skipped} 行异常数据` : ''}</p>
-        ${page.hits.map(hit=>`<div class="nas-hit"><p>${esc(hit.meta)}</p>${esc(hit.text)}</div>`).join('')}
+        ${page.hits.map(hit=>`<div class="nas-hit"><b>${esc(hit.chat || '未知 chat')}</b><p>${esc(hit.meta)}</p>${esc(hit.text)}</div>`).join('')}
         ${offset ? '<button class="btn xs" data-step="-50">上一页</button>' : ''}
         ${offset+page.hits.length<page.total ? '<button class="btn xs" data-step="50">下一页</button>' : ''}`}
       </section>`).join('')}</div>`;

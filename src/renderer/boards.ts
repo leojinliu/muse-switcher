@@ -40,7 +40,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
         icon:String(r.icon || r.emoji || r.iconUrl || r.icon_url || '🗂️'),
         status:String(r.status ?? r.state ?? '')});
     }
-    if (!seen.size) throw new Error(reason || (spaces?'未找到空间':'未找到任务'));
+    if (spaces && !seen.size) throw new Error(reason || '未找到空间');
     if (!spaces && reason) partial(reason);
     return items;
 }
@@ -48,7 +48,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
 const memory = new Map<string,BoardItem[]>();
 const failures = new Map<string,string>();
 const cacheKey = (a:MuseAccountRecord, spaces:boolean) =>
-  'muse.board.v1:'+JSON.stringify([a.id,a.email?.toLowerCase(),spaces]);
+  (spaces?'muse.board.v1:':'muse.board.panels.v2:')+JSON.stringify([a.id,a.email?.toLowerCase(),spaces]);
 
 export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
   const items:BoardItem[]=[], warnings:string[]=[];
@@ -75,7 +75,11 @@ export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:(pa
   try {
     let warning='';
     const fresh=await load(message=>{ warning=message; });
-    if (!fresh.length) throw new Error('未发现条目');
+    if (!fresh.length) {
+      if (spaces) throw new Error('未发现条目');
+      failures.delete(key); // An absent task panel is not an error. Keep the last valid rows.
+      return true;
+    }
     // A refresh may run before the board has ever been opened this session.
     const prior=cachedBoard([a],spaces).items;
     const merged=new Map(prior.map(row=>[row.id,row]));

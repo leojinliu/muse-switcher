@@ -31,10 +31,17 @@ test('spaces extract immediately at load, reject external links',()=>{
   assert.equal(rows.length,1);
   assert.equal(rows[0].title,'A');
 });
+function taskRow(value:string) {
+  return {...element(value),matches:(s:string)=>s.includes('li,article')};
+}
+function taskPanel(...rows:string[]) {
+  return {...element('Upcoming'),contains:()=>false,querySelectorAll:()=>[element('Upcoming'),...rows.map(taskRow)]};
+}
 test('tasks navigate before reading the table',()=>{
-  const v=view('/',[element('Scheduled Tasks','/scheduled-tasks')],[element('test\nDaily\nActive')]);
+  const v=view('/',[element('Scheduled Tasks','/scheduled-tasks')],[]);
   assert.equal(v.poll('tasks').waiting,true);
   assert.equal(v.location.pathname,'/scheduled-tasks');
+  Object.assign(v.document.body,taskPanel('test\nDaily\nActive'));
   for(let i=0;i<3;i++) v.poll('tasks');
   assert.equal(v.poll('tasks').data[0].schedule,'Daily');
 });
@@ -106,7 +113,7 @@ test('structure snapshot preserves only known tags, attribute presence and safe 
 });
 
 test('button-only lists work without body text and do not turn actions into rows',()=>{
-  for (const [action,path,title] of [['history','/','对话：设计'],['spaces','/spaces','Space: Design'],['tasks','/tasks','任务：检查']]) {
+  for (const [action,path,title] of [['history','/','对话：设计'],['spaces','/spaces','Space: Design']]) {
     const v=view(path);
     const button={...element(''),textContent:title};
     Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[button,element('Settings'),element('新建任务')]:[]});
@@ -151,14 +158,13 @@ test('avatar rejects a blank frame, retries once, and allows manual reset',()=>{
   assert.equal(capture(),result);
 });
 
-test('both boards read linked image cards with headings on the first complete probe',()=>{
-  for (const action of ['spaces','tasks']) {
+test('spaces read linked image cards with headings on the first complete probe',()=>{
+  for (const action of ['spaces']) {
     const card={...element('设计\n每天','/custom/design'),querySelector:(s:string)=>s==='img'?{src:'icon'}:element('设计')};
     const rows=view('/'+action,[card]).poll(action).data;
     assert.equal(rows.length,1);
     assert.equal(rows[0].title,'设计');
     assert.equal(rows[0].icon,'icon');
-    if(action==='tasks') assert.equal(rows[0].schedule,'每天');
   }
 });
 
@@ -204,7 +210,7 @@ test('View scheduled task opens once and reads task rows from a portal, not chat
   const v=view('/');
   let clicks=0;
   const buttons=[element('Discussion'),{...element('View scheduled task'),click:()=>clicks++}];
-  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nDaily\nActive')]};
+  const dialog=taskPanel('Report\nDaily\nActive');
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[role=dialog],dialog') && clicks?[dialog]:[]});
   for(let i=0;i<4;i++) assert.equal(v.poll('tasks').waiting,true);
   const rows=v.poll('tasks').data;
@@ -225,6 +231,7 @@ test('detail collects arbitrary main descendants without body text or message se
 
 test('task buttons exclude counts but keep inline or multiline schedules without a table',()=>{
   const v=view('/');
+  Object.assign(v.document.body,taskPanel('Backup Daily at 09:30','Daily digest\nEvery Monday 8 AM','清理 每周五 12:00'));
   const buttons=['6 scheduled tasks','Backup Daily at 09:30','Daily digest\nEvery Monday 8 AM','清理 每周五 12:00','Discussion','Settings'].map(name=>element(name));
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
   for(let i=0;i<3;i++) v.poll('tasks');
@@ -270,7 +277,7 @@ test('task count opens once and yields a real task with a separate next run',()=
   const v=view('/');
   let clicks=0;
   const count={...element('1 scheduled task'),click:()=>clicks++};
-  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nDaily\nTomorrow 09:00')]};
+  const dialog=taskPanel('Report\nDaily\nTomorrow 09:00');
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[count]:s.startsWith('[role=dialog],dialog') && clicks?[dialog]:[]});
   for(let i=0;i<4;i++) v.poll('tasks');
   const rows=v.poll('tasks').data;
@@ -351,7 +358,7 @@ test('five independent task probes expand partial previews including Chinese cou
     let clicks=0;
     const count={...element(n===5?'定时任务（2）':'Scheduled tasks (2)'),click:()=>clicks++};
     const buttons=[count,element('Backup Daily 08:00')];
-    const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Backup\nDaily 08:00'),element(`Report ${n}\nWeekly`)]};
+    const dialog=taskPanel('Backup\nDaily 08:00',`Report ${n}\nWeekly`);
     Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[role=dialog],dialog') && clicks?[dialog]:[]});
     for(let i=0;i<4;i++) v.poll('tasks');
     assert.deepEqual(Array.from(v.poll('tasks').data,(r:any)=>r.title),['Backup',`Report ${n}`]);
@@ -388,14 +395,14 @@ test('All reminders expands in place on five profiles without a route or dialog'
     const buttons=[element('Main chat'),element('Side chats'),element('Work'),
       {...element('All reminders (3)'),click:()=>{
         clicks++;
-        buttons.push(element(`Report ${n} Weekly 18:00`),element('Dentist Tomorrow 09:00'));
+        Object.assign(v.document.body,taskPanel(`Report ${n} Weekly 18:00`,'Dentist Tomorrow 09:00'));
       }},element('Backup Daily 08:00'),element('Questions')];
     Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:[]});
     for(let i=0;i<4;i++) v.poll('tasks');
     const reply=v.poll('tasks');
     assert.equal(clicks,1);
-    assert.equal(reply.warning,'');
-    assert.deepEqual(Array.from(reply.data,(r:any)=>r.title),['Backup',`Report ${n}`,'Dentist Tomorrow 09:00']);
+    assert.equal(reply.warning,undefined);
+    assert.deepEqual(Array.from(reply.data,(r:any)=>r.title),[`Report ${n}`,'Dentist Tomorrow 09:00']);
   }
 });
 
@@ -418,20 +425,20 @@ test('reopen collapsed Side chats and resolve a remounted row by accessible titl
   assert.equal(clicks,1);
 });
 
-test('task preview and non-overlapping expanded rows are both retained',()=>{
+test('out-of-panel task preview is never merged',()=>{
   const v=view('/');
   const buttons=[{...element('All reminders (2)'),click:()=>buttons.splice(1,1)},element('Backup Daily 08:00')];
-  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nWeekly')]};
+  const dialog=taskPanel('Report\nWeekly');
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[role=dialog],dialog')?[dialog]:[]});
   for(let i=0;i<4;i++) v.poll('tasks');
-  assert.deepEqual(Array.from(v.poll('tasks').data,(r:any)=>r.title),['Report','Backup']);
+  assert.deepEqual(Array.from(v.poll('tasks').data,(r:any)=>r.title),['Report']);
 });
 
 test('an initially empty task route waits for late rows',()=>{
   const rows:object[]=[];
   const v=view('/tasks',[],rows);
   for(let i=0;i<6;i++) assert.equal(v.poll('tasks').waiting,true);
-  rows.push(element('Report\nWeekly'));
+  rows.push(element('Upcoming'),taskRow('Report\nWeekly'));
   for(let i=0;i<3;i++) v.poll('tasks');
   assert.equal(v.poll('tasks').data[0].title,'Report');
 });
@@ -451,20 +458,19 @@ test('task words in a chat title do not end Side chats; sidebar loaders do not b
 
 test('a busy chat outside the reminders dialog does not block stable tasks',()=>{
   const v=view('/');
-  const dialog={...element(''),contains:()=>false,querySelectorAll:()=>[element('Report\nWeekly')]};
+  const dialog=taskPanel('Report\nWeekly');
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('main [aria-busy')?[element('Loading')]:
     s.startsWith('[role=dialog],dialog')?[dialog]:s.startsWith('button,')?[{...element('All reminders'),click(){}}]:[]});
   for(let i=0;i<4;i++) v.poll('tasks');
   assert.equal(v.poll('tasks').data?.[0].title,'Report');
 });
 
-test('in-place reminders include a one-off time-only button and structured sidebar rows',()=>{
-  const v=view('/');
-  const buttons=[{...element('All reminders (2)'),click(){buttons.push({...element('Dentist 09:00'),click(){}});}}];
-  const row={...element('Report\nWeekly'),matches:(s:string)=>s.includes('task-item'),closest:(s:string)=>s.startsWith('nav,')?{}:null};
-  Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?buttons:s.startsWith('[data-task-id]') && buttons.length>1?[row]:[]});
+test('only scheduled rows from Upcoming and Paused survive activity and past boundaries',()=>{
+  const v=view('/tasks',[],[taskRow('Preview 11:00'),element('Upcoming'),taskRow('Dentist 09:00'),
+    element('Activity'),taskRow('Ran backup Daily 10:00'),element('Paused'),taskRow('Report\nWeekly'),
+    element('Completed'),taskRow('Past 13:00')]);
   for(let i=0;i<4;i++) v.poll('tasks');
-  assert.deepEqual(Array.from(v.poll('tasks').data||[],(r:any)=>r.title).sort(),['Dentist 09:00','Report']);
+  assert.deepEqual(Array.from(v.poll('tasks').data,(r:any)=>r.title),['Dentist 09:00','Report']);
 });
 
 test('detail searches neighboring virtual windows when the saved offset shifted',()=>{
@@ -478,16 +484,16 @@ test('detail searches neighboring virtual windows when the saved offset shifted'
   assert.equal(clicks,1);
 });
 
-test('home sidebar task cards without a dialog retain direct reminder previews',()=>{
+test('home sidebar previews without task panels do not yield tasks',()=>{
   const v=view('/');
   const card={...element('Report\nWeekly'),matches:(s:string)=>s.includes('task-card'),closest:(s:string)=>s.startsWith('nav,')?{}:null};
   Object.assign(v.document,{querySelectorAll:(s:string)=>s.startsWith('button,')?[element('Backup Daily 08:00')]:s.startsWith('[data-task-id]') && s.includes('task-card')?[card]:[]});
   for(let i=0;i<3;i++) v.poll('tasks');
-  assert.deepEqual(Array.from(v.poll('tasks').data||[],(r:any)=>r.title).sort(),['Backup','Report']);
+  assert.equal(v.poll('tasks').waiting,true);
 });
 
 test('multiline reminder keeps its detail separate from its schedule',()=>{
-  const v=view('/tasks',[],[element('Report\nInclude charts\nDaily 09:00')]);
+  const v=view('/tasks',[],[element('Upcoming'),taskRow('Report\nInclude charts\nDaily 09:00')]);
   for(let i=0;i<4;i++) v.poll('tasks');
   const row=v.poll('tasks').data[0];
   assert.deepEqual([row.title,row.detail,row.schedule],['Report','Include charts','Daily 09:00']);

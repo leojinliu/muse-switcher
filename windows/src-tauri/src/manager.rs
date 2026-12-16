@@ -1121,6 +1121,39 @@ impl AppManager {
         else attach();
       }
       install(document);
+      // WebView2 split panes can be narrower than the SPA shell's min-width.
+      // Measure the live layout chain, not the manager window or inner code rails.
+      function fitStage() {
+        const main = document.querySelector('main,[role=main]');
+        if (!main) return;
+        for (let box = main; box; box = box.parentElement) {
+          const parent = box.parentElement;
+          if (!parent || !parent.clientWidth || parent.scrollWidth <= parent.clientWidth + 1) continue;
+          const style = getComputedStyle(box);
+          if (!['static','relative'].includes(style.position) || style.transform !== 'none') continue;
+          const layout = getComputedStyle(parent);
+          const available = parent.clientWidth - parseFloat(layout.paddingLeft) - parseFloat(layout.paddingRight);
+          if (box.offsetWidth <= available + 1 && !/flex|grid/.test(layout.display)) continue;
+          box.style.setProperty('min-width','0','important');
+          box.style.setProperty('max-width','100%','important');
+          box.style.setProperty('box-sizing','border-box','important');
+          if (/flex/.test(layout.display)) box.style.setProperty('flex-shrink','1','important');
+        }
+      }
+      let pending = false;
+      function scheduleFit() {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => { pending = false; fitStage(); });
+      }
+      addEventListener('resize',scheduleFit);
+      addEventListener('load',scheduleFit,{once:true});
+      const mount = new MutationObserver(() => {
+        if (!document.querySelector('main,[role=main]')) return;
+        mount.disconnect();
+        scheduleFit();
+      });
+      mount.observe(document,{childList:true,subtree:true});
       const attachShadow = Element.prototype.attachShadow;
       Element.prototype.attachShadow = function(...args) {
         const root = attachShadow.apply(this,args);

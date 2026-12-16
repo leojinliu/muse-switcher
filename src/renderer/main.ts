@@ -219,7 +219,7 @@ function accountColor(acc: MuseAccountRecord): string | null {
 
 function avatarStyleFor(acc: MuseAccountRecord): string {
   const color = accountColor(acc);
-  if (acc.avatarUrl) return color ? `box-shadow:0 0 0 2px ${color}` : "";
+  if (acc.avatarUrl) return "";
   if (color && color.length === 7) {
     const [r,g,b] = [1,3,5].map(i => (parseInt(color.slice(i,i+2),16)/255));
     const linear = (v:number) => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4;
@@ -239,6 +239,7 @@ function resetSuffix(d:MuseAccountRecord['quotaDetail']) {
 
 type ModalState =
   | null
+  | { kind: "account_type" }
   | { kind: "confirm"; message: string; accept: () => Promise<unknown>; clearContext?: () => Promise<unknown> }
   | {
       kind: "account";
@@ -261,6 +262,7 @@ type ModalState =
     }
   | {
       kind: "external_agents";
+      manage: boolean;
       editingId: string | null;
       agentKind: ExternalAgentKind;
       name: string;
@@ -938,12 +940,17 @@ function renderSidebar(): string {
           </div>`
         : "";
 
-    const cards =
-      snapshot.accounts.length === 0
-        ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无 Muse 账号。<br/>点击右上角「添加账号」开始使用。</div>`
-        : filtered.length === 0
-          ? `<div class="hint-text" style="padding:16px 8px;text-align:center">未找到匹配的账号。</div>`
-          : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx)).join("");
+    const agents = snapshot.externalAgents.filter(e => !selectedAccountTag && (!q || e.name.toLowerCase().includes(q)));
+    const cards = filtered.map(({ acc, idx }) => renderAccountCard(acc, idx)).join("") + agents.map(e => `
+      <div class="acc-card ${snapshot!.activeExternalWebId === e.id ? 'active' : ''}">
+        <div class="acc-head">
+          <button class="acc-main btn ghost" data-agent="${esc(e.id)}">
+            <span class="acc-name">${esc(e.name)}</span><small>${e.kind === 'web' ? 'Web' : e.kind === 'local_cli' ? 'CLI' : 'API'}</small>
+          </button>
+          <button class="icon-op" data-agent-edit="${esc(e.id)}" title="Edit">${ICO.edit}</button>
+          <button class="icon-op danger" data-agent-delete="${esc(e.id)}" title="Delete">${ICO.trash}</button>
+        </div>
+      </div>`).join("") || `<div class="hint-text">${q || selectedAccountTag ? '未找到匹配的账号' : '点击 Add Account 添加账号'}</div>`;
 
     const bgPendingAuth = snapshot.accounts.filter(
       (a) =>
@@ -978,7 +985,7 @@ function renderSidebar(): string {
         <div class="sidebar-body account-list">${isWinPlatform() && universal.results() ? `<div id="search-results">${universal.results()}</div>` : cards}</div>
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
-          <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
+          <span>${snapshot.accounts.length + snapshot.externalAgents.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
           <span class="kbd">${modKeyLabel()}1-9 切号</span>
         </div>
       </aside>
@@ -1059,17 +1066,8 @@ function renderSidebar(): string {
         <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} ${bi("新建自定义 Skill", "New Custom Skill")}</button>
         <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} ${bi("导入 SKILL.md 文件", "Import SKILL.md")}</button>
         <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} ${bi("扫描本地 Skills 目录", "Scan Local Folder")}</button>
-        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} ${bi("安装自定义插件 JSON", "Install Plugin JSON")}</button>
         <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} ${bi("从文件导入插件", "Import Plugin File")}</button>
-        <div class="panel-card" style="margin-top:auto;padding:12px">
-          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} ${bi("使用提示", "Tips")}</div>
-          <div class="hint-text">
-            ${bi(
-              "• 在 Muse 输入框输入 <code>/slug</code> 可直接呼出 Skill 快捷补全。<br/>• 「跨号能力同步」可盘点当前号的 Skill/MCP 并一键同步给其他账号。",
-              "• Type <code>/slug</code> in Muse composer for quick Skill autocomplete.<br/>• Use Skill & MCP Sync to audit one account and batch-sync to others."
-            )}
-          </div>
-        </div>
+
       </div>
     </aside>
   `;
@@ -1078,6 +1076,9 @@ function renderSidebar(): string {
 // ------------------------------------------------------------------ Stages
 
 function renderAccountsStage(): string {
+  const web = snapshot?.externalAgents.find(e=>e.id===snapshot?.activeExternalWebId && e.kind==='web');
+  if (web) return `<main class="stage"><div class="subbar"><span class="subbar-title">${esc(web.name)}</span>
+    <button class="btn sm" id="close-agent">${bi("返回 Muse","Back to Muse")}</button></div></main>`;
   const acc = getActiveAccount();
   if (!acc || !snapshot) {
     return `
@@ -1649,7 +1650,6 @@ function renderSkillsPluginsStage(): string {
       <div class="subbar">
         <span class="subbar-title">${ICO.puzzle} Muse 插件管理</span>
         <div class="spacer"></div>
-        <button class="btn sm primary" id="btn-top-install-plugin">${ICO.plus} 安装自定义插件</button>
       </div>
       <div class="stage-body">
         <div class="section-grid">${pluginCards}</div>
@@ -2077,6 +2077,13 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "account_type") {
+    return `<div class="modal-backdrop" id="modal-backdrop"><div class="modal-box" style="width:min(380px,94vw)">
+      <div class="modal-head">${t("addAccount", languagePref)}<button class="icon-op" id="btn-close-modal">${ICO.close}</button></div>
+      <div class="modal-body"><button class="btn" id="add-muse">Muse account</button>
+        <button class="btn" id="add-agent">外援 account</button></div></div></div>`;
+  }
+
   if (modal.kind === "account") {
     return `
       <div class="modal-backdrop" id="modal-backdrop">
@@ -2222,8 +2229,7 @@ function renderModal(): string {
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
-            <div style="display:flex;flex-direction:column;gap:6px">${existingHtml}</div>
-            <div class="divider-h"></div>
+            ${modal.manage ? `<div style="display:flex;flex-direction:column;gap:6px">${existingHtml}</div><div class="divider-h"></div>` : ""}
             <div class="field-row" style="flex-wrap:wrap">
               <span style="font-size:12px;font-weight:600">快速填充：</span>
               <button class="btn xs" data-ext-preset="openai">OpenAI</button>
@@ -2237,6 +2243,7 @@ function renderModal(): string {
                 <label>类型</label>
                 <select id="m-ext-kind" class="select">
                   <option value="openai_api" ${modal.agentKind === "openai_api" ? "selected" : ""}>OpenAI 兼容 API</option>
+                  <option value="web" ${modal.agentKind === "web" ? "selected" : ""}>Web</option>
                   <option value="local_cli" ${modal.agentKind === "local_cli" ? "selected" : ""}>本地 CLI 工具</option>
                 </select>
               </div>
@@ -2246,7 +2253,7 @@ function renderModal(): string {
               </div>
             </div>
             ${
-              modal.agentKind === "openai_api"
+              modal.agentKind === "web" ? `<div class="field"><label>Web URL</label><input id="m-ext-url" class="input" type="url" value="${esc(modal.baseUrl)}" placeholder="https://" /></div>` : modal.agentKind === "openai_api"
                   ? `
               <div class="field">
                 <label>API Base URL</label>
@@ -2530,13 +2537,13 @@ function renderModal(): string {
       .join("");
     return `
       <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box" style="width:min(94vw,${spaces?560:1280}px)">
+        <div class="modal-box" style="width:min(94vw,${spaces?560:880}px)">
           <div class="modal-head">
             <span>${spaces?ICO.layers:ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body board-scroll" style="max-height:420px;overflow-y:auto">
-            ${rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${bi('暂无缓存','No cached entries')}</div>`}
+            ${rows || (spaces ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi('暂无缓存','No cached entries')}</div>` : "")}
             ${(modal.warnings||[]).map(w=>`<p class="hint-text">${esc(w)}</p>`).join('')}
           </div>
           <div class="modal-foot">
@@ -2754,6 +2761,10 @@ function render(): void {
 // ------------------------------------------------------------------ Event Binding
 
 function openAddAccountModal(): Promise<void> {
+  return openModal({kind: "account_type"});
+}
+
+function openMuseAccountModal(): Promise<void> {
   return openModal({
     kind: "account",
     editingId: null,
@@ -3206,20 +3217,27 @@ function bindEvents(): void {
   });
   document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
 
-  document.getElementById("btn-manage-ext")?.addEventListener("click", () => {
-    void openModal({
-      kind: "external_agents",
-      editingId: null,
-      agentKind: "openai_api",
-      name: "",
-      baseUrl: "https://api.openai.com/v1",
-      apiKey: "",
-      model: "gpt-4o",
-      command: "claude",
-      args: "-p",
-      workdir: "",
-    });
+  function openAgent(id?:string, manage=false) {
+    const agent = snapshot?.externalAgents.find(e=>e.id===id);
+    void openModal({kind:"external_agents", manage, editingId:agent?.id ?? null,
+      agentKind:agent?.kind ?? "openai_api", name:agent?.name ?? "",
+      baseUrl:agent?.baseUrl ?? "https://api.openai.com/v1", apiKey:agent?.apiKey ?? "",
+      model:agent?.model ?? "gpt-4o", command:agent?.command ?? "claude",
+      args:agent?.args?.join(" ") ?? "-p", workdir:agent?.workdir ?? ""});
+  }
+  document.getElementById("add-muse")?.addEventListener("click", openMuseAccountModal);
+  document.getElementById("add-agent")?.addEventListener("click", ()=>openAgent());
+  document.getElementById("btn-manage-ext")?.addEventListener("click", ()=>openAgent(undefined,true));
+  document.querySelectorAll<HTMLElement>("[data-agent]").forEach(el=>el.onclick=()=>{
+    const agent=snapshot?.externalAgents.find(e=>e.id===el.dataset.agent);
+    if (agent?.kind==='web') void runAction(()=>api.openExternalWeb({id:agent.id}));
+    else openAgent(el.dataset.agent);
   });
+  document.querySelectorAll<HTMLElement>("[data-agent-edit]").forEach(el=>el.onclick=()=>openAgent(el.dataset.agentEdit));
+  document.querySelectorAll<HTMLElement>("[data-agent-delete]").forEach(el=>el.onclick=()=>{
+    confirmAction(bi("删除此外援账号？","Delete this external account?"),()=>api.deleteExternalAgent(el.dataset.agentDelete!));
+  });
+  document.getElementById("close-agent")?.addEventListener("click",()=>void runAction(()=>api.closeExternalWeb({})));
 
   document.querySelectorAll<HTMLElement>("[data-select-group]").forEach((el) => {
     el.onclick = () => {
@@ -3599,9 +3617,6 @@ function bindEvents(): void {
     void runAction(() => api.scanLocalSkillsFolder());
   });
 
-  const openInstallPlugin = () => openModal({ kind: "plugin_install", rawJson: "" });
-  document.getElementById("btn-install-plugin")?.addEventListener("click", openInstallPlugin);
-  document.getElementById("btn-top-install-plugin")?.addEventListener("click", openInstallPlugin);
   document.getElementById("btn-import-plugin-file")?.addEventListener("click", () => {
     void runAction(() => api.importPluginJsonFile());
   });
@@ -3937,7 +3952,7 @@ function bindEvents(): void {
     const m = modal;
     document.getElementById("m-ext-kind")?.addEventListener("change", (e) => {
       m.agentKind = (e.target as HTMLSelectElement).value as ExternalAgentKind;
-      m.editingId = null;
+      if (m.agentKind === "web") m.baseUrl = "";
       if (m.agentKind === "openai_api" && !m.baseUrl) m.baseUrl = "https://api.openai.com/v1";
       render();
     });
@@ -3985,6 +4000,7 @@ function bindEvents(): void {
       const workdir = (document.getElementById("m-ext-workdir") as HTMLInputElement)?.value || "";
       const wasEditing = Boolean(m.editingId);
       void runAction(async () => {
+        if (m.agentKind === 'web' && !/^https?:$/.test(new URL(baseUrl).protocol)) throw new Error('请输入 HTTP(S) 地址');
         await api.upsertExternalAgent({
           id: m.editingId || undefined,
           kind: m.agentKind,
@@ -3996,6 +4012,7 @@ function bindEvents(): void {
           args: argsRaw.split(/\s+/).filter(Boolean),
           workdir: workdir || null,
         });
+        if (!m.manage) return openModal(null);
         m.editingId = null;
         m.name = "";
         render();

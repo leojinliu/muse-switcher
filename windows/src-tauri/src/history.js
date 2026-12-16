@@ -390,86 +390,81 @@
       if (!settle([...rows.values()])) return wait('等待侧栏空间加载');
       return {data:[...rows.values()],warning:rows.size?'':'未找到空间按钮'};
     }
-    const nextTime=el=>el.getAttribute('data-next-run-at') || el.getAttribute('data-next-run') ||
-      el.querySelector('[data-next-run-at]')?.getAttribute('data-next-run-at') ||
-      el.querySelector('time[datetime]')?.getAttribute('datetime') || '';
-    const taskCards='[data-task-id],[data-testid*=task-row],[class*=task-item i],[class*=task-card i]';
-    const parsedButtons=new Set();
-    function taskRows() {
-      const rows=new Map(state.rows);
-      // Expanded cards may have a different key from a preview button.
-      const titles=new Set([...rows.values()].map(r=>r.title));
-      for (const [id,row] of state.preview || []) {
-        if (!rows.has(id) && !titles.has(row.title)) rows.set(id,row);
-      }
-      return [...rows.values()];
-    }
-    const period=/\b(?:daily|every|weekly|monthly|yearly|hourly|weekdays?|weekends?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b|每(?:天|日|周|星期|月|年|小时|隔)|工作日|周期/i;
-    const time=/\d{1,2}(?:[:：]\d{2}|\s*(?:am|pm)\b|点|時|时)/i;
     if (action==='tasks') {
-      // Keep a bounded partial result if scrolling or a busy marker never settles.
+      // Never harvest previews, conversations or activity entries from the generic board scan.
       state.taskStart ??= Date.now();
-      if (Date.now()-state.taskStart >= 20000) {
-        const data=taskRows();
-        if (data.length) return {data,warning:'任务列表未稳定，保留已读取条目'};
-      }
-      const direct=new Map();
-      let lastDirect;
-      let countButton;
-      for (const el of sequence) {
-        const raw=(caption(el)||el.getAttribute('aria-label')||el.title||'').replace(/\s+/g,' ').trim();
-        if (!raw || viewTasks.test(raw) || label.test(raw)) continue;
-        // A title can itself start with Daily (e.g. Daily digest · Every Monday 09:00).
-        const offset=raw.search(period)===0 ? 1 : 0;
-        const match=raw.slice(offset).search(period);
-        const start=match<0 ? -1 : match+offset;
-        if (taskCount.test(raw)) {
-          if (visible(el) && !el.disabled) countButton=el;
-          continue;
+      const elapsed=Date.now()-state.taskStart;
+      const result=()=>({data:[...state.rows.values()]});
+      if (elapsed>=16000) return result();
+      const panel=/^(upcoming|paused|即将执行|即将运行|待执行|已暂停|暂停中)(?:\s*[(（]?\d+[)）]?)?$/i;
+      const stop=/^(activity(?: log| history| feed)?|recent activity|past runs|run history|history|past|completed|earlier|previous|活动(?:记录)?|历史(?:记录)?|已完成)(?:\s*[(（]?\d+[)）]?)?$/i;
+      const excluded='[data-message-id],[data-message-author-role],.markdown,[role=log],[role=feed],[data-testid*=activity i],[class*=activity-log i],[class*=activity-feed i],form';
+      const dialog=all('[role=dialog],dialog,[role=menu]').find(el=>visible(el) && text(el).split('\n').some(s=>panel.test(s.trim()) || label.test(s.trim())));
+      const root=dialog || heading?.closest('main,[role=main]') || document.querySelector('main,[role=main]') || document.body;
+      const nodes=Array.from(root.querySelectorAll(taskSelector+',button,[role=button],a[href],h1,h2,h3,h4,[role=heading],[role=tab],span,div,p'))
+        .filter(el=>visible(el) && !el.closest(excluded));
+      const marker=el=>el.childElementCount>1 && !el.matches('button,[role=tab],[role=heading],h1,h2,h3,h4') ? '' : text(el).trim();
+      const sections=nodes.filter(el=>panel.test(marker(el)));
+      if (!sections.length) {
+        if (!state.opened && !route.test(location.pathname) && !dialog) {
+          const entry=buttons.find(el=>named(el,viewTasks) && !/^all reminders/i.test(text(el))) ||
+            buttons.find(el=>named(el,taskCount)) || buttons.find(el=>named(el,viewTasks) || matches(el));
+          const link=links.find(a=>route.test(a.pathname) && !a.search);
+          if (entry && !entry.disabled && !isCall(entry) && typeof entry.click==='function') {
+            state.opened=true; entry.click(); return wait('打开定时任务');
+          }
+          if (link) { state.opened=true; location.assign(link.href); return wait('导航到列表'); }
         }
-        const once=state.originalButtons && !state.originalButtons.has(text(el)) && !chatButtons.has(el) &&
-          (nextTime(el) || /\S+\s+\d{1,2}[:：]\d{2}(?:\s*[ap]m)?$/i.test(raw) || (time.test(raw) && /\b(?:today|tomorrow|next run)\b|今天|明天|下次运行/i.test(raw)));
-        if (!once && (!period.test(raw) || (!time.test(raw) && !nextTime(el) && !/\n/.test(caption(el))))) continue;
-        const split=start>0 ? start : period.test(raw) ? raw.search(time) : -1;
-        const title=split<0 ? raw : raw.slice(0,split).replace(/[\s·|,–—-]+$/,'');
-        const schedule=split<0 ? '' : raw.slice(split);
-        const id=el.getAttribute('data-task-id') || raw;
-        if (state.opened && !visible(el)) continue;
-        const lines=caption(el).split(/\n+/).map(s=>s.trim()).filter(Boolean);
-        const first=lines[0];
-        const detail=lines.length>1 && title.startsWith(first+' ') ? title.slice(first.length).trim().replace(/^[-–—·|]\s*/, '') : '';
-        direct.set(id,{id,title:detail?first:title||raw,detail,schedule,nextRunAt:nextTime(el)});
-        parsedButtons.add(el);
-        lastDirect=el;
+        return elapsed<8000 ? wait('等待任务面板') : result();
       }
-      const entry=buttons.find(el=>named(el,viewTasks) && !el.disabled) || countButton;
-      const expected=Number((text(countButton)||text(entry)).match(/\d+/)?.[0]);
-      const partial=!direct.size || expected>direct.size || (entry && entry!==countButton);
-      if (!state.opened && partial && entry && !heading && !route.test(location.pathname) &&
-          typeof entry.click==='function' && !isCall(entry)) {
-        state.opened=Date.now();
-        state.originalButtons=new Set(buttons.map(text));
-        state.preview=direct;
-        state.expected=expected;
-        entry.click();
-        return wait('打开定时任务');
-      }
-      // A reminder panel can update in place without a route, dialog or heading.
-      // Keep the preview separate until the expanded content actually changes.
-      if (state.preview && ([...direct.keys()].some(id=>!state.preview.has(id)) ||
-          (direct.size && (heading || route.test(location.pathname))))) state.expanded=true;
-      if (state.expanded || heading || route.test(location.pathname)) {
-        for (const [id,row] of direct) state.rows.set(id,row);
-        if (lastDirect && !(state.expected && taskRows().length>=state.expected) && scroll(lastDirect)) { state.stable=0; return wait('加载更多提醒'); }
-      }
-      if (!state.opened && !heading && !route.test(location.pathname) && direct.size) {
-        if (all(taskCards).some(visible)) state.preview=direct;
-        else {
-          const rows=[...direct.values()];
-          if (!settle(rows)) return wait('等待任务按钮');
-          return {data:rows};
+      const tabs=sections.filter(el=>el.getAttribute('role')==='tab' || el.getAttribute('aria-selected')!=null);
+      const active=tabs.find(el=>el.getAttribute('aria-selected')==='true');
+      const visited=state.taskTabs ??= new Set();
+      const tabKey=el=>marker(el).match(panel)[1].toLowerCase();
+      const switchTab=()=>{
+        const tab=tabs.find(el=>!visited.has(tabKey(el)) && !el.disabled && !isCall(el));
+        if (!tab) return false;
+        visited.add(tabKey(tab)); state.stable=0; tab.click(); return true;
+      };
+      if (tabs.length && !active) return switchTab() ? wait('打开任务标签') : wait('等待标签选中');
+      if (active) visited.add(tabKey(active));
+      const controlled=active && active.getAttribute('aria-controls');
+      const tabPanel=controlled && document.getElementById(controlled);
+      let section=active ? marker(active) : '', last;
+      const period=/\b(?:daily|every|weekly|monthly|yearly|hourly|weekdays?|weekends?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b|每(?:天|日|周|星期|月|年|小时|隔)|工作日|周期/i;
+      const time=/\d{1,2}(?:[:：]\d{2}|\s*(?:am|pm)\b|点|時|时)/i;
+      for (const el of nodes) {
+        const headingText=marker(el);
+        if (el.closest('[role=tablist],[role=tab]')) continue;
+        if (panel.test(headingText)) { if (!active) section=headingText; continue; }
+        if (stop.test(headingText)) { section=''; continue; }
+        if (!section || (tabPanel && !tabPanel.contains(el))) continue;
+        if (!el.matches(taskSelector+',button,[role=button],a[href]') || el.closest('header,footer') || el.querySelector('th')) continue;
+        if (el.parentElement?.closest('[data-task-id],[class*=task-card i],[class*=task-item i],li,article,tr,[role=listitem]')) continue;
+        const lines=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
+        if (!lines.length || lines.length>12 || lines.some(s=>panel.test(s) || stop.test(s) || /^(?:(?:completed|failed|ran|finished)\b|已执行|执行失败|已完成)/i.test(s))) continue;
+        let [title,...rest]=lines;
+        if (viewTasks.test(title) || taskCount.test(title) || label.test(title)) continue;
+        const taskId=el.getAttribute('data-task-id');
+        const status=rest.find(s=>/^(active|enabled|已启用|运行中)$/i.test(s)) || section;
+        const fields=rest.filter(s=>s!==status);
+        const nextRunAt=el.getAttribute('data-next-run-at') || el.getAttribute('data-next-run') ||
+          el.querySelector('[data-next-run-at]')?.getAttribute('data-next-run-at') || el.querySelector('time[datetime]')?.getAttribute('datetime') ||
+          (fields.length>=2 && /^(?:today|tomorrow|in \d+|今天|明天|\d{4}[-/年]|\d{1,2}月)/i.test(fields.at(-1)) ? fields.pop() : '');
+        if (!fields.length) {
+          const split=title.slice(1).search(period);
+          if (split>=0) { fields.push(title.slice(split+1)); title=title.slice(0,split+1).replace(/[\s·|,–—-]+$/,''); }
         }
+        const i=fields.findIndex(s=>period.test(s) || time.test(s));
+        if (!taskId && !nextRunAt && i<0 && !time.test(title)) continue;
+        const detail=i>0 ? fields.splice(0,i).join(' · ') : '';
+        const schedule=fields.join(' · ');
+        const id=taskId || title+' '+schedule;
+        state.rows.set(id,{id,title,detail,status,schedule,nextRunAt}); last=el;
       }
+      if (last && scroll(last)) { state.stable=0; return wait('加载更多任务'); }
+      if (loaders.some(el=>root.contains(el)) || !settle(result().data)) return wait('等待任务列表稳定');
+      return switchTab() ? wait('打开任务标签') : result();
     }
     if (!route.test(location.pathname) && !heading && !(board && state.opened)) {
       if (state.opened && Date.now()-state.opened<3000) return wait('已点击入口，等待目标页面');
@@ -483,8 +478,7 @@
       }
       sidebar=action==='history'; // Some layouts expose conversations only in the home sidebar.
     }
-    const dialog=action==='tasks' && all('[role=dialog],dialog,[role=menu]').find(visible);
-    const root=dialog || heading?.closest('[role=dialog],main,[role=main]') || document.querySelector('main,[role=main]') || document.body;
+    const root=heading?.closest('[role=dialog],main,[role=main]') || document.querySelector('main,[role=main]') || document.body;
     const scope=sidebar?document:root;
     let last;
     if (board) {
@@ -503,41 +497,18 @@
         const a=card.href?card:card.querySelector('a[href]');
         if (a && a.origin!==location.origin) continue;
         const href=a?.pathname||'';
-        const known=action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(href):/^\/(?:scheduled-tasks|tasks?|schedules|automations|cron-jobs)\/[\w-]+\/?$/.test(href);
+        const known=/^\/spaces?\/[\w-]+\/?$/.test(href);
         const img=card.querySelector('img');
         const h=card.querySelector(headingSelector);
         if (!known && !(img && (h || a)) && !(h && a)) continue;
-        if (action==='tasks' && !known && !route.test(location.pathname) && !heading && !state.opened && !/task|schedul|cron|任务|每天|每周|daily|weekly/i.test(href+' '+text(card))) continue;
         const lines=text(card).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
         const title=text(h)||lines[0]||img?.alt;
         if (!title || label.test(title) || /^(?:new |create |add |新建|创建|添加)/i.test(title)) continue;
         const id=href||title;
         if (action==='spaces') state.rows.set(id,{title,icon:img?.src,path:known?href:'',titleOnly:!known});
-        else state.rows.set(id,{id,title,nextRunAt:nextTime(card),schedule:lines.filter(s=>s!==title).join(' · '),icon:img?.src});
       }
     }
-    if (action==='tasks') {
-      const candidates=new Set([...root.querySelectorAll(taskSelector),...all(taskCards)]);
-      for (const el of candidates) {
-        if (!visible(el) || el.closest('header,footer,form,[data-message-id],.markdown')) continue;
-        const taskId=el.getAttribute('data-task-id');
-        if (!taskId && !dialog && el.closest(sidebarSelector) && !el.matches(taskCards)) continue;
-        if (!taskId && !heading && !route.test(location.pathname) && !state.opened && !el.matches(taskCards+',[data-testid*=schedule i]')) continue;
-        const lines=text(el).split(/[\n\t]+/).map(s=>s.trim()).filter(Boolean);
-        if (!lines.length || lines.length>12 || el.querySelector('th')) continue;
-        const [title,...rest]=lines;
-        if (taskCount.test(title) || viewTasks.test(title) || label.test(title)) continue;
-        const status=rest.find(s=>/^(active|paused|disabled|enabled|completed|已启用|已暂停|暂停|已完成|运行中)$/i.test(s));
-        const fields=rest.filter(s=>s!==status);
-        const nextRunAt=nextTime(el) || (fields.length===2 && /^(?:today|tomorrow|in \d+|今天|明天|\d{4}[-/年]|\d{1,2}月)/i.test(fields[1]) ? fields.pop() : '');
-        const periodIndex=fields.findIndex(s=>period.test(s) || time.test(s));
-        const detail=periodIndex>0 ? fields.splice(0,periodIndex).join(' · ') : '';
-        const schedule=fields.join(' · ');
-        if (!schedule && !taskId) continue;
-        const id=taskId || [...state.rows.values()].find(r=>r.title===title)?.id || title+' '+schedule;
-        state.rows.set(id,{id,title,detail,status,schedule,nextRunAt}); last=el;
-      }
-    } else if (!board) {
+    if (!board) {
       for (const a of links) {
         if (!chatRoute.test(a.pathname) || !visible(a)) continue;
         if (sidebar ? !a.closest(sidebarSelector) : !scope.contains(a)) continue;
@@ -556,26 +527,18 @@
       if (el===section || !title || taskCount.test(title) || named(el,boundary) || named(el,viewTasks) || title.length>180 || skip.test(title) || /^(?:spaces?|chats?|history|conversations?|tasks?|scheduled tasks|my spaces|all chats|scheduled tasks|schedules|automations|空间|我的空间|对话|聊天|会话|所有对话|全部对话|对话列表|任务|定时任务|计划任务|历史记录)$/i.test(title) || matches(el)) continue;
       const attr=name=>el.getAttribute(name);
       const path=attr('data-href') || attr('data-path') || '';
-      const validPath=action==='tasks'?false:action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(path):/^\/(?:c|chats?|side-chat|threads?|conversations?|session)\/[\w-]+\/?$/.test(path);
-      const id=action==='spaces'?attr('data-space-id'):action==='tasks'?attr('data-task-id'):attr('data-conversation-id')||attr('data-chat-id');
+      const validPath=action==='spaces'?/^\/spaces?\/[\w-]+\/?$/.test(path):/^\/(?:c|chats?|side-chat|threads?|conversations?|session)\/[\w-]+\/?$/.test(path);
+      const id=action==='spaces'?attr('data-space-id'):attr('data-conversation-id')||attr('data-chat-id');
       const marked=id || kind.test(title) || kind.test(attr('aria-label')||'') || kind.test(attr('data-testid')||'');
       if (action==='spaces' && !route.test(location.pathname) && !heading && !marked && !validPath) continue;
-      if (action==='tasks' && parsedButtons.has(el) && (state.expanded || heading || route.test(location.pathname))) continue;
-      if (action==='tasks' && !id && state.originalButtons?.has(text(el)) && !(dialog && dialog.contains(el))) continue;
-      if (action==='tasks' && dialog && !dialog.contains(el)) continue;
-      if (action==='tasks' && !id && !dialog && el.closest(sidebarSelector) && !marked && !rest.length) continue;
       if (action==='history' && (scheduled.test(text(el)) || (!validPath && !id && isCall(el)))) continue;
       if (action==='history' && sidebar && sideChats>=0 && !chatButtons.has(el) && !validPath && !id) continue;
       if (!marked && !validPath) {
-        if (action==='tasks' && !heading && !route.test(location.pathname) && (!state.opened || (!dialog && !rest.length && !nextTime(el)))) continue;
         if (sidebar ? !el.closest(sidebarSelector) && !chatButtons.has(el) : !scope.contains(el)) continue;
         if (el.closest('header,footer,[role=toolbar]') || /^(?:space|chat|conversation|task)\b|^(?:空间|对话|任务)/i.test(title)) continue;
       }
       if (board && titles.has(title)) continue;
-      if (action==='tasks') {
-        const key=id||title;
-        state.rows.set(key,{id:key,title,nextRunAt:nextTime(el),schedule:rest.join(' · ')});
-      } else {
+      {
         const route=validPath?path:id && /^[\w-]+$/.test(id)?(action==='spaces'?'/spaces/':'/c/')+id:'';
         if (!route && titles.has(title)) continue;
         if (!route && action==='history') {
@@ -594,33 +557,10 @@
       titles.add(title);
       last=el;
     }
-    if (board && !state.rows.size && !route.test(location.pathname) && !heading && !dialog && (action!=='spaces' || create<0) && !state.opened) {
+    if (board && !state.rows.size && !route.test(location.pathname) && !heading && create<0 && !state.opened) {
       state.homeSince ??= Date.now();
       if (Date.now()-state.homeSince<8000) return wait('等待侧栏入口');
       if (action==='spaces') { location.assign('/spaces'); return wait('尝试空间列表页'); }
-    }
-    if (state.originalButtons && !state.rows.size && Date.now()-state.opened<6000) return wait('等待任务条目');
-    if (action==='tasks') {
-      // Accumulate virtualized rows before settling; keep a partial preview
-      // only when the expanded list yielded nothing.
-      const complete=state.expected && taskRows().length>=state.expected;
-      if (!complete && last && (dialog || heading || state.opened || route.test(location.pathname)) && scroll(last)) {
-        state.stable=0;
-        return wait('加载更多任务');
-      }
-      if (state.expected>taskRows().length && Date.now()-state.opened<10000) return wait('等待剩余任务');
-      if (!state.rows.size && state.preview?.size) return {data:[...state.preview.values()],warning:'仅发现任务预览'};
-      // A streaming chat behind a reminder panel is not a task loader.
-      const taskScope=dialog || (heading || route.test(location.pathname) ? root : last?.parentElement);
-      const taskBusy=loaders.some(loader=>taskScope?.contains(loader));
-      if (taskBusy) return wait('任务区域仍在加载');
-      if ((last || state.opened || !state.rows.size) && !settle([...state.rows.values()])) return wait('等待任务列表稳定');
-    }
-    if (action==='tasks') {
-      const data=taskRows();
-      if (!data.length && Date.now()-state.taskStart<20000) return wait(`等待任务条目 · 已打开 ${Number(!!state.opened)} · 弹窗 ${Number(!!dialog)} · 任务卡 ${all(taskCards).length}`);
-      const warning = !data.length ? '未找到任务条目' : state.expected>data.length ? `任务 ${data.length}/${state.expected}` : '';
-      return {data,warning};
     }
     if (action==='spaces' && (!state.rows.size || state.originalButtons) && !settle([...state.rows.values()])) return wait('等待列表渲染');
     if (board) return {data:[...state.rows.values()],warning:state.rows.size?'':'未找到空间按钮'};

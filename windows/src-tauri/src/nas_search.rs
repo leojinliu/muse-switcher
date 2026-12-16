@@ -25,7 +25,10 @@ pub fn search(request: Value) -> Result<Value, String> {
     .timeout(Duration::from_secs(60))
     .build().and_then(|client| client.get(url).send()).map_err(|e| e.to_string())?;
   if !response.status().is_success() { return Err(response.status().to_string()); }
-  let mut hits = Vec::new();
+  // Backups are grouped by chat. Page by (ordinal within chat, chat), not file position.
+  let mut counts = std::collections::BTreeMap::new();
+  let mut page = std::collections::BTreeMap::new();
+  let limit = offset.saturating_add(50);
   let mut total = 0u64;
   let mut skipped = 0usize;
   for line in BufReader::with_capacity(128 * 1024, response).split(b'\n') {
@@ -38,20 +41,27 @@ pub fn search(request: Value) -> Result<Value, String> {
       Value::String(s) => s.clone(),
       other => other.to_string(),
     };
-    let meta = [field("chat"), field("时间"), field("说话人"), field("message_id")].join(" · ");
+    let chat = field("chat");
+    let chat = if chat.trim().is_empty() { field("chat_id") } else { chat };
+    let meta = [field("时间"), field("说话人"), field("message_id")].join(" · ");
     let body = field("正文");
     let lower = body.to_lowercase();
     let pos = lower.find(&query);
-    if pos.is_none() && !meta.to_lowercase().contains(&query) { continue; }
+    if pos.is_none() && !chat.to_lowercase().contains(&query) && !meta.to_lowercase().contains(&query) { continue; }
     total += 1;
-    if total <= offset || hits.len() >= 50 { continue; }
+    let ordinal = counts.entry(chat.clone()).or_insert(0u64);
+    *ordinal += 1;
+    let key = (*ordinal, chat.clone());
+    if page.len() as u64 >= limit && page.last_key_value().is_some_and(|(last, _)| last < &key) { continue; }
     let start = lower[..pos.unwrap_or(0)].chars().count().saturating_sub(45);
     let mut chars = body.chars().skip(start);
     let mut text = String::new();
     if start > 0 { text.push('…'); }
     text.extend(chars.by_ref().take(240));
     if chars.next().is_some() { text.push('…'); }
-    hits.push(json!({"meta":meta,"text":text}));
+    page.insert(key, json!({"chat":chat,"meta":meta,"text":text}));
+    if page.len() as u64 > limit { page.pop_last(); }
   }
+  let hits: Vec<_> = page.into_values().skip(offset as usize).collect();
   Ok(json!({"hits":hits,"total":total,"skipped":skipped}))
 }
