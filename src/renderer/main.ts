@@ -1,7 +1,7 @@
 import { orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
-import { probeBoards, cachedBoard, refreshBoard, scanBoard, fetchSpaceHtml, type BoardItem } from './boards';
+import { probeBoards, cachedBoard, refreshBoard, scanBoard, fetchSpaceHtml, spaceProxy, fetchMailbox, fetchNotifySessions, type BoardItem } from './boards';
 import { spaceSlug } from '../shared/board-fields';
 import { historyRequest } from './history-store';
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
@@ -39,25 +39,116 @@ function notify(title:string) {
   if (snapshot?.settings.desktopNotifications !== false)
     void invoke('desktopNotice',title).catch(()=>showToast('Windows 通知发送失败',true));
 }
+// Space in-app data channel: shim injected ahead of export.html.
+// - storage polyfill (opaque-origin sandbox throws on localStorage)
+// - fetch/XHR to this Space's cvm/api routes proxied via postMessage to
+//   the parent, which calls the gateway; no cookie/key enters the frame
+// - JS errors surface in-frame instead of a silent white screen
+function spaceShim(slug:string) {
+  return `<script>(()=>{
+    const slug=${JSON.stringify(slug)};
+    const mem={}; const store={getItem:k=>k in mem?mem[k]:null,setItem:(k,v)=>{mem[k]=String(v)},
+      removeItem:k=>{delete mem[k]},clear:()=>{for(const k in mem)delete mem[k]},
+      key:i=>Object.keys(mem)[i]??null,get length(){return Object.keys(mem).length}};
+    for(const name of ['localStorage','sessionStorage']){
+      try{ const s=window[name]; s.setItem('__t','1'); s.removeItem('__t'); }
+      catch{ try{ Object.defineProperty(window,name,{value:store}); }catch{} }
+    }
+    if(!window.hatchWidget){ let state={};
+      window.hatchWidget={getState:d=>({...d,...state}),
+        setState:s=>{state={...s};window.dispatchEvent(new CustomEvent('hatch-widget-state',{detail:{state}}));}}; }
+    const showErr=msg=>{ try{ let el=document.getElementById('__space_err');
+      if(!el){ el=document.createElement('div'); el.id='__space_err';
+        el.style.cssText='position:fixed;inset:auto 12px 12px 12px;z-index:99999;background:#1a1a1a;color:#f5f5f5;'+
+        'border:1px solid #404040;border-radius:8px;padding:10px 12px;font:12px system-ui;white-space:pre-wrap';
+        (document.body||document.documentElement).appendChild(el); }
+      el.textContent='Space 运行错误：'+msg; }catch{} };
+    window.addEventListener('error',e=>showErr(String(e.message||e.error||'未知错误')));
+    window.addEventListener('unhandledrejection',e=>showErr(String(e.reason?.message||e.reason||'未知错误')));
+    let seq=0; const pending=new Map();
+    window.addEventListener('message',e=>{ const d=e.data;
+      if(d&&d.__spaceProxyReply&&pending.has(d.id)){ pending.get(d.id)(d); pending.delete(d.id); } });
+    const proxied=u=>{ try{ const url=new URL(u,location.href);
+      return url.pathname.startsWith('/spaces/cvm/'+slug+'/')||url.pathname.startsWith('/api/spaces/')||
+             url.pathname.startsWith('/spaces/'+slug+'/'); }catch{ return false; } };
+    const viaParent=(path,method,body,contentType)=>new Promise(resolve=>{
+      const id=++seq; pending.set(id,resolve);
+      parent.postMessage({__spaceProxy:true,id,slug,path,method,body:body||'',contentType:contentType||'application/json'},'*');
+      setTimeout(()=>{ if(pending.has(id)){ pending.delete(id);
+        resolve({status:504,text:JSON.stringify({error:'space proxy timeout'})}); } },60000);
+    });
+    const origFetch=window.fetch.bind(window);
+    window.fetch=async(input,init={})=>{
+      const url=typeof input==='string'?input:input.url;
+      if(!proxied(url)) return origFetch(input,init);
+      const u=new URL(url,location.href);
+      const method=(init.method||(typeof input!=='string'&&input.method)||'GET').toUpperCase();
+      let body=''; try{ body=typeof init.body==='string'?init.body:init.body?String(init.body):''; }catch{}
+      const ct=(init.headers&&(init.headers['Content-Type']||init.headers['content-type']))||'application/json';
+      const r=await viaParent(u.pathname+u.search,method,body,ct);
+      return new Response(r.text,{status:r.status||200,headers:{'Content-Type':'application/json'}});
+    };
+  })();</`+`script>`;
+}
+window.addEventListener('message', async (e:MessageEvent) => {
+  const d:any = e.data;
+  if (!d || d.__spaceProxy !== true) return;
+  const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
+  if (!frame || e.source !== frame.contentWindow) return;
+  const reply = (status:number,text:string) =>
+    frame.contentWindow?.postMessage({__spaceProxyReply:true,id:d.id,status,text},'*');
+  try {
+    if (modal?.kind !== 'space_view' || d.slug !== modal.slug) throw new Error('slug mismatch');
+    const acc = snapshot?.accounts.find(a=>a.id===(modal as any).accountId);
+    if (!acc) throw new Error('账号不存在');
+    const r = await spaceProxy(acc, d.slug, String(d.path||''), String(d.method||'GET'),
+      String(d.body||''), String(d.contentType||'application/json'));
+    reply(r.status, r.text);
+  } catch (err) {
+    reply(502, JSON.stringify({error:String(err instanceof Error?err.message:err)}));
+  }
+});
 const fourWay = createFourWay(render,notify,()=>snapshot?.accounts ?? []);
 const unread = new Map<string,number>();
+// Protocol notification poll: session-list updated stamps per account.
+// First poll is a silent baseline; later bumps on a non-active account
+// raise the card badge + Windows notice. Selecting the account clears it.
+const notifyBaseline = new Map<string,Map<string,number>>();
+function paintUnread(id:string) {
+  const n = unread.get(id)||0;
+  for (const badge of document.querySelectorAll<HTMLElement>('[data-unread-id]')) {
+    if (badge.dataset.unreadId===id) badge.textContent=n?String(n):'';
+  }
+}
 async function checkUnread() {
   const state = snapshot;
-  if (!state) return;
-  for (const a of state.accounts) {
-    if (!state.warmAccountIds.includes(a.id) || a.authState==='logged_out') continue;
-    try {
-      const n = await historyRequest(a.id,'',false,'unread');
-      if (!Number.isSafeInteger(n) || n<0) continue;
-      const prev = unread.get(a.id);
-      if (prev!=null && n>prev) notify(`Muse · ${a.alias} (${n})`);
-      unread.set(a.id,n);
-      for (const badge of document.querySelectorAll<HTMLElement>('[data-unread-id]')) {
-        if (badge.dataset.unreadId===a.id) badge.textContent=n?String(n):'';
-      }
-    } catch { /* Profile suspended or navigating; retry next cycle. */ }
+  if (state) {
+    if (state.activeAccountId && unread.get(state.activeAccountId)) {
+      unread.set(state.activeAccountId,0); paintUnread(state.activeAccountId);
+    }
+    for (const a of state.accounts) {
+      if (!state.warmAccountIds.includes(a.id) || a.authState==='logged_out') continue;
+      try {
+        const sessions = await fetchNotifySessions(a);
+        const prev = notifyBaseline.get(a.id);
+        const next = new Map(sessions.map(s=>[s.id,s.updated]));
+        notifyBaseline.set(a.id,next);
+        if (!prev) continue; // baseline, never notify for old messages
+        const serverUnread = sessions.reduce((sum,s)=>sum+(s.unread||0),0);
+        const bumped = sessions.filter(s=>s.updated>0 && s.updated>(prev.get(s.id)??0));
+        if (a.id===state.activeAccountId) { unread.set(a.id,0); paintUnread(a.id); continue; }
+        if (serverUnread>0) {
+          if (serverUnread>(unread.get(a.id)||0)) notify(`Muse · ${a.alias} 有 ${serverUnread} 条未读`);
+          unread.set(a.id,serverUnread); paintUnread(a.id);
+        } else if (bumped.length) {
+          const n=(unread.get(a.id)||0)+bumped.length;
+          unread.set(a.id,n); paintUnread(a.id);
+          notify(`Muse · ${a.alias} 新消息${bumped[0].title?'：'+bumped[0].title:''}`);
+        }
+      } catch { /* VM asleep or protocol mismatch; retry next cycle. */ }
+    }
   }
-  setTimeout(checkUnread,12000);
+  setTimeout(checkUnread,90000);
 }
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
@@ -325,6 +416,15 @@ type ModalState =
       html?: string;
       error?: string;
       loading?: boolean;
+    }
+  | {
+      kind: "mail_view";
+      accountId: string;
+      alias: string;
+      loading?: boolean;
+      error?: string;
+      address?: string;
+      threads?: {subject:string;from:string;date:string;count:number;snippet:string}[];
     }
   | {
       kind: "command_palette";
@@ -2528,7 +2628,7 @@ function renderModal(): string {
             ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
             ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>
               <p class="hint-text">可改用旧方式在账号页打开。</p>` : ""}
-            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(m.html)}"></iframe>` : ""}
+            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(spaceShim(m.slug)+m.html)}"></iframe>` : ""}
           </div>
           <div class="modal-foot">
             <button class="btn" data-space-back="1">返回 Spaces</button>
@@ -2538,6 +2638,27 @@ function renderModal(): string {
         </div>
       </div>
     `;
+  }
+
+  if (modal.kind === "mail_view") {
+    const m = modal;
+    const rows = (m.threads||[]).map(t=>`<div class="panel-card" style="padding:10px 12px">
+      <div style="font-weight:600">${esc(t.subject)}</div>
+      <div class="hint-text">${esc(t.from)}${t.date?' · '+esc(t.date):''}${t.count?' · '+t.count+' 封':''}</div>
+      ${t.snippet?`<div class="hint-text">${esc(t.snippet)}</div>`:''}</div>`).join('');
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box" style="width:min(760px,96vw)">
+          <div class="modal-head"><span>${ICO.mail} ${esc(m.alias)} · Muse 邮箱${m.address?' · '+esc(m.address):''}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button></div>
+          <div class="modal-body board-scroll" style="max-height:62vh;overflow-y:auto">
+            ${m.loading?'<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关读取邮箱…</div>':''}
+            ${m.error?`<p class="hint-text">邮箱读取失败：${esc(m.error)}</p>`:''}
+            ${!m.loading && !m.error && !rows?'<p class="hint-text">收件箱是空的。</p>':rows}
+          </div>
+          <div class="modal-foot"><button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
+        </div>
+      </div>`;
   }
 
   if (modal.kind === "tasks") {
@@ -2573,7 +2694,7 @@ function renderModal(): string {
       .join("");
     return `
       <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box" style="width:min(94vw,${spaces?560:880}px)">
+        <div class="modal-box" style="width:min(96vw,${spaces?620:1080}px)">
           <div class="modal-head">
             <span>${spaces?ICO.layers:ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
@@ -3251,12 +3372,19 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-muse-mail]").forEach((el) => {
     el.onclick = () => {
-      void runAction(async () => {
-        const id = el.dataset.museMail!;
-        await api.selectAccount(id);
-        if (isWinPlatform()) await historyRequest(id, '', false, 'mail');
-        else await invoke('openMuseMail', id);
-      });
+      const id = el.dataset.museMail!;
+      const acc = snapshot?.accounts.find(a=>a.id===id);
+      const view = {kind:'mail_view' as const,accountId:id,alias:acc?.alias||'Muse',loading:true};
+      void (async () => {
+        await openModal(view);
+        try {
+          if (!acc) throw new Error('账号不存在');
+          const box = await fetchMailbox(acc);
+          if (modal === view) { Object.assign(view,{loading:false,address:box.address,threads:box.threads}); render(); }
+        } catch (e) {
+          if (modal === view) { Object.assign(view,{loading:false,error:e instanceof Error?e.message:String(e)}); render(); }
+        }
+      })();
     };
   });
 

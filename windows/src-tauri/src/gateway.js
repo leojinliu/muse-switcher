@@ -5,11 +5,26 @@
   // spaceExport: manager injects only a validated slug before this script.
   // spaces.export_html route idea: nikships/muse-cli (MIT); own implementation.
   const exportSlug = typeof window.__spaceExportSlug==='string' ? window.__spaceExportSlug : '';
+  const proxyReq = window.__spaceProxy && typeof window.__spaceProxy==='object' ? window.__spaceProxy : null;
+  const mailboxMode = window.__mailboxProbe===true;
+  const notifyMode = window.__notifyProbe===true;
   if (exportSlug) {
     if (window.__spaceExportProbe) return window.__spaceExportProbe;
+  } else if (proxyReq) {
+    if (window.__spaceProxyProbe) return window.__spaceProxyProbe;
+  } else if (mailboxMode) {
+    if (window.__mailboxResult) return window.__mailboxResult;
+  } else if (notifyMode) {
+    if (window.__notifyResult) return window.__notifyResult;
   } else if (window.__boardProbe) return window.__boardProbe;
   const result = exportSlug
     ? window.__spaceExportProbe = {waiting:true, stage:'session', html:'', bytes:0, notes:[]}
+    : proxyReq
+    ? window.__spaceProxyProbe = {waiting:true, stage:'session', status:0, text:'', notes:[]}
+    : mailboxMode
+    ? window.__mailboxResult = {waiting:true, stage:'session', mailbox:null, threads:[], notes:[]}
+    : notifyMode
+    ? window.__notifyResult = {waiting:true, stage:'session', sessions:[], notes:[]}
     : window.__boardProbe = {waiting:true, stage:'session', spaces:[], tasks:[], history:[], notes:[]};
   const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
   const check = ok => { if (!ok) throw Error(); };
@@ -182,8 +197,9 @@
       const header=(k,v)=>field(3,join(field(1,k),field(2,v)));
       const uuid=()=>{const b=crypto.getRandomValues(new Uint8Array(16));b[6]=64|(b[6]&15);b[8]=128|(b[8]&63);const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);};
       const heads=opts.cli?header('x-request-id',uuid()):join(header('x-app-id',app),header('accept-encoding','identity'),opts.accept?header('accept',opts.accept):empty);
-      const http=join(field(1,body?'POST':'GET'),field(2,path),heads,
-        body?join(header('content-type','application/json'),field(4,JSON.stringify(body))):empty,field(5,1));
+      const payload = body==null ? '' : typeof body==='string' ? body : JSON.stringify(body);
+      const http=join(field(1,opts.method||(body?'POST':'GET')),field(2,path),heads,
+        payload?join(header('content-type',opts.contentType||'application/json'),field(4,payload)):empty,field(5,1));
       const envelope=join(field(1,0),field(2,join(field(1,id),field(2,http))));
       await channel.send(join(field(1,crypto.getRandomValues(new Uint32Array(1))[0]),field(2,0),field(3,1),field(4,envelope)));
       const parts=[],groups=new Map();
@@ -209,9 +225,11 @@
         if(msg[head?4:2]===1) {
           check(Number.isInteger(status) && status>=100 && status<600);
           if(status!==200) { result.stage+=' HTTP '+status; result.notes.push(result.stage);
+            if(opts.wantText) return {status,text:new TextDecoder('utf-8',{fatal:false}).decode(join(...parts)).slice(0,2*1024*1024)};
             if(opts.wantError) return {status,errorBody:new TextDecoder('utf-8',{fatal:false}).decode(join(...parts)).slice(0,300)};
             return null; }
           const all=join(...parts);
+          if(opts.wantText) return {status,text:new TextDecoder('utf-8',{fatal:false}).decode(all)};
           // Binary routes (channel "media") use the same ServiceFrame
           // response/body_chunk stream; only the body is not JSON.
           if(opts.raw) { check(all.length<=8*1024*1024); return all; }
@@ -311,10 +329,65 @@
     result.error='export 失败：'+(result.notes.join('；')||result.stage);
     throw Error();
   }
+  // Space data channel: only this Space's cvm/api routes may be proxied.
+  async function proxySpace(get) {
+    const slug=String(proxyReq.slug||''), path=String(proxyReq.path||'');
+    const method=/^(GET|POST|PUT|PATCH|DELETE)$/.test(proxyReq.method||'')?proxyReq.method:'GET';
+    check(/^[\w-]{1,128}$/.test(slug));
+    check(path.startsWith('/spaces/cvm/'+slug+'/') || path.startsWith('/api/spaces/') ||
+          path.startsWith('/spaces/'+slug+'/'));
+    check(!path.includes('..') && path.length<=2048);
+    const body = typeof proxyReq.body==='string' && proxyReq.body.length<=262144 ? proxyReq.body : null;
+    const r=await get(path, method==='GET'?null:body, {method,cli:true,wantText:true,raw:true,
+      contentType:typeof proxyReq.contentType==='string'?proxyReq.contentType.slice(0,80):'application/json'});
+    check(r && Number.isInteger(r.status));
+    result.status=r.status; result.text=String(r.text||'').slice(0,2*1024*1024);
+    result.stage='spaceProxy 完成';
+  }
+  // Muse Mail over the gateway (email.* routes, nikships/muse-cli MIT route names).
+  async function mailbox(get) {
+    const unwrap=r=>r?.result??r;
+    const mb=await get('/api/email/mailbox',null,{cli:true,wantError:true});
+    if(mb?.errorBody) { result.error='邮箱未开通或不可用 HTTP '+mb.status+': '+mb.errorBody.replace(/\s+/g,' ').slice(0,200); throw Error(); }
+    const box=unwrap(mb);
+    result.mailbox={address:text(box?.address||box?.email||box?.mailbox?.address||box?.mailbox?.email),
+      enabled:box?.enabled!==false};
+    const th=await get('/api/email/threads',{}, {cli:true,wantError:true});
+    if(th?.errorBody) { result.notes.push('threads HTTP '+th.status); return; }
+    const rows=unwrap(th)?.data??unwrap(th)?.threads??[];
+    if(Array.isArray(rows)) for(const row of rows.slice(0,50)) {
+      const last=row?.last_message||{};
+      result.threads.push({subject:text(row?.subject||last.subject)||'(无主题)',
+        from:text(last.header_from_name||last.header_from||row?.from),
+        date:text(last.date||last.created_at||row?.updated_at||row?.last_message_at),
+        count:Number(row?.message_count)||0,
+        snippet:text(last.snippet||last.extracted_text).slice(0,160)});
+    }
+    result.stage='mailbox 完成';
+  }
+  // Notification poll: session list only, projected id/updated/unread/title.
+  async function notifyProbe(get) {
+    const list=(await get('/api/session/list?limit=50'))?.result?.sessions;
+    check(Array.isArray(list));
+    for(const s of list.slice(0,50)) {
+      if(!valid(s?.session_id)) continue;
+      const stampRaw=s.updated_at??s.last_message_at??s.last_activity_at??s.modified_at;
+      const stamp=Number.isFinite(stampRaw)?stampRaw:(typeof stampRaw==='string'?Date.parse(stampRaw):NaN);
+      result.sessions.push({id:s.session_id,
+        updated:Number.isFinite(stamp)?stamp:0,
+        unread:Math.max(0,Number(s.unread_count??s.unread)||0),
+        title:text(s.title||s.name).slice(0,80)});
+    }
+    result.stage='notify 完成';
+  }
   (async()=>{
     try {
       const get=client(await noise(await connect()));
-      if(exportSlug) await exportSpace(get); else await probe(get);
+      if(exportSlug) await exportSpace(get);
+      else if(proxyReq) await proxySpace(get);
+      else if(mailboxMode) await mailbox(get);
+      else if(notifyMode) await notifyProbe(get);
+      else await probe(get);
     }
     catch { result.error=result.stage+' 失败或协议不匹配'; }
     finally { socket?.close(); result.waiting=false; }

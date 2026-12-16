@@ -114,7 +114,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
         face.style.cssText=`display:inline-grid;place-items:center;border-radius:50%;width:28px;height:28px;background:${color};color:white;margin-right:6px`;
         head.prepend(face);
         head.style.color=color;
-        card.style.cssText=`background:color-mix(in srgb,${color} 16%,var(--panel-bg));border-left:4px solid ${color};color:var(--text-main)`;
+        card.style.cssText=`background:color-mix(in srgb,${color} 16%,var(--panel-bg));color:var(--text-main)`;
         if (live && m.from!==c.member) notify(`四方桥 · ${m.from}`);
         const body = document.createElement("div");
         body.className = "msg-body";

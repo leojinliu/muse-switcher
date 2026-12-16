@@ -13,7 +13,7 @@ function taskTime(r:Record<string,any>, zone?:string) {
   const next = r.next_run_at || r.nextRunAt || r.scheduled_at || split[1] || '';
   const stamp = /^\d{10}(?:\d{3})?$/.test(next) ? Number(next)*(String(next).length===10?1000:1) :
     /^\d{4}-\d\d-\d\dT/.test(next) ? Date.parse(next) : NaN;
-  return {nextStamp:Number.isFinite(stamp)?stamp:undefined,schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Date(stamp).toLocaleString(undefined,zone?{timeZone:zone}:undefined):String(next)};
+  return {nextStamp:Number.isFinite(stamp)?stamp:undefined,schedule:split[0].trim(), nextRun:Number.isFinite(stamp)?new Intl.DateTimeFormat('en-NZ',{timeZone:zone||'Pacific/Auckland',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(stamp).replace(',',''):String(next)};
 }
 
 type Gateway = {
@@ -164,4 +164,30 @@ export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:(pa
     if (warning) { failures.set(key,warning); return false; }
     return true;
   } catch (e) { failures.set(key,String(e)); return false; }
+}
+
+export type SpaceProxyResult = {status:number; text:string};
+export async function spaceProxy(a:MuseAccountRecord, slug:string, path:string, method:string, body:string, contentType:string):Promise<SpaceProxyResult> {
+  const r=await invoke<any>('museHistory',{id:a.id,action:'spaceProxy',slug,path,method,body,contentType});
+  if (!r || !Number.isInteger(r.status)) throw new Error(r?.error || r?.stage || 'Space 数据通道无响应');
+  return {status:r.status, text:String(r.text||'')};
+}
+export type MailboxResult = {address:string; threads:{subject:string;from:string;date:string;count:number;snippet:string}[]};
+export async function fetchMailbox(a:MuseAccountRecord):Promise<MailboxResult> {
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    const r=await Promise.race([
+      invoke<any>('museHistory',{id:a.id,action:'mailbox'}),
+      new Promise<any>(resolve=>{ timer=setTimeout(()=>resolve({error:'邮箱读取超时（40 秒）'}),40000); })
+    ]);
+    if (r?.error) throw new Error(r.error);
+    if (!r?.mailbox && !r?.threads) throw new Error(r?.stage || '邮箱无响应');
+    return {address:String(r.mailbox?.address||''), threads:Array.isArray(r.threads)?r.threads:[]};
+  } finally { clearTimeout(timer); }
+}
+export type NotifySession = {id:string; updated:number; unread:number; title:string};
+export async function fetchNotifySessions(a:MuseAccountRecord):Promise<NotifySession[]> {
+  const r=await invoke<any>('museHistory',{id:a.id,action:'notify'});
+  if (!Array.isArray(r?.sessions)) throw new Error(r?.error || r?.stage || '通知轮询无响应');
+  return r.sessions;
 }

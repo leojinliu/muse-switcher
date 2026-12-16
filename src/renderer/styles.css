@@ -2503,7 +2503,9 @@ code {
 }
 .task-table th:first-child { width: 13%; }
 .task-table th:nth-child(3) { width: 16%; }
-.task-table th:last-child { width: 19%; }
+.task-table th:last-child { width: 23%; white-space: nowrap; }
+.task-table td:last-child { white-space: nowrap; }
+.modal-box.tasks-box { width: min(980px, 96vw); }
 .task-table :is(th, td, .btn) {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -2543,7 +2545,7 @@ code {
   position: sticky; top: 0; z-index: 1; display: flex; gap: 6px;
   padding: 6px 0; background: var(--sidebar-bg);
 }
-.search-filters select.input { flex: 1; min-width: 0; width: auto; height: 28px; font-size: 12px; }
+.search-filters select.input { flex: 1; min-width: 0; width: auto; height: 34px; padding: 4px 8px; font-size: 12px; line-height: 1.4; }
 .modal-box.space-view-box { width: min(96vw, 1100px); }
 .space-view-body { display: flex; flex-direction: column; min-height: 0; }
 .space-frame {
