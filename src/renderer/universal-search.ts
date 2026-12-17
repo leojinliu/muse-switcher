@@ -50,9 +50,12 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
     const rows = merged();
     const remaining = groups.reduce((n,g)=>n+(g.page ? g.page.total-g.offset : 0),0);
     return `<div class="universal-results">${filterBar()}
-      ${groups.map(({source,page,unavailable})=>`<p>${esc(nameOf(source))} · ${unavailable ? '备份读取失败' : !page ? '正在读取…' :
-        `${page.total} 条${page.partial ? '部分匹配（仅命中一个词）' : '匹配'}${page.skipped ? ` · 跳过 ${page.skipped} 行异常数据` : ''}`}</p>`).join('')}
-      <section>${rows.map(({group,hit})=>`<div class="nas-hit"><p>${esc([nameOf(group.source),hit.speaker,friendlyTime(hit.ts)].filter(Boolean).join(' · '))}</p>${esc(hit.text)}</div>`).join('')}
+      <section>${rows.map(({group,hit})=>{
+        const account = nameOf(group.source);
+        const speaker = hit.speaker.trim();
+        const meta = [account, speaker && speaker.toLowerCase()!==account.toLowerCase() ? speaker : '', friendlyTime(hit.ts)].filter(Boolean).join(' · ');
+        return `<div class="nas-hit"><p>${esc(meta)}</p>${esc(hit.text)}</div>`;
+      }).join('')}
       ${previous.length ? '<button class="btn xs" data-step="-50">上一页</button>' : ''}
       ${!pending && rows.length && remaining>rows.length ? '<button class="btn xs" data-step="50">下一页</button>' : ''}</section></div>`;
   }

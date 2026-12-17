@@ -341,6 +341,7 @@ async function openNativeSpace(view:any) {
     throw new Error(`https://muse.ai${view.path}：${e instanceof Error ? e.message : String(e)}`);
   }
   if (modal !== view) { void invoke('closeSpaceView').catch(()=>{}); return; }
+  syncSpaceNativeBounds();
   if (spaceZoom !== 1) void invoke('spaceViewZoom', spaceZoom).catch(()=>{});
 }
 (window as any).__museSpaceViewStatus = (msg:string) => {
@@ -354,9 +355,10 @@ window.addEventListener('resize', () => syncSpaceNativeBounds());
 window.addEventListener('message', async (e:MessageEvent) => {
   const d:any = e.data;
   if (d && d.__spaceOpenLink === true) {
-    // Sandboxed srcdoc has an opaque origin; source identity can differ
-    // after zoom/reload, so accept while a space_view modal is open.
-    if (modal?.kind !== 'space_view' || !modal.html || !navigator.userActivation.isActive) return;
+    // Sandboxed srcdoc has an opaque origin; source identity and parent
+    // userActivation are unreliable across the sandbox boundary in WebView2,
+    // so accept while a static space_view modal is open.
+    if (modal?.kind !== 'space_view' || !modal.html) return;
     const url = String(d.url||'');
     if (/^https?:\/\/[^\s]+$/i.test(url) && url.length<=2048)
       void api.openExternalUrl(url).then((ok:any)=>showToast(ok===false?'打开链接失败':'已在浏览器打开链接',ok===false))
@@ -3285,8 +3287,8 @@ function render(): void {
     if (board && renderedBoard === key) return;
     renderedBoard = key;
   } else renderedBoard = '';
-  // A live Space iframe must not reload on native snapshot events.
-  if (modal?.kind === 'space_view' && modal.html && root.querySelector('.space-frame')) return;
+  // A live Space view (srcdoc iframe or native child WebView) must not rebuild DOM on native snapshot events.
+  if (modal?.kind === 'space_view' && (modal.html || modal.native) && root.querySelector('.space-frame')) return;
 
   const searchCursor = document.activeElement?.id === 'account-search-input'
     ? (document.activeElement as HTMLInputElement).selectionStart : null;

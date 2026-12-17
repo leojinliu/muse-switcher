@@ -2133,6 +2133,7 @@ impl AppManager {
                 st.space_view = Some((entry.label.clone(), x, y, w, h));
                 st.warm_space = Some(WarmSpace { parked: None, ..entry });
                 Self::apply_layout_locked(app, &mut st);
+                let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
                 if let Some(log) = &log { log.event("spaceView", "warmHit", json!({"slug":slug})); }
                 return Ok(Value::Bool(true));
               }
