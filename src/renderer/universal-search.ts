@@ -13,6 +13,8 @@ type Group = {source:string; offset:number; page?:Page; unavailable?:boolean};
 export function createSearch(esc:(s:string)=>string, render:()=>void) {
   let draft = '', query = '';
   let groups:Group[] = [];
+  const previous:Group[][] = [];
+  let since:number|undefined;
   let museFilter = 'all';
   let timeFilter:TimeFilter = 'all';
   const root = () => localStorage.getItem(storageKey) || defaultRoot;
@@ -35,23 +37,31 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
       </select></div>`;
   }
 
+  // Each source supplies its next 50 candidates. Only advance by the number
+  // actually consumed from that source, including across timestamp ties.
+  function merged() {
+    return groups.flatMap(group=>(group.page?.hits || []).map(hit=>({group,hit})))
+      .sort((a,b)=>(b.hit.ts ?? -Infinity)-(a.hit.ts ?? -Infinity)).slice(0,50);
+  }
+
   function results() {
     if (!query) return '';
-    return `<div class="universal-results">${filterBar()}${groups.map(({source,offset,page,unavailable},i)=>unavailable ? `<section>${esc(nameOf(source))} · 备份读取失败</section>` : `
-      <section data-source="${i}"><strong>${esc(nameOf(source))}</strong>
-      ${!page ? '<p>正在读取…</p>' : `
-        <p>${page.total} 条${page.partial ? '部分匹配（仅命中一个词）' : '匹配'}${page.skipped ? ` · 跳过 ${page.skipped} 行异常数据` : ''}</p>
-        ${page.hits.map(hit=>`<div class="nas-hit"><p>${esc([hit.speaker,friendlyTime(hit.ts)].filter(Boolean).join(' · '))}</p>${esc(hit.text)}</div>`).join('')}
-        ${offset ? '<button class="btn xs" data-step="-50">上一页</button>' : ''}
-        ${offset+page.hits.length<page.total ? '<button class="btn xs" data-step="50">下一页</button>' : ''}`}
-      </section>`).join('')}</div>`;
+    const pending = groups.some(g=>!g.page && !g.unavailable);
+    const rows = merged();
+    const remaining = groups.reduce((n,g)=>n+(g.page ? g.page.total-g.offset : 0),0);
+    return `<div class="universal-results">${filterBar()}
+      ${groups.map(({source,page,unavailable})=>`<p>${esc(nameOf(source))} · ${unavailable ? '备份读取失败' : !page ? '正在读取…' :
+        `${page.total} 条${page.partial ? '部分匹配（仅命中一个词）' : '匹配'}${page.skipped ? ` · 跳过 ${page.skipped} 行异常数据` : ''}`}</p>`).join('')}
+      <section>${rows.map(({group,hit})=>`<div class="nas-hit"><p>${esc([nameOf(group.source),hit.speaker,friendlyTime(hit.ts)].filter(Boolean).join(' · '))}</p>${esc(hit.text)}</div>`).join('')}
+      ${previous.length ? '<button class="btn xs" data-step="-50">上一页</button>' : ''}
+      ${!pending && rows.length && remaining>rows.length ? '<button class="btn xs" data-step="50">下一页</button>' : ''}</section></div>`;
   }
 
   async function load(g:Group) {
     try {
       // Backend caches each JSONL briefly, so filter re-queries with the
       // since bound keep totals/paging consistent without re-downloading.
-      g.page = await invoke<Page>('nasSearch',{root:root(),query,source:g.source,offset:g.offset,since:searchSince(timeFilter)});
+      g.page = await invoke<Page>('nasSearch',{root:root(),query,source:g.source,offset:g.offset,since});
     } catch { g.unavailable = true; }
     if (!groups.includes(g)) return;
     const target = document.getElementById('search-results');
@@ -59,6 +69,8 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
   }
 
   function run() {
+    previous.length = 0;
+    since = searchSince(timeFilter);
     const picked = museFilter==='all' ? sources : sources.filter(s=>s.id===museFilter);
     groups = query ? picked.map(s=>({source:s.id,offset:0})) : [];
     render();
@@ -94,13 +106,21 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
     box?.addEventListener('click',e=>{
       const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-step]');
       if (!btn) return;
-      const i = Number(btn.closest<HTMLElement>('[data-source]')?.dataset.source);
-      const g = groups[i];
-      if (!g?.page) return;
-      groups[i] = {source:g.source,offset:g.offset+Number(btn.dataset.step)};
-      render();
-      document.querySelector(`[data-source="${i}"]`)?.scrollIntoView({block:'start'});
-      void load(groups[i]);
+      if (Number(btn.dataset.step)<0) {
+        groups = previous.pop() || groups;
+      } else {
+        const rows = merged();
+        previous.push(groups);
+        groups = groups.map(g=>{
+          const used = rows.filter(r=>r.group===g).length;
+          if (!used) return g;
+          const offset = g.offset+used;
+          return {source:g.source,offset,page:offset===g.page?.total ? {...g.page,hits:[]} : undefined};
+        });
+        groups.filter(g=>!g.page && !g.unavailable).forEach(g=>void load(g));
+      }
+      box.innerHTML = results();
+      box.parentElement?.scrollTo(0,0);
     });
     box?.addEventListener('change',e=>{
       const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('[data-search-filter]');

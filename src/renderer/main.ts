@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+import spaceViewScript from '../../windows/src-tauri/src/space-view.js?raw';
 import { profileStore } from './history-store';
 import { orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
@@ -112,32 +114,7 @@ function spaceShim(slug:string) {
     if(window.hatchWidget){ window.hatchWidget.call=callAction;
       window.hatchWidget.invoke=callAction; window.hatchWidget.action=callAction; }
     if(!window.hatch) window.hatch={call:callAction,invoke:callAction};
-    // External links go to the local default browser via the parent.
-    const openExt=url=>{ try{ const u=new URL(url,location.href);
-      if(/^https?:$/.test(u.protocol)) parent.postMessage({__spaceOpenLink:true,url:u.href},'*');
-    }catch{} };
-    // Leave tab, hash and internal navigation to the Space's own handlers.
-    const onLink=e=>{
-      if(e.defaultPrevented || (e.type==='auxclick' && e.button!==1)) return;
-      const link=e.target?.closest?.('a[href],[data-href],[data-url]');
-      if(!link) return;
-      // A fragment link resolves against the injected CVM <base>, not srcdoc.
-      // Let the tab handler run, but do not navigate away from its rendered app.
-      if(e.target.closest('[role="tab"],[data-tab]')) {
-        if(link.matches('a[href]')) e.preventDefault();
-        return;
-      }
-      const href=(link.getAttribute('href')||link.dataset.href||link.dataset.url||'').trim();
-      if(!/^(?:https?:)?\/\//i.test(href)) return;
-      try{
-        const u=new URL(href,document.baseURI);
-        if(u.origin==='https://muse.ai' && proxied(u.href)) return;
-        e.preventDefault(); openExt(u.href);
-      }catch{} };
-    document.addEventListener('click',onLink);
-    document.addEventListener('auxclick',onLink);
-    window.open=(url)=>{ if(url) openExt(String(url)); return null; };
-    if(!window.hatchWidget.openUrl) window.hatchWidget.openUrl=openExt;
+    ${spaceViewScript}
     let lastReq='';
     const origFetch=window.fetch.bind(window);
     window.fetch=async(input,init={})=>{
@@ -379,7 +356,7 @@ window.addEventListener('message', async (e:MessageEvent) => {
   if (d && d.__spaceOpenLink === true) {
     // Sandboxed srcdoc has an opaque origin; source identity can differ
     // after zoom/reload, so accept while a space_view modal is open.
-    if (modal?.kind !== 'space_view') return;
+    if (modal?.kind !== 'space_view' || !modal.html || !navigator.userActivation.isActive) return;
     const url = String(d.url||'');
     if (/^https?:\/\/[^\s]+$/i.test(url) && url.length<=2048)
       void api.openExternalUrl(url).then((ok:any)=>showToast(ok===false?'打开链接失败':'已在浏览器打开链接',ok===false))
@@ -3040,7 +3017,7 @@ function renderModal(): string {
   if (modal.kind === "space_view") {
     const m = modal;
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="modal-backdrop space-backdrop" id="modal-backdrop">
         <div class="modal-box space-view-box">
           <div class="modal-head">
             <span>${ICO.layers} ${esc(m.title)}</span>
@@ -3048,15 +3025,13 @@ function renderModal(): string {
           </div>
           <div class="modal-body space-view-body">
             ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
-            ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>
-              <p class="hint-text">可改用旧方式在账号页打开。</p>` : ""}
+            ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>` : ""}
             ${m.native ? `<div class="space-frame space-native-slot"><div class="hint-text" style="padding:28px 0;text-align:center">正在账号视图中打开 Space…</div></div>` : ""}
             ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html))}"></iframe>` : ""}
           </div>
           <div class="modal-foot">
             ${[1,1.25,1.5].map(z=>`<button class="btn ${spaceZoom===z?'primary':''}" data-space-zoom="${z}">${Math.round(z*100)}%</button>`).join('')}
             <button class="btn" data-space-back="1">返回 Spaces</button>
-            <button class="btn" data-space-fallback="1">在账号页打开（旧方式）</button>
             <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
           </div>
         </div>
@@ -3125,7 +3100,7 @@ function renderModal(): string {
       .join("");
     return `
       <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box" style="width:min(96vw,${spaces?620:1080}px)">
+        <div class="modal-box" style="width:min(96vw,${spaces?620:860}px)">
           <div class="modal-head">
             <span>${spaces?ICO.layers:ICO.calendar} ${spaces?"Spaces":t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
@@ -3591,20 +3566,6 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-space-back]").forEach((el) => {
     el.onclick = () => void openTasksModal(true);
   });
-  document.querySelectorAll<HTMLElement>("[data-space-fallback]").forEach((el) => {
-    el.onclick = () => {
-      if (modal?.kind !== 'space_view') return;
-      const {accountId,path} = modal;
-      void (async () => {
-        await openModal(null);
-        await runAction(async () => {
-          await api.selectAccount(accountId);
-          if (path) await historyRequest(accountId,path,true);
-        });
-      })();
-    };
-  });
-
   const cmdInp = document.getElementById("cmd-palette-input") as HTMLInputElement | null;
   if (cmdInp && modal?.kind === "command_palette") {
     cmdInp.focus();

@@ -146,8 +146,6 @@ pub fn search(request: Value) -> Result<Value, String> {
       body
     }
   };
-  // Backups are grouped by chat. Page by (ordinal within chat, chat), not file position.
-  let mut counts = std::collections::BTreeMap::new();
   let mut page = std::collections::BTreeMap::new();
   let limit = offset.saturating_add(50);
   let mut total = 0u64;
@@ -184,15 +182,14 @@ pub fn search(request: Value) -> Result<Value, String> {
     // Keep the same bounded pagination for both tiers without scanning twice.
     if weak && !partial && total > 0 { continue; }
     if !weak && partial {
-      counts.clear();
       page.clear();
       total = 0;
     }
     partial = weak;
     total += 1;
-    let ordinal = counts.entry(chat.clone()).or_insert(0u64);
-    *ordinal += 1;
-    let key = (*ordinal, chat.clone());
+    // Rank before pagination. Reverse(Option) puts missing dates last;
+    // the match index keeps equal timestamps distinct and stable.
+    let key = (std::cmp::Reverse(ts), total);
     if page.len() as u64 >= limit && page.last_key_value().is_some_and(|(last, _)| last < &key) { continue; }
     let start = lower[..pos.unwrap_or(0)].chars().count().saturating_sub(45);
     let mut chars = body.chars().skip(start);

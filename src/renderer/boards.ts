@@ -49,7 +49,7 @@ export async function probeBoards(a:MuseAccountRecord, valid:()=>boolean) {
 
 type SpaceExport = {html?:string; bytes?:number; stage?:string; error?:string; notes?:string[]};
 // In-app Space render source: standalone export.html over the same gateway.
-// Throws with the failing stage so the UI can show it and fall back to Open.
+// Throws with the failing stage so the UI can show it.
 export async function fetchSpaceHtml(a:MuseAccountRecord, slug:string):Promise<{html:string;dynamic:boolean}> {
   if (!/^[\w-]{1,128}$/.test(slug)) throw new Error('Space slug 无效');
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -107,7 +107,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
     const fallback='协议无可用条目，已用缓存｜'+info;
     sources.set(keyName,fallback);
     normalize(await historyRequest(a.id,'',false,spaces?'spaces':'tasks', message=>{reason=message;}));
-    if (spaces && !items.length) throw new Error(reason || '未找到空间');
+    if (spaces && !items.length && reason !== '未找到空间按钮') throw new Error(reason || '未找到空间');
     if(items.length) sources.set(keyName,'DOM（合并缓存） · '+fallback);
     if (!spaces && reason) partial(reason);
     return spaces ? dedupeSpaces(items) : items;
@@ -152,8 +152,7 @@ export async function refreshBoard(a:MuseAccountRecord, spaces:boolean, load:(pa
     let warning='';
     const fresh=await load(message=>{ warning=message; });
     if (!fresh.length) {
-      if (spaces) throw new Error('未发现条目');
-      failures.delete(key); // An absent task panel is not an error. Keep the last valid rows.
+      failures.delete(key); // Missing board controls are not errors. Keep the last valid rows.
       return true;
     }
     // A refresh may run before the board has ever been opened this session.
