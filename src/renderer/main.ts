@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import spaceViewScript from '../../windows/src-tauri/src/space-view.js?raw';
 import { profileStore } from './history-store';
-import { orderedAccounts, taskLabel } from '../shared/board-fields';
+import { formatSchedule, orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
 import { probeBoards, cachedBoard, refreshBoard, scanBoard, fetchSpaceHtml, spaceProxy, fetchMailbox, fetchEmailThread, fetchNotifySessions, type BoardItem } from './boards';
@@ -3095,10 +3095,10 @@ function renderModal(): string {
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body space-view-body">
-            ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
+            ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">Loading space…</div>` : ""}
             ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>` : ""}
-            ${m.native ? `<div class="space-frame space-native-slot"><div class="hint-text" style="padding:28px 0;text-align:center">正在账号视图中打开 Space…</div></div>` : ""}
-            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html,m.accountId))}"></iframe><div class="space-frame-mask" id="space-frame-mask"><div class="hint-text" style="padding:28px 0;text-align:center">正在打开 Space…</div></div>` : ""}
+            ${m.native ? `<div class="space-frame space-native-slot"><div class="hint-text" style="padding:28px 0;text-align:center">Loading space…</div></div>` : ""}
+            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html,m.accountId))}"></iframe><div class="space-frame-mask" id="space-frame-mask"><div class="hint-text" style="padding:28px 0;text-align:center">Loading space…</div></div>` : ""}
           </div>
           <div class="modal-foot">
             ${[1,1.25,1.5].map(z=>`<button class="btn ${spaceZoom===z?'primary':''}" data-space-zoom="${z}">${Math.round(z*100)}%</button>`).join('')}
@@ -3150,7 +3150,7 @@ function renderModal(): string {
     const rows = !spaces && modal.items.length ? `<table class="task-table">
       <thead><tr><th>${bi('账号','Account')}</th><th>${bi('任务名','Task')}</th><th>${bi('周期','Schedule')}</th><th>${bi('下次时间','Next run')}</th></tr></thead>
       <tbody>${items.map((it,i)=>`<tr class="${startsGroup(i)?'group-start':''}"><td><button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${esc(it.accountAlias)}</button></td>
-        <td>${taskName(it)}</td><td>${esc(it.schedule||'—')}</td><td>${esc(it.nextRun||'Paused')}</td></tr>`).join('')}</tbody></table>` : modal.items
+        <td>${taskName(it)}</td><td>${esc(it.schedule ? formatSchedule(it.schedule) : '—')}</td><td>${esc(it.nextRun||'Paused')}</td></tr>`).join('')}</tbody></table>` : modal.items
       .map(
         (it,i) => `
           ${startsGroup(i)?'<hr class="muse-divider">':''}
