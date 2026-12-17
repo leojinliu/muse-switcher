@@ -119,3 +119,14 @@ test('Shell CSS guards sidebar containers, skips hidden iframes, and never hides
   onMessage?.({data:{__spaceOpenLink:true,url:'https://x.com/test/1'},source:visibleSpace.contentWindow});
   assert.deepEqual(opened,['https://x.com/test/1']);
 });
+
+test('Tauri CSP permits inline/data scripts inside sandboxed srcdoc Spaces without hash override',()=>{
+  const cfg=JSON.parse(readFileSync('windows/src-tauri/tauri.conf.json','utf8'));
+  const csp=String(cfg.app?.security?.csp||'');
+  const scriptSrc=csp.split(';').map(s=>s.trim()).find(s=>s.startsWith('script-src '))||'';
+  assert.match(scriptSrc,/'unsafe-inline'/);
+  assert.match(scriptSrc,/\bdata:/);
+  assert.doesNotMatch(scriptSrc,/\bhttps?:/);
+  const disabled=cfg.app?.security?.dangerousDisableAssetCspModification;
+  assert.ok(disabled===true || (Array.isArray(disabled) && disabled.includes('script-src')));
+});

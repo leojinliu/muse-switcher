@@ -188,8 +188,8 @@ function spaceDocument(slug:string, html:string) {
   // (prepending before <!DOCTYPE> also forced quirks mode).
   const base = `<base href="https://muse.ai/spaces/cvm/${slug}/">`;
   const inject = base + spaceShim(slug);
-  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (h)=>h+inject);
-  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (h)=>h+'<head>'+inject+'</head>');
+  if (/<head(?:\s[^>]*)?>/i.test(html)) return html.replace(/<head(?:\s[^>]*)?>/i, (h)=>h+inject);
+  if (/<html(?:\s[^>]*)?>/i.test(html)) return html.replace(/<html(?:\s[^>]*)?>/i, (h)=>h+'<head>'+inject+'</head>');
   return inject + html;
 }
 
@@ -277,7 +277,7 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
     const body = await inlineModule(code, base, 0);
     out = out.replace(tag, `<script type="module">${body.replace(/<\/script/gi,'<\\/script')}</`+'script>');
   }
-  if (fails.length) out = out.replace(/<head[^>]*>/i, h =>
+  if (fails.length) out = out.replace(/<head(?:\s[^>]*)?>/i, h =>
     h + `<script>window.__spaceAssetFails=${JSON.stringify(fails)};</`+'script>');
   return out;
 }
