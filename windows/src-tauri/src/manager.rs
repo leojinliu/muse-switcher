@@ -117,6 +117,8 @@ struct InnerState {
   update_state: UpdateState,
   warm_pool: HashMap<String, WarmEntry>,
   notify_views: HashMap<String, String>,
+  // Dynamic Space native child view: (label, x, y, w, h) in logical px.
+  space_view: Option<(String, f64, f64, f64, f64)>,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   syncing_account_ids: HashSet<String>,
@@ -198,6 +200,7 @@ impl AppManager {
         update_state: UpdateState::initial(app_version),
         warm_pool: HashMap::new(),
         notify_views: HashMap::new(),
+        space_view: None,
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         syncing_account_ids: HashSet::new(),
@@ -442,6 +445,19 @@ impl AppManager {
         let is_group_working = st.busy_members.contains(&format!("muse:{acc_id}"));
         if !is_group_working && st.store.settings.pause_background_connections {
           let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(true);");
+        }
+      }
+    }
+    if let Some((label, x, y, w, h)) = &st.space_view {
+      if let Some(wv) = app.get_webview(label) {
+        if st.modal_open {
+          let _ = wv.set_bounds(tauri::Rect {
+            position: LogicalPosition::new(*x, *y).into(),
+            size: LogicalSize::new(*w, *h).into(),
+          });
+          let _ = wv.show();
+        } else {
+          let _ = wv.hide();
         }
       }
     }
@@ -1937,12 +1953,129 @@ impl AppManager {
         Ok(serde_json::to_value(self.emit_snapshot(app).await).unwrap())
       }
 
-      "setModalOpen" => {
-        let open = arg0.as_bool().unwrap_or(false);
+      "openSpaceView" => {
+        // Dynamic Space in a dedicated child WebView sharing the account
+        // profile (same proven pattern as scan views): loads the cvm
+        // route with the account login, bundle tunnel served by the
+        // official page itself. The account chat view is never navigated.
+        let id = arg0["id"].as_str().ok_or("缺少账号")?.to_owned();
+        let slug = arg0["slug"].as_str().unwrap_or_default().to_owned();
+        if slug.is_empty() || slug.len() > 128
+          || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+          return Err("Space slug 无效".into());
+        }
+        let num = |k: &str| arg0[k].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
+        let (x, y, w, h) = (num("x"), num("y"), num("w").max(200.0), num("h").max(200.0));
+        let (acc, dir, old_label) = {
+          let mut st = self.inner.lock().await;
+          let acc = st.store.accounts.iter().find(|a| a.id == id)
+            .ok_or("账号不存在")?.clone();
+          let old = st.space_view.take().map(|(label, ..)| label);
+          (acc, st.user_data_dir.join("profiles").join(&id), old)
+        };
+        if let Some(old) = old_label {
+          if let Some(wv) = app.get_webview(&old) { let _ = wv.close(); }
+        }
+        let url = Url::parse(&format!("https://muse.ai/spaces/cvm/{slug}/"))
+          .map_err(|_| "Space 地址无效")?;
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let label = format!("space-{}", uuid::Uuid::new_v4());
+        let mut builder = tauri::webview::WebviewBuilder::new(
+          label.clone(), tauri::WebviewUrl::External(url),
+        ).data_directory(dir)
+          .background_color(tauri::window::Color(13, 13, 13, 255))
+          .focused(true)
+          .initialization_script(&muse_scripts::timezone_override_js("Pacific/Auckland"));
+        if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
+          builder = builder.proxy_url(Url::parse(px).map_err(|_| "代理网址无效")?);
+        }
+        let mgr_dl = Arc::clone(self);
+        let app_dl = app.clone();
+        builder = builder.on_download(move |_wv, event| {
+          mgr_dl.handle_download_event(&app_dl, event)
+        });
+        builder = builder.on_new_window(|url, _features| handle_new_window_request(url));
+        app.get_window("main").ok_or("主窗口不存在")?.add_child(
+          builder, LogicalPosition::new(x, y), LogicalSize::new(w, h),
+        ).map_err(|e| format!("创建 Space 视图失败：{e}"))?;
         {
           let mut st = self.inner.lock().await;
-          st.modal_open = open;
+          st.space_view = Some((label.clone(), x, y, w, h));
           Self::apply_layout_locked(app, &mut st);
+        }
+        // Probe once loaded: a redirect into chat or an empty page must
+        // surface as a concrete error in the modal, never a white screen.
+        let mgr_probe = Arc::clone(self);
+        let app_probe = app.clone();
+        tauri::async_runtime::spawn(async move {
+          tokio::time::sleep(Duration::from_secs(8)).await;
+          let still = {
+            let st = mgr_probe.inner.lock().await;
+            st.space_view.as_ref().map(|(l, ..)| l.clone()) == Some(label.clone())
+          };
+          if !still { return; }
+          let Some(wv) = app_probe.get_webview(&label) else { return };
+          let probe = Self::eval_json(&wv,
+            "(()=>({href:location.href,title:document.title,text:(document.body?.innerText||'').trim().length}))()",
+          ).await;
+          let Some(probe) = probe else { return };
+          let href = probe["href"].as_str().unwrap_or_default();
+          let text_len = probe["text"].as_u64().unwrap_or(0);
+          let problem = if !href.contains(&format!("/spaces/cvm/{slug}")) {
+            Some(format!("Space 被重定向到 {href}（cvm 路由未直达）"))
+          } else if text_len < 2 {
+            Some(format!("Space 页面已打开但无内容（标题「{}」，{href}）",
+              probe["title"].as_str().unwrap_or_default()))
+          } else { None };
+          if let Some(msg) = problem {
+            if let Some(mgr_wv) = app_probe.get_webview("manager") {
+              let js = format!("window.__museSpaceViewStatus && window.__museSpaceViewStatus({});",
+                json!(msg));
+              let _ = mgr_wv.eval(&js);
+            }
+          }
+        });
+        Ok(Value::Bool(true))
+      }
+      "spaceViewBounds" => {
+        let num = |k: &str| arg0[k].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
+        let (x, y, w, h) = (num("x"), num("y"), num("w").max(200.0), num("h").max(200.0));
+        let mut st = self.inner.lock().await;
+        if let Some((_, sx, sy, sw, sh)) = &mut st.space_view {
+          *sx = x; *sy = y; *sw = w; *sh = h;
+        }
+        Self::apply_layout_locked(app, &mut st);
+        Ok(Value::Bool(true))
+      }
+      "spaceViewZoom" => {
+        let zoom = arg0.as_f64().filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.6, 1.8);
+        let label = { self.inner.lock().await.space_view.as_ref().map(|(l, ..)| l.clone()) };
+        if let Some(wv) = label.and_then(|l| app.get_webview(&l)) {
+          let _ = wv.eval(&format!("document.documentElement.style.zoom = '{zoom:.2}';"));
+        }
+        Ok(Value::Bool(true))
+      }
+      "closeSpaceView" => {
+        let old = { self.inner.lock().await.space_view.take().map(|(label, ..)| label) };
+        if let Some(wv) = old.and_then(|l| app.get_webview(&l)) {
+          let _ = wv.close();
+        }
+        let mut st = self.inner.lock().await;
+        Self::apply_layout_locked(app, &mut st);
+        Ok(Value::Bool(true))
+      }
+      "setModalOpen" => {
+        let open = arg0.as_bool().unwrap_or(false);
+        let old_space = {
+          let mut st = self.inner.lock().await;
+          st.modal_open = open;
+          // Safety net: no modal, no floating Space view.
+          let old = if open { None } else { st.space_view.take().map(|(label, ..)| label) };
+          Self::apply_layout_locked(app, &mut st);
+          old
+        };
+        if let Some(wv) = old_space.and_then(|l| app.get_webview(&l)) {
+          let _ = wv.close();
         }
         Ok(Value::Bool(true))
       }
