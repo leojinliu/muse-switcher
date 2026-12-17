@@ -47,6 +47,13 @@ function notify(title:string) {
 function spaceShim(slug:string) {
   return `<script>(()=>{
     const slug=${JSON.stringify(slug)};
+    // cvm bundle prelude + SDK resolve './actions' against location.href;
+    // in srcdoc that is about:srcdoc (cannot-be-base) and new URL throws
+    // during module init, before React mounts -> silent white screen.
+    // Resolve relative URLs against the Space cvm base instead.
+    try{ const NativeURL=window.URL; const cvmBase='https://muse.ai/spaces/cvm/'+slug+'/';
+      class ShimURL extends NativeURL{ constructor(u,b){ try{ super(u,b); }catch{ super(u,cvmBase); } } }
+      window.URL=ShimURL; globalThis.URL=ShimURL; }catch{}
     const mem={}; const store={getItem:k=>k in mem?mem[k]:null,setItem:(k,v)=>{mem[k]=String(v)},
       removeItem:k=>{delete mem[k]},clear:()=>{for(const k in mem)delete mem[k]},
       key:i=>Object.keys(mem)[i]??null,get length(){return Object.keys(mem).length}};
@@ -170,9 +177,14 @@ function spaceShim(slug:string) {
       return xhr;
     };
     // v1.8.38: never silent-black. If nothing visible rendered in 4s, say so in-frame.
-    setTimeout(()=>{ try{ const t=(document.body?.innerText||'').trim();
-      if(t.length<2) showErr('Space 页面已拉取但未渲染出内容（正文 '+t.length+' 字，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；'):'')+(lastReq?'最后数据请求：'+lastReq+'。':'无数据请求发出（bundle 可能未执行）。')+'请截图此框。');
-    }catch{} },4000);
+    setTimeout(()=>{ try{
+      const root=document.querySelector('[data-generated-space-root]');
+      const rootKids=root?root.childNodes.length:-1;
+      const clone=document.body?document.body.cloneNode(true):null;
+      clone?.querySelectorAll('script,style,#__space_err').forEach(n=>n.remove());
+      const t=(clone?.textContent||'').trim();
+      if(rootKids===0||t.length<2) showErr('Space 未渲染（root 子节点 '+rootKids+'，可见正文 '+t.length+' 字，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；')+'。':'')+(lastReq?'最后数据请求：'+lastReq+'。':'无数据请求发出。')+'请截图此框。');
+    }catch{} },6000);
   })();</`+`script>`;
 }
 function spaceDocument(slug:string, html:string) {
@@ -277,7 +289,7 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
 }
 // Space cache: last inlined export per account+slug, shown instantly on
 // reopen while a fresh copy loads in the background for next time.
-const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v4:${accId}:${slug}`;
+const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v5:${accId}:${slug}`;
 function readSpaceCache(accId:string, slug:string):string {
   try { return localStorage.getItem(spaceCacheKey(accId,slug)) || ''; } catch { return ''; }
 }
@@ -295,6 +307,44 @@ window.addEventListener('message', async (e:MessageEvent) => {
     if (/^https?:\/\/[^\s]+$/i.test(url) && url.length<=2048)
       void api.openExternalUrl(url).then((ok:any)=>showToast(ok===false?'打开链接失败':'已在浏览器打开链接',ok===false))
         .catch(()=>showToast('打开链接失败',true));
+    return;
+  }
+  // cvm bundle tunnel: dynamic Spaces announce bundle:ready and wait for
+  // a MessagePort; http.req over the port is the Space's data channel
+  // (./actions etc). Serve it through the same gateway spaceProxy.
+  if (d && d.type === 'bundle:ready') {
+    if (modal?.kind !== 'space_view') return;
+    const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
+    if (!frame?.contentWindow || e.source !== frame.contentWindow) return;
+    const slug = modal.slug, accId = (modal as any).accountId;
+    const channel = new MessageChannel();
+    channel.port1.onmessage = async (pe:MessageEvent) => {
+      const m:any = pe.data;
+      if (!m || typeof m !== 'object') return;
+      if (m.type === 'ws.open') { channel.port1.postMessage({type:'ws.error',id:m.id,error:{message:'ws not supported in Muse Space'}}); return; }
+      if (m.type !== 'http.req') return;
+      const reply = (status:number,text:string,ct='application/json') => {
+        const bytes = new TextEncoder().encode(text); let bin='';
+        for (let i=0;i<bytes.length;i+=8192) bin += String.fromCharCode(...bytes.subarray(i,i+8192));
+        channel.port1.postMessage({type:'http.res',id:m.id,status,headers:[['content-type',ct]],bodyB64:btoa(bin)});
+      };
+      try {
+        const acc = snapshot?.accounts.find(a=>a.id===accId);
+        if (!acc) throw new Error('账号不存在');
+        const rel = String(m.path||'').replace(/^\/+/, '');
+        if (rel.includes('..') || rel.length>1024) throw new Error('path invalid');
+        const headers = Array.isArray(m.headers) ? m.headers : [];
+        const ct = String(headers.find((h:any)=>String(h?.[0]).toLowerCase()==='content-type')?.[1]||'application/json');
+        let body = '';
+        if (m.bodyB64) { const bin = atob(String(m.bodyB64)); const bytes = Uint8Array.from(bin,c=>c.charCodeAt(0)); body = new TextDecoder().decode(bytes); }
+        const r = await spaceProxy(acc, slug, '/spaces/cvm/'+slug+'/'+rel,
+          String(m.method||'GET').toUpperCase(), body, ct);
+        reply(r.status, r.text);
+      } catch (err) {
+        reply(502, JSON.stringify({error:String(err instanceof Error?err.message:err)}));
+      }
+    };
+    frame.contentWindow.postMessage({type:'bundle:init-port'}, '*', [channel.port2]);
     return;
   }
   if (!d || d.__spaceProxy !== true) return;
@@ -2924,7 +2974,7 @@ function renderModal(): string {
               : m.detail?detail
               : !m.loading && !m.error && !rows?'<p class="hint-text">收件箱是空的。</p>':rows}
           </div>
-          <div class="modal-foot">${m.detail||m.detailLoading||m.detailError?'<button class="btn" data-mail-back="1">返回列表</button>':'<span class="hint-text">官方收件箱无直达路由，线程在此内嵌显示</span>'}<button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
+          <div class="modal-foot">${m.detail||m.detailLoading||m.detailError?'<button class="btn" data-mail-back="1">返回列表</button>':'<span class="hint-text">线程内嵌显示</span>'}<button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
         </div>
       </div>`;
   }
