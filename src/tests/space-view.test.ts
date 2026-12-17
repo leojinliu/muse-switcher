@@ -130,3 +130,84 @@ test('Tauri CSP permits inline/data scripts inside sandboxed srcdoc Spaces witho
   const disabled=cfg.app?.security?.dangerousDisableAssetCspModification;
   assert.ok(disabled===true || (Array.isArray(disabled) && disabled.includes('script-src')));
 });
+
+test('spaceShim filters noise/unknown errors, keeps critical script & blank-render diagnostics, and dismisses banner',()=>{
+  const mainTs=readFileSync('src/renderer/main.ts','utf8');
+  const m=mainTs.match(/function spaceShim\(slug:string\) \{[\s\S]*?^\}/m);
+  assert.ok(m,'spaceShim found');
+  const buildShim=new Function('spaceViewScript',m[0].replace('function spaceShim(slug:string)','function spaceShim(slug)')+'; return spaceShim("re-tie-kan-ban");');
+  const html=buildShim(script) as string;
+  const js=html.replace(/^<script>/,'').replace(/<\/script>$/,'');
+
+  const elements=new Map<string,any>();
+  const makeEl=(tag:string)=>{
+    const el:any={
+      tagName:tag.toUpperCase(), _id:'', textContent:'', style:{cssText:''}, children:[] as any[],
+      set id(v:string){ this._id=v; elements.set(v,this); },
+      get id(){ return this._id; },
+      setAttribute(){},
+      appendChild(c:any){ this.children.push(c); return c; },
+      remove(){ elements.delete(this._id); for (const c of this.children) elements.delete(c._id); },
+    };
+    return el;
+  };
+  const listeners:Record<string,Function>={};
+  const timers:Array<{id:number;fn:Function;ms:number;cleared:boolean}>=[];
+  const fakeBody={
+    appendChild:(c:any)=>c,
+    cloneNode:()=>({querySelectorAll:()=>[],textContent:''}),
+  };
+  const ctx:any={
+    URL, Headers:globalThis.Headers, Response:globalThis.Response, Event:globalThis.Event, CustomEvent:globalThis.CustomEvent,
+    setTimeout:(fn:Function,ms:number)=>{ const t={id:timers.length+1,fn,ms,cleared:false}; timers.push(t); return t.id; },
+    clearTimeout:(id:number)=>{ const t=timers.find(x=>x.id===id); if (t) t.cleared=true; },
+    fetch:()=>Promise.resolve(),
+    XMLHttpRequest:function(){},
+    location:{href:'about:srcdoc',hostname:'',pathname:'srcdoc',hash:''},
+    document:{
+      baseURI:'https://muse.ai/spaces/cvm/re-tie-kan-ban/', title:'热帖看板', body:fakeBody,
+      createElement:(tag:string)=>makeEl(tag),
+      getElementById:(id:string)=>elements.get(id)||null,
+      querySelector:(sel:string)=>sel==='[data-generated-space-root]'?{childNodes:[]}:null,
+    },
+    addEventListener:(name:string,fn:Function)=>{ listeners[name]=fn; },
+    dispatchEvent:()=>{},
+    open:()=>null,
+    parent:{postMessage:()=>{}},
+  };
+  ctx.window=ctx; ctx.globalThis=ctx; ctx.top=ctx.parent;
+  const vmWin=runInNewContext(js+';window;',ctx);
+
+  // Noise errors must not create the banner.
+  listeners.error({target:{tagName:'LINK',href:'https://x.com/favicon.ico'}});
+  listeners.error({target:{tagName:'IMG',src:'https://x.com/broken.png'}});
+  listeners.error({target:vmWin,message:'Script error.',error:null});
+  listeners.error({target:vmWin,message:'',error:null});
+  listeners.unhandledrejection({reason:undefined});
+  listeners.unhandledrejection({reason:{}});
+  assert.equal(elements.has('__space_err'),false);
+
+  // Critical script load failure shows banner, closes on button click, and schedules auto-dismiss.
+  listeners.error({target:{tagName:'SCRIPT',src:'https://muse.ai/app.js'}});
+  assert.equal(elements.has('__space_err'),true);
+  assert.match(elements.get('__space_err_msg').textContent,/脚本加载失败：https:\/\/muse\.ai\/app\.js/);
+  const autoTimer=timers[timers.length-1];
+  assert.equal(autoTimer.ms,6000);
+  // Click close button removes banner.
+  const closeBtn=elements.get('__space_err').children.find((c:any)=>c.tagName==='BUTTON');
+  closeBtn.onclick();
+  assert.equal(elements.has('__space_err'),false);
+
+  // Real JS runtime error shows and auto-dismisses when timer fires.
+  listeners.error({target:vmWin,message:'TypeError: boom',error:new Error('boom')});
+  assert.match(elements.get('__space_err_msg').textContent,/boom/);
+  timers[timers.length-1].fn();
+  assert.equal(elements.has('__space_err'),false);
+
+  // Blank render diagnostic (6s timer) still fires and stays persistent (no auto-dismiss timer).
+  const countBefore=timers.length;
+  timers[0].fn();
+  assert.equal(elements.has('__space_err'),true);
+  assert.match(elements.get('__space_err_msg').textContent,/Space 未渲染/);
+  assert.equal(timers.length,countBefore);
+});

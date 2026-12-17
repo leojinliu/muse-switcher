@@ -78,14 +78,40 @@ function spaceShim(slug:string) {
     if(!window.hatchWidget){ let state={};
       window.hatchWidget={getState:d=>({...d,...state}),
         setState:s=>{state={...s};window.dispatchEvent(new CustomEvent('hatch-widget-state',{detail:{state}}));}}; }
-    const showErr=msg=>{ try{ let el=document.getElementById('__space_err');
+    let errTimer=0;
+    const showErr=(msg,persist)=>{ try{
+      const text=String(msg||'').trim();
+      if(!text||/^(?:script error\.?|未知错误)$/i.test(text)) return;
+      let el=document.getElementById('__space_err');
       if(!el){ el=document.createElement('div'); el.id='__space_err';
         el.style.cssText='position:fixed;inset:auto 12px 12px 12px;z-index:99999;background:#1a1a1a;color:#f5f5f5;'+
-        'border:1px solid #404040;border-radius:8px;padding:10px 12px;font:12px system-ui;white-space:pre-wrap';
+        'border:1px solid #404040;border-radius:8px;padding:10px 12px;font:12px system-ui;white-space:pre-wrap;'+
+        'display:flex;align-items:flex-start;gap:10px';
+        const body=document.createElement('span'); body.id='__space_err_msg'; body.style.cssText='flex:1;min-width:0';
+        const close=document.createElement('button'); close.type='button'; close.textContent='×';
+        close.setAttribute('aria-label','关闭');
+        close.style.cssText='background:none;border:none;color:#a3a3a3;cursor:pointer;font:16px/1 system-ui;padding:0 2px';
+        close.onclick=()=>{ clearTimeout(errTimer); el.remove(); };
+        el.appendChild(body); el.appendChild(close);
         (document.body||document.documentElement).appendChild(el); }
-      el.textContent='Space 运行错误：'+msg; }catch{} };
-    window.addEventListener('error',e=>{ if(e.target&&e.target!==window&&e.target.src) showErr('资源加载失败：'+e.target.src); else showErr(String(e.message||e.error||'未知错误')); },true);
-    window.addEventListener('unhandledrejection',e=>showErr(String(e.reason?.message||e.reason||'未知错误')));
+      const body=document.getElementById('__space_err_msg')||el;
+      body.textContent='Space 运行错误：'+text;
+      clearTimeout(errTimer);
+      if(!persist) errTimer=setTimeout(()=>{ document.getElementById('__space_err')?.remove(); },6000);
+    }catch{} };
+    window.addEventListener('error',e=>{
+      if(e.target&&e.target!==window){
+        if(e.target.tagName==='SCRIPT'&&e.target.src) showErr('脚本加载失败：'+e.target.src);
+        return;
+      }
+      const msg=String(e.error?.message||e.message||'').trim();
+      if(msg&&!/^script error\.?$/i.test(msg)) showErr(msg);
+    },true);
+    window.addEventListener('unhandledrejection',e=>{
+      const r=e.reason;
+      const msg=String(r?.message||(typeof r==='string'?r:'')).trim();
+      if(msg) showErr(msg);
+    });
     let seq=0; const pending=new Map();
     window.addEventListener('message',e=>{ const d=e.data;
       if(d&&d.__spaceProxyReply&&pending.has(d.id)){ pending.get(d.id)(d); pending.delete(d.id); } });
@@ -177,7 +203,7 @@ function spaceShim(slug:string) {
       const clone=document.body?document.body.cloneNode(true):null;
       clone?.querySelectorAll('script,style,#__space_err').forEach(n=>n.remove());
       const t=(clone?.textContent||'').trim();
-      if(rootKids===0||t.length<2) showErr('Space 未渲染（root 子节点 '+rootKids+'，可见正文 '+t.length+' 字，tunnel '+(tunnelSeen?'已接':'未接')+'，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；')+'。':'')+(lastReq?'最后数据请求：'+lastReq+'。':'无数据请求发出。')+'请截图此框。');
+      if(rootKids===0||t.length<2) showErr('Space 未渲染（root 子节点 '+rootKids+'，可见正文 '+t.length+' 字，tunnel '+(tunnelSeen?'已接':'未接')+'，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；')+'。':'')+(lastReq?'最后数据请求：'+lastReq+'。':'无数据请求发出。')+'请截图此框。',true);
     }catch{} },6000);
   })();</`+`script>`;
 }
