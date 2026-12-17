@@ -10,9 +10,12 @@ type Hit = {chat:string;speaker:string;ts:number|null;text:string};
 type Page = {hits:Hit[]; partial?:boolean; total:number; skipped:number};
 type Group = {source:string; offset:number; page?:Page; unavailable?:boolean};
 
-/** Strip `【...†L...】` citation markers while keeping ordinary `【...】` text intact. */
-function cleanCitations(text:string):string {
-  const stripped = text.replace(/【[^】]*†\s*L\d+(?:\s*-\s*L?\d+)?\s*】/g, '');
+/** Strip `【...†L...】` citation markers (and snippet-truncated partials) while keeping ordinary `【...】` text intact. */
+export function cleanCitations(text:string):string {
+  const stripped = text
+    .replace(/【[^】]*†[ \t]*L\d+(?:[ \t]*-[ \t]*L?\d+)?[ \t]*】/g, '')
+    .replace(/[… \t]*\d*[ \t]*†[ \t]*L\d+(?:[ \t]*-[ \t]*L?\d+)?[ \t]*】/g, '')
+    .replace(/【[^】\n]*†[ \t]*L[ \t]*(?:\d[\d \t\-L….]*|[….]*)$/, '');
   if (stripped === text) return text;
   return stripped
     .replace(/ {2,}/g, ' ')
