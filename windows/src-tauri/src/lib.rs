@@ -99,7 +99,12 @@ pub fn run() {
           }
           "tray_quit" => {
             QUIT_REQUESTED.store(true, Ordering::SeqCst);
-            app_handle.exit(0);
+            let m = Arc::clone(&mgr_tray);
+            let a = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+              m.flush_active_space_storage(&a).await;
+              a.exit(0);
+            });
           }
           _ => {}
         })
