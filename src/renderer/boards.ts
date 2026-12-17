@@ -50,7 +50,7 @@ export async function probeBoards(a:MuseAccountRecord, valid:()=>boolean) {
 type SpaceExport = {html?:string; bytes?:number; stage?:string; error?:string; notes?:string[]};
 // In-app Space render source: standalone export.html over the same gateway.
 // Throws with the failing stage so the UI can show it and fall back to Open.
-export async function fetchSpaceHtml(a:MuseAccountRecord, slug:string):Promise<string> {
+export async function fetchSpaceHtml(a:MuseAccountRecord, slug:string):Promise<{html:string;dynamic:boolean}> {
   if (!/^[\w-]{1,128}$/.test(slug)) throw new Error('Space slug 无效');
   let timer:ReturnType<typeof setTimeout>|undefined;
   try {
@@ -58,7 +58,11 @@ export async function fetchSpaceHtml(a:MuseAccountRecord, slug:string):Promise<s
       invoke<SpaceExport>('museHistory',{id:a.id,action:'spaceExport',slug}),
       new Promise<SpaceExport>(resolve=>{ timer=setTimeout(()=>resolve({error:'export.html 超时（65 秒）'}),65000); })
     ]);
-    if (r?.html && r.html.length<=8*1024*1024 && /</.test(r.html)) return r.html;
+    if (r?.html && r.html.length<=8*1024*1024 && /</.test(r.html))
+      // export.html = static Space (srcdoc render works). cvm/v2 shell =
+      // server-backed dynamic Space: srcdoc sandbox never rendered it
+      // (v1.8.43-45 white screen), so the caller opens it natively.
+      return {html:r.html, dynamic:/^(cvm|v2) /.test(r.stage||'')};
     throw new Error(r?.error || (r?.stage ? r.stage+' 未返回 HTML' : 'export.html 未返回 HTML'));
   } finally { clearTimeout(timer); }
 }
