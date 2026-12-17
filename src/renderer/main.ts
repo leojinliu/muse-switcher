@@ -68,13 +68,6 @@ function spaceShim(slug:string) {
         try{ realParent.postMessage(msg,'*',transfer||[]); }catch{ try{ realParent.postMessage(msg,'*'); }catch{} } }};
       Object.defineProperty(window,'parent',{value:fakeParent,configurable:true});
     }catch{}
-    const mem={}; const store={getItem:k=>k in mem?mem[k]:null,setItem:(k,v)=>{mem[k]=String(v)},
-      removeItem:k=>{delete mem[k]},clear:()=>{for(const k in mem)delete mem[k]},
-      key:i=>Object.keys(mem)[i]??null,get length(){return Object.keys(mem).length}};
-    for(const name of ['localStorage','sessionStorage']){
-      try{ const s=window[name]; s.setItem('__t','1'); s.removeItem('__t'); }
-      catch{ try{ Object.defineProperty(window,name,{value:store}); }catch{} }
-    }
     if(!window.hatchWidget){ let state={};
       window.hatchWidget={getState:d=>({...d,...state}),
         setState:s=>{state={...s};window.dispatchEvent(new CustomEvent('hatch-widget-state',{detail:{state}}));}}; }
@@ -207,13 +200,56 @@ function spaceShim(slug:string) {
     }catch{} },6000);
   })();</`+`script>`;
 }
-function spaceDocument(slug:string, html:string) {
+const spaceStorageKey = (accId:string, slug:string) => `spaceStorage.v1:${accId}:${slug}`;
+function readSpaceStorage(accId:string, slug:string):{ts:number; data:Record<string,string>} {
+  try {
+    const raw = localStorage.getItem(spaceStorageKey(accId, slug));
+    if (!raw) return {ts:0, data:{}};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object')
+      return {ts:0, data:{}};
+    const data:Record<string,string> = {};
+    for (const [k, v] of Object.entries(parsed.data)) if (typeof v === 'string') data[k] = v;
+    return {ts:Number(parsed.ts)||0, data};
+  } catch { return {ts:0, data:{}}; }
+}
+function applySpaceStorageOp(accId:string, slug:string, d:any) {
+  const cur = readSpaceStorage(accId, slug);
+  const data = cur.data;
+  const op = d.op;
+  if (op === 'clear') {
+    for (const k of Object.keys(data)) delete data[k];
+  } else if (op === 'remove') {
+    const k = String(d.k ?? '');
+    if (!k) return;
+    delete data[k];
+  } else if (op === 'set') {
+    const k = String(d.k ?? ''), v = String(d.v ?? '');
+    if (!k || k.length > 512 || v.length > 65536) return;
+    const keys = Object.keys(data);
+    if (!(k in data) && keys.length >= 128) return;
+    let total = k.length + v.length;
+    for (const ek of keys) if (ek !== k) total += ek.length + data[ek].length;
+    if (total > 131072) return;
+    data[k] = v;
+  } else {
+    return;
+  }
+  try {
+    localStorage.setItem(spaceStorageKey(accId, slug), JSON.stringify({ts:Date.now(), data}));
+  } catch { /* storage unavailable */ }
+}
+function spaceDocument(slug:string, html:string, accId?:string) {
   // v1.8.38: export.html in srcdoc has about:srcdoc base, so relative/absolute
   // asset and data paths resolve nowhere and the page stays black with no JS
   // error. Give it the cvm base on muse.ai and put the shim inside <head>
   // (prepending before <!DOCTYPE> also forced quirks mode).
   const base = `<base href="https://muse.ai/spaces/cvm/${slug}/">`;
-  const inject = base + spaceShim(slug);
+  const saved = accId ? readSpaceStorage(accId, slug) : {ts:0, data:{}};
+  const seedJson = JSON.stringify({slug, ts:saved.ts, storage:saved.data})
+    .replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const seed = `<script>window.__MUSE_SPACE_SEED__=()=>(${seedJson});</`+`script>`;
+  const inject = base + seed + spaceShim(slug);
   if (/<head(?:\s[^>]*)?>/i.test(html)) return html.replace(/<head(?:\s[^>]*)?>/i, (h)=>h+inject);
   if (/<html(?:\s[^>]*)?>/i.test(html)) return html.replace(/<html(?:\s[^>]*)?>/i, (h)=>h+'<head>'+inject+'</head>');
   return inject + html;
@@ -380,6 +416,11 @@ async function openNativeSpace(view:any) {
 window.addEventListener('resize', () => syncSpaceNativeBounds());
 window.addEventListener('message', async (e:MessageEvent) => {
   const d:any = e.data;
+  if (d && d.__spaceStorage === true) {
+    if (modal?.kind !== 'space_view' || !modal.html || d.slug !== modal.slug) return;
+    applySpaceStorageOp(modal.accountId, modal.slug, d);
+    return;
+  }
   if (d && d.__spaceOpenLink === true) {
     // Sandboxed srcdoc has an opaque origin; source identity and parent
     // userActivation are unreliable across the sandbox boundary in WebView2,
@@ -3055,7 +3096,7 @@ function renderModal(): string {
             ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
             ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>` : ""}
             ${m.native ? `<div class="space-frame space-native-slot"><div class="hint-text" style="padding:28px 0;text-align:center">正在账号视图中打开 Space…</div></div>` : ""}
-            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html))}"></iframe>` : ""}
+            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html,m.accountId))}"></iframe>` : ""}
           </div>
           <div class="modal-foot">
             ${[1,1.25,1.5].map(z=>`<button class="btn ${spaceZoom===z?'primary':''}" data-space-zoom="${z}">${Math.round(z*100)}%</button>`).join('')}
