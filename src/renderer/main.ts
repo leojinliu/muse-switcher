@@ -300,7 +300,7 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
 }
 // Space cache: last inlined export per account+slug, shown instantly on
 // reopen while a fresh copy loads in the background for next time.
-const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v5:${accId}:${slug}`;
+const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v6:${accId}:${slug}`;
 function readSpaceCache(accId:string, slug:string):string {
   try { return localStorage.getItem(spaceCacheKey(accId,slug)) || ''; } catch { return ''; }
 }
@@ -308,6 +308,52 @@ function writeSpaceCache(accId:string, slug:string, html:string) {
   try { if (html.length <= 4*1024*1024) localStorage.setItem(spaceCacheKey(accId,slug), html); }
   catch { /* quota: cache is best-effort */ }
 }
+// Dynamic (server-backed) Spaces never rendered in the srcdoc sandbox
+// (v1.8.43-45 white screen, zero data requests). They open in a native
+// child WebView sharing the account profile, loading the cvm route with
+// the account login; the account chat view itself is never navigated.
+const spaceDynamicKey = (accId:string, slug:string) => `spaceDynamic.v1:${accId}:${slug}`;
+const isKnownDynamicSpace = (accId:string, slug:string) => {
+  try { return localStorage.getItem(spaceDynamicKey(accId,slug)) === '1'; } catch { return false; }
+};
+const markDynamicSpace = (accId:string, slug:string) => {
+  try { localStorage.setItem(spaceDynamicKey(accId,slug),'1'); } catch {}
+};
+let lastNativeBounds = '';
+function syncSpaceNativeBounds() {
+  if (modal?.kind !== 'space_view' || !modal.native) return;
+  const slot = document.querySelector<HTMLElement>('.space-native-slot');
+  if (!slot) return;
+  const r = slot.getBoundingClientRect();
+  const bounds = {x:r.x,y:r.y,w:r.width,h:r.height};
+  const key = [bounds.x,bounds.y,bounds.w,bounds.h].map(n=>Math.round(n)).join(',');
+  if (key === lastNativeBounds || bounds.w < 50 || bounds.h < 50) return;
+  lastNativeBounds = key;
+  void invoke('spaceViewBounds', bounds).catch(()=>{});
+}
+async function openNativeSpace(view:any) {
+  Object.assign(view,{native:true,html:undefined,loading:false,error:undefined});
+  lastNativeBounds = '';
+  render();
+  // Let the slot lay out, then hand its rect to the native view.
+  await new Promise(r=>requestAnimationFrame(()=>r(null)));
+  const slot = document.querySelector<HTMLElement>('.space-native-slot');
+  const r = slot?.getBoundingClientRect();
+  if (!r) throw new Error('Space 面板未就绪');
+  lastNativeBounds = [r.x,r.y,r.width,r.height].map(n=>Math.round(n)).join(',');
+  await invoke('openSpaceView',{id:view.accountId,slug:view.slug,
+    x:r.x,y:r.y,w:r.width,h:r.height});
+  if (modal !== view) { void invoke('closeSpaceView').catch(()=>{}); return; }
+  if (spaceZoom !== 1) void invoke('spaceViewZoom', spaceZoom).catch(()=>{});
+}
+(window as any).__museSpaceViewStatus = (msg:string) => {
+  if (modal?.kind !== 'space_view' || !modal.native) return;
+  Object.assign(modal,{native:false,error:msg,loading:false});
+  lastNativeBounds = '';
+  void invoke('closeSpaceView').catch(()=>{});
+  render();
+};
+window.addEventListener('resize', () => syncSpaceNativeBounds());
 window.addEventListener('message', async (e:MessageEvent) => {
   const d:any = e.data;
   if (d && d.__spaceOpenLink === true) {
@@ -735,6 +781,7 @@ type ModalState =
       path: string;
       slug: string;
       html?: string;
+      native?: boolean;
       error?: string;
       loading?: boolean;
     }
@@ -836,6 +883,12 @@ function applyTheme(): void {
 }
 
 async function openModal(next: ModalState): Promise<void> {
+  // Leaving a native Space view (close/back/fallback/Esc) must tear the
+  // child WebView down so it never floats over the next screen.
+  if (modal?.kind === 'space_view' && modal.native && next !== modal) {
+    lastNativeBounds = '';
+    void invoke('closeSpaceView').catch(()=>{});
+  }
   modalNeedsAnim = Boolean(next) && (!modal || modal.kind !== next?.kind);
   modal = next;
   await api.setModalOpen(Boolean(next));
@@ -2958,6 +3011,7 @@ function renderModal(): string {
             ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
             ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>
               <p class="hint-text">可改用旧方式在账号页打开。</p>` : ""}
+            ${m.native ? `<div class="space-frame space-native-slot"><div class="hint-text" style="padding:28px 0;text-align:center">正在账号视图中打开 Space…</div></div>` : ""}
             ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html))}"></iframe>` : ""}
           </div>
           <div class="modal-foot">
@@ -3239,6 +3293,7 @@ function render(): void {
 
   fourWay.mount();
   bindEvents();
+  syncSpaceNativeBounds();
   if (searchCursor !== null && !modal) {
     const input = document.querySelector<HTMLInputElement>('#account-search-input');
     input?.focus();
@@ -3414,28 +3469,42 @@ function bindEvents(): void {
       const accId = el.dataset.taskOpenAcc!;
       const slug = el.dataset.spaceSlug;
       if (slug !== undefined) {
-        // Spaces open in-app via export.html; never navigate muse.ai first.
-        const view = {kind:'space_view' as const,title:el.dataset.spaceTitle||'Space',accountId:accId,
+        // Static Spaces render in-app via export.html; dynamic
+        // (server-backed) ones open in a native child WebView on the
+        // cvm route. Never navigate the account chat view itself.
+        const view:any = {kind:'space_view' as const,title:el.dataset.spaceTitle||'Space',accountId:accId,
           path:el.dataset.path||'',slug,loading:true};
         void (async () => {
+          const acc = snapshot?.accounts.find(a=>a.id===accId);
+          if (isKnownDynamicSpace(accId,slug)) {
+            await openModal(view);
+            try { await openNativeSpace(view); }
+            catch (e) { if (modal === view) { Object.assign(view,{native:false,error:e instanceof Error?e.message:String(e)}); render(); } }
+            return;
+          }
           const cached = readSpaceCache(accId,slug);
           if (cached) Object.assign(view,{html:cached,loading:false});
           await openModal(view);
-          const acc = snapshot?.accounts.find(a=>a.id===accId);
           try {
             if (!acc) throw new Error('账号不存在');
-            const html = await inlineSpaceAssets(acc,slug,await fetchSpaceHtml(acc,slug));
+            const fetched = await fetchSpaceHtml(acc,slug);
+            if (modal !== view) return;
+            if (fetched.dynamic) {
+              markDynamicSpace(accId,slug);
+              await openNativeSpace(view);
+              return;
+            }
+            const html = await inlineSpaceAssets(acc,slug,fetched.html);
             writeSpaceCache(accId,slug,html);
             if (modal === view && html !== cached) {
               Object.assign(view,{html,loading:false});
               // render() early-returns while a Space frame is live, so swap
-              // srcdoc in place; otherwise a stale cached shell (the old
-              // white-screen Roon) would stay on screen forever.
+              // srcdoc in place; otherwise a stale cached shell would stay.
               const frame=document.querySelector<HTMLIFrameElement>('.space-frame');
               if (frame && cached) frame.srcdoc=spaceDocument(slug,html); else render();
             }
           } catch (e) {
-            if (modal === view && !cached) { Object.assign(view,{error:e instanceof Error?e.message:String(e),loading:false}); render(); }
+            if (modal === view && !cached) { Object.assign(view,{native:false,error:e instanceof Error?e.message:String(e),loading:false}); render(); }
           }
         })();
         return;
@@ -3456,6 +3525,8 @@ function bindEvents(): void {
       // so apply zoom to the frame and button states in place. No refetch.
       const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
       if (frame) frame.style.zoom = String(spaceZoom);
+      if (modal?.kind === 'space_view' && modal.native)
+        void invoke('spaceViewZoom', spaceZoom).catch(()=>{});
       document.querySelectorAll<HTMLElement>("[data-space-zoom]").forEach(b =>
         b.classList.toggle('primary', Number(b.dataset.spaceZoom) === spaceZoom));
     };
