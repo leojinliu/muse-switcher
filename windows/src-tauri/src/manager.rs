@@ -2405,10 +2405,17 @@ impl AppManager {
             let probe = Self::eval_json(&wv, r#"(()=>{
               const text=(document.body?.innerText||'').trim();
               const missing=/(?:^|\n)\s*(?:404\s*[-:–]?\s*)?(?:page not found|页面不存在|找不到页面|404)\s*(?:$|\n)/i;
+              const frames=[];const roots=[document];let shadow=0;
+              for(let i=0;i<roots.length;i++){const r=roots[i];
+                for(const el of r.querySelectorAll('*'))if(el.shadowRoot){shadow++;roots.push(el.shadowRoot);}
+                for(const f of r.querySelectorAll('iframe')){const b=f.getBoundingClientRect();
+                  frames.push({kind:f.hasAttribute('srcdoc')?'srcdoc':/\/spaces\/(cvm|v2)\//.test(f.src||'')?'cvm':/^blob:/.test(f.src||'')?'blob':/^about:/.test(f.src||'')?'about':f.src?'other':'none',
+                  marked:f.hasAttribute('data-space-content'),w:Math.round(b.width),h:Math.round(b.height),x:Math.round(b.x),y:Math.round(b.y)});}}
               return {href:location.origin+location.pathname,
                 status:performance.getEntriesByType('navigation')[0]?.responseStatus||0,
                 missing:missing.test(text)||/^page not found\b/i.test(document.title),
-                blank:text.length<2&&!document.querySelector('iframe,canvas,video')};
+                blank:text.length<2&&!document.querySelector('iframe,canvas,video'),
+                frames:frames.slice(0,8),shadow,textLen:text.length};
             })()"#).await.unwrap_or(Value::Null);
             let st = mgr_probe.inner.lock().await;
             if !st.space_view.as_ref().is_some_and(|sv| sv.label == label) { return; }
@@ -2426,7 +2433,7 @@ impl AppManager {
             if let Some(log) = &log {
               // Never persist arbitrary redirect paths or authentication parameters.
               let actual = if href == target { href } else { "other/unknown" };
-              log.event("spaceView", "probe", json!({"target":target,"actual":actual,"status":status,"error":problem}));
+              log.event("spaceView", "probe", json!({"target":target,"actual":actual,"status":status,"error":problem,"frames":probe["frames"],"shadow":probe["shadow"],"textLen":probe["textLen"]}));
             }
             if problem.is_empty() && delay >= 4 {
               let mut st = mgr_probe.inner.lock().await;

@@ -197,7 +197,11 @@
       if (preferred) return preferred;
       const visSpace = vis.filter(isSpaceFrame).sort((a, b) => frameArea(b) - frameArea(a))[0];
       if (visSpace) return visSpace;
-      const connected = allFrames.filter(f => f && f.isConnected !== false && isSpaceFrame(f));
+      // Fallback only to a real Space frame (preferred src or srcdoc), never
+      // an about:blank/no-src preload iframe: marking that early stretched a
+      // blank frame over the real Space (v1.8.57 self-test black screen).
+      const connected = allFrames.filter(f => f && f.isConnected !== false
+        && (isPreferred(f) || f.hasAttribute?.('srcdoc')));
       if (!connected.length) return null;
       return connected.sort((a, b) => (Number(isPreferred(b)) - Number(isPreferred(a))) || (frameArea(b) - frameArea(a)))[0] || null;
     };
