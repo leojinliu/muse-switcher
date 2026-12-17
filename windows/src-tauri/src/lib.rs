@@ -29,6 +29,9 @@ async fn muse_dispatch(
   if webview.label() != "manager" {
     return Err("仅主管理视图可调用本地桥接".into());
   }
+  if mgr.read_only && method != "getSnapshot" {
+    return Err(manager::LOCKED.into());
+  }
   if method == "nasSearch" {
     let request = args.into_iter().next().unwrap_or_default();
     return tokio::task::spawn_blocking(move || nas_search::search(request)).await
@@ -61,6 +64,8 @@ fn toggle_main_window(app: &AppHandle) {
 }
 
 pub fn run() {
+  manager::startup_log("entry");
+  std::panic::set_hook(Box::new(|_| manager::startup_log("panic")));
   let app_version = env!("CARGO_PKG_VERSION").to_string();
   let mgr = Arc::new(AppManager::new(&app_version));
 
@@ -68,6 +73,7 @@ pub fn run() {
     .plugin(tauri_plugin_notification::init())
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
+      manager::startup_log("tauri.setup");
       let show_item = MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Space").build(app)?;
       let upd_item = MenuItemBuilder::with_id("tray_update", "检查更新…").build(app)?;
       let quit_item = MenuItemBuilder::with_id("tray_quit", "退出 Muse Space").build(app)?;
@@ -139,6 +145,7 @@ pub fn run() {
         LogicalSize::new(1360.0, 880.0),
       )?;
 
+      manager::startup_log("webview.ready");
       // Reveal only after the first frame can have painted (dark bg above
       // covers the gap either way, so no white flash).
       {

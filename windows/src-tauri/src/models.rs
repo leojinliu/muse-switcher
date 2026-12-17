@@ -1065,13 +1065,14 @@ pub fn create_default_store() -> MuseStoreFile {
   }
 }
 
-pub fn load_store_with_dirty(path: &Path) -> (MuseStoreFile, bool) {
-  if !path.try_exists().expect("无法检查主配置") {
-    return (create_default_store(), true);
+pub fn load_store_with_dirty(path: &Path) -> Result<(MuseStoreFile, bool), String> {
+  if !path.try_exists().map_err(|_| "无法检查主配置")? {
+    return Ok((create_default_store(), true));
   }
   // A locked or corrupt vault must never be replaced with a fresh store.
-  let (raw, mut dirty) = crate::vault::read(path).expect("无法打开用户保险箱");
-  let mut parsed: MuseStoreFile = serde_json::from_slice(&raw).unwrap_or_else(|_| panic!("主配置损坏"));
+  let (raw, mut dirty) = crate::vault::read(path)?;
+  crate::manager::startup_log("store.parse");
+  let mut parsed: MuseStoreFile = serde_json::from_slice(&raw).map_err(|_| "主配置损坏")?;
   if !parsed.accounts.is_empty() {
     if !parsed.accounts_seeded {
       parsed.accounts_seeded = true;
@@ -1098,7 +1099,7 @@ pub fn load_store_with_dirty(path: &Path) -> (MuseStoreFile, bool) {
   if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
     pl.enabled = parsed.settings.auto_approve;
   }
-  (parsed, dirty)
+  Ok((parsed, dirty))
 }
 
 pub fn save_store_atomic(store: &MuseStoreFile, path: &Path) -> Result<(), String> {

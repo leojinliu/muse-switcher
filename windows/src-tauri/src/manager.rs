@@ -100,7 +100,7 @@ struct WarmEntry {
 
 struct InnerState {
   user_data_dir: PathBuf,
-  store_path: PathBuf,
+  store_path: Option<PathBuf>,
   skills_dir: PathBuf,
   store: MuseStoreFile,
   active_section: String,
@@ -134,23 +134,62 @@ struct InnerState {
   pending_dl_by_url: HashMap<String, VecDeque<(String, PathBuf)>>,
 }
 
+pub(crate) const LOCKED: &str = "保险箱初始化失败，当前为只读模式。请检查 Windows 用户、文件权限和 debug.log 后重启，勿删除原配置。";
+
+fn data_root() -> PathBuf {
+  let roaming = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+  let current = roaming.join("MuseSpace");
+  let legacy = roaming.join("MuseSwitcher");
+  if !current.exists() && legacy.is_dir() { legacy } else { current }
+}
+
+// Fixed stage names only: never include panic payloads, paths or store data.
+pub(crate) fn startup_log(stage: &'static str) {
+  let base = data_root();
+  let _ = fs::create_dir_all(&base);
+  let log = ScanLog::open(&base, "startup").or_else(|err| {
+    let fallback = dirs::data_local_dir().ok_or(err)?.join("MuseSpace");
+    let _ = fs::create_dir_all(&fallback);
+    ScanLog::open(&fallback, "startup")
+  });
+  if let Ok(log) = log {
+    log.event("startup", stage, json!({"version":env!("CARGO_PKG_VERSION")}));
+  }
+}
+
+impl InnerState {
+  fn save(&self) -> Result<(), String> {
+    save_store_atomic(&self.store, self.store_path.as_deref().ok_or(LOCKED)?)
+  }
+}
+
 pub struct AppManager {
+  pub(crate) read_only: bool,
   inner: Mutex<InnerState>,
 }
 
 impl AppManager {
   pub fn new(app_version: &str) -> Self {
     // Keep WebView2 profiles and the account store together at their original path.
-    let roaming = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    let current = roaming.join("MuseSpace");
-    let legacy = roaming.join("MuseSwitcher");
-    let base = if !current.exists() && legacy.is_dir() { legacy } else { current };
+    let base = data_root();
     let skills_dir = base.join("skills");
     let _ = fs::create_dir_all(&skills_dir);
     let store_path = base.join("muse-switcher-store.json");
     // load_store_with_dirty 负责首次播种（默认账号 / web 预设）并报告是否改动；
     // 改动立即落盘，避免每次启动重复播种或生成新账号 ID。
-    let (mut store, seeded_dirty) = load_store_with_dirty(&store_path);
+    startup_log("store.check");
+    let mut read_only = false;
+    let (mut store, seeded_dirty) = match std::panic::catch_unwind(|| load_store_with_dirty(&store_path)) {
+      Ok(Ok(loaded)) => loaded,
+      _ => {
+        startup_log("store.load_failed");
+        read_only = true;
+        let mut empty = crate::models::create_default_store();
+        empty.accounts.clear();
+        empty.last_active_account_id = None;
+        (empty, false)
+      }
+    };
     let active_account_id = store
       .last_active_account_id
       .clone()
@@ -175,15 +214,31 @@ impl AppManager {
         store.split_pane_count,
         store.split_third_account_id.clone(),
       );
-    if seeded_dirty || split_dirty {
-      save_store_atomic(&store, &store_path).expect("无法初始化加密主配置");
+    if !read_only && (seeded_dirty || split_dirty) {
+      startup_log("store.encrypt_and_commit");
+      match std::panic::catch_unwind(|| save_store_atomic(&store, &store_path)) {
+        Ok(Ok(())) => (),
+        Ok(Err(e)) => {
+          // Only static vault errors, not underlying OS or serialization messages.
+          startup_log(match e.as_str() {
+            "DPAPI 加密失败" => "store.encrypt_failed",
+            "无法验证临时文件权限" => "store.temp_acl_failed",
+            "无法替换加密配置" => "store.rename_failed",
+            _ => "store.save_failed",
+          });
+          read_only = true;
+        }
+        Err(_) => read_only = true,
+      }
     }
+    startup_log(if read_only { "store.read_only" } else { "store.ready" });
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
     Self {
+      read_only,
       inner: Mutex::new(InnerState {
         user_data_dir: base,
-        store_path,
+        store_path: (!read_only).then_some(store_path),
         skills_dir,
         store,
         active_section: "accounts".into(),
@@ -196,7 +251,7 @@ impl AppManager {
         mini_mode: false,
         pre_mini_size: None,
         active_zoom: HashMap::new(),
-        notice: None,
+        notice: read_only.then(|| LOCKED.to_owned()),
         update_state: UpdateState::initial(app_version),
         warm_pool: HashMap::new(),
         notify_views: HashMap::new(),
@@ -319,7 +374,7 @@ impl AppManager {
     let snap = {
       let st = self.inner.lock().await;
       let mut snapshot = Self::make_snapshot_locked(&st);
-      if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+      if let Err(e) = st.save() {
         snapshot.notice = Some(e);
       }
       snapshot
@@ -1792,6 +1847,13 @@ impl AppManager {
   }
 
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
+    if self.read_only {
+      tauri::async_runtime::spawn_blocking(|| {
+        rfd::MessageDialog::new().set_title("Muse Space").set_description(LOCKED)
+          .set_level(rfd::MessageLevel::Warning).show();
+      });
+      return;
+    }
     let active = {
       let st = self.inner.lock().await;
       st.active_account_id.clone()
@@ -3369,7 +3431,7 @@ impl AppManager {
           } else {
             st.store.external_agents.insert(0, rec);
           }
-          if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+          if let Err(e) = st.save() {
             st.store.external_agents = before;
             return Err(e);
           }
@@ -4012,7 +4074,7 @@ impl AppManager {
     let old = st.store.settings.webdav.clone();
     if !replace && old.url == cfg.url && old.username == cfg.username { cfg.password = old.password.clone(); }
     st.store.settings.webdav = cfg.clone();
-    if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+    if let Err(e) = st.save() {
       st.store.settings.webdav = old;
       return Err(e);
     }
@@ -4253,7 +4315,7 @@ impl AppManager {
         jobs.push((m, mid, auto_ch));
       }
       // Acknowledge the queue only once the request ID is durable.
-      if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+      if let Err(e) = st.save() {
         st.store.group_chats[g_idx].messages.truncate(g_clone.messages.len());
         return Err(e);
       }
@@ -4525,7 +4587,7 @@ impl AppManager {
     if m.delivery.is_some() { return None; }
     m.delivery = Some("sending".into());
     // Persist before the first irreversible action. Unknown outcomes stay locked.
-    if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+    if let Err(e) = st.save() {
       let m = st.store.group_chats.iter_mut().find(|g| g.id == gid)?.messages.iter_mut().find(|m| m.id == mid)?;
       m.delivery = Some("failed".into());
       m.status = "error".into();

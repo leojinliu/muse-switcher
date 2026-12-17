@@ -73,24 +73,29 @@ pub fn protect(path: &Path) -> Result<()> {
 }
 
 pub fn read(path: &Path) -> Result<(Vec<u8>, bool)> {
+    crate::manager::startup_log("store.acl");
     protect(path)?;
+    crate::manager::startup_log("store.read");
     let data = fs::read(path).map_err(|_| ERR)?;
     match data.strip_prefix(MAGIC) {
-        Some(bytes) => Ok((crate::four_way::dpapi(bytes, false)?, false)),
+        Some(bytes) => {
+            crate::manager::startup_log("store.decrypt");
+            Ok((crate::four_way::dpapi(bytes, false)?, false))
+        }
         None if data.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') => Ok((data, true)),
         _ => Err(ERR.into()),
     }
 }
 
 pub fn write(path: &Path, data: &[u8]) -> Result<()> {
-    let encrypted = crate::four_way::dpapi(data, true)?;
+    let encrypted = crate::four_way::dpapi(data, true).map_err(|_| "DPAPI 加密失败")?;
     let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
     let mut f = fs::File::create_new(&tmp).map_err(|_| ERR)?;
     let result = (|| -> Result<()> {
-        protect(&tmp)?;
+        protect(&tmp).map_err(|_| "无法验证临时文件权限")?;
         f.write_all(MAGIC).and_then(|_| f.write_all(&encrypted)).and_then(|_| f.sync_all()).map_err(|_| ERR)?;
         drop(f);
-        fs::rename(&tmp, path).map_err(|_| ERR)?;
+        fs::rename(&tmp, path).map_err(|_| "无法替换加密配置")?;
         Ok(())
     })();
     if result.is_err() { let _ = fs::remove_file(tmp); }
