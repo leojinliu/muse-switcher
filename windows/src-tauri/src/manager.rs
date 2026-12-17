@@ -72,6 +72,9 @@ const TOP_BAR_HEIGHT: f64 = 44.0;
 const ACCOUNT_SUBBAR_HEIGHT: f64 = 44.0;
 const MAX_WARM_VIEWS: usize = 8;
 const AUTO_ROUTE_COOLDOWN_MS: i64 = 45_000;
+const SPACE_STORAGE_MAGIC: &[u8] = b"MuseSpace-LS-1\0";
+const SPACE_STORAGE_MAX_KEYS: usize = 128;
+const SPACE_STORAGE_MAX_BYTES: usize = 128 * 1024;
 
 /// New-window requests (window.open / target=_blank) inside account and
 /// external web views. Without a handler Tauri/wry denies them, so links
@@ -102,9 +105,20 @@ struct WarmEntry {
 // One validated native Space, either visible or parked for a short reopen.
 struct WarmSpace {
   label: String,
+  dir: PathBuf,
   key: (String, String, String, Option<String>), // profile, slug, requested URL, proxy
   resolved: String,
   parked: Option<std::time::Instant>,
+}
+
+struct SpaceViewState {
+  label: String,
+  dir: PathBuf,
+  slug: String,
+  x: f64,
+  y: f64,
+  w: f64,
+  h: f64,
 }
 
 struct InnerState {
@@ -126,9 +140,9 @@ struct InnerState {
   update_state: UpdateState,
   warm_pool: HashMap<String, WarmEntry>,
   notify_views: HashMap<String, String>,
-  // Dynamic Space native child view: (label, x, y, w, h) in logical px.
+  // Dynamic Space native child view.
   warm_space: Option<WarmSpace>,
-  space_view: Option<(String, f64, f64, f64, f64)>,
+  space_view: Option<SpaceViewState>,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   syncing_account_ids: HashSet<String>,
@@ -408,6 +422,162 @@ impl AppManager {
     }
   }
 
+  fn space_storage_path(dir: &std::path::Path, slug: &str) -> Option<PathBuf> {
+    if slug.is_empty()
+      || slug.len() > 128
+      || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+      return None;
+    }
+    Some(dir.join("space-storage").join(format!("{slug}.bin")))
+  }
+
+  fn load_space_storage(dir: &std::path::Path, slug: &str) -> (i64, HashMap<String, String>) {
+    let Some(path) = Self::space_storage_path(dir, slug) else {
+      return (0, HashMap::new());
+    };
+    if !path.is_file() || crate::vault::protect(&path).is_err() {
+      return (0, HashMap::new());
+    }
+    let Ok(raw) = fs::read(&path) else {
+      return (0, HashMap::new());
+    };
+    let Some(enc) = raw.strip_prefix(SPACE_STORAGE_MAGIC) else {
+      return (0, HashMap::new());
+    };
+    let Ok(plain) = crate::four_way::dpapi(enc, false) else {
+      return (0, HashMap::new());
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&plain) else {
+      return (0, HashMap::new());
+    };
+    let ts = v["ts"].as_i64().unwrap_or(0);
+    let mut out = HashMap::new();
+    if let Some(obj) = v["data"].as_object() {
+      let mut total = 0usize;
+      for (k, val) in obj.iter().take(SPACE_STORAGE_MAX_KEYS) {
+        if let Some(s) = val.as_str() {
+          total += k.len() + s.len();
+          if total > SPACE_STORAGE_MAX_BYTES {
+            break;
+          }
+          out.insert(k.clone(), s.to_owned());
+        }
+      }
+    }
+    (ts, out)
+  }
+
+  fn save_space_storage(
+    dir: &std::path::Path,
+    slug: &str,
+    ts: i64,
+    data: &HashMap<String, String>,
+  ) -> Result<(), String> {
+    use std::io::Write;
+    let path = Self::space_storage_path(dir, slug).ok_or_else(|| "Space slug 无效".to_owned())?;
+    let parent = path.parent().ok_or_else(|| "Space 存储路径无效".to_owned())?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut bounded = serde_json::Map::new();
+    let mut total = 0usize;
+    for (k, v) in data.iter().take(SPACE_STORAGE_MAX_KEYS) {
+      total += k.len() + v.len();
+      if total > SPACE_STORAGE_MAX_BYTES {
+        break;
+      }
+      bounded.insert(k.clone(), Value::String(v.clone()));
+    }
+    let payload = serde_json::to_vec(&json!({ "ts": ts, "data": bounded }))
+      .map_err(|e| e.to_string())?;
+    let encrypted = crate::four_way::dpapi(&payload, true)?;
+    let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+    let mut f = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+    let res = (|| -> Result<(), String> {
+      crate::vault::protect(&tmp)?;
+      f.write_all(SPACE_STORAGE_MAGIC)
+        .and_then(|_| f.write_all(&encrypted))
+        .and_then(|_| f.sync_all())
+        .map_err(|e| e.to_string())?;
+      drop(f);
+      fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+      Ok(())
+    })();
+    if res.is_err() {
+      let _ = fs::remove_file(&tmp);
+    }
+    res
+  }
+
+  fn build_space_init_script(slug: &str, ts: i64, storage: &HashMap<String, String>) -> String {
+    let seed = json!({ "slug": slug, "ts": ts, "storage": storage })
+      .to_string()
+      .replace('<', "\\u003c")
+      .replace('\u{2028}', "\\u2028")
+      .replace('\u{2029}', "\\u2029");
+    format!(
+      "window.__MUSE_SPACE_SEED__=()=>({seed});\n{}",
+      include_str!("space-view.js")
+    )
+  }
+
+  async fn sync_space_storage(
+    wv: &tauri::Webview,
+    dir: &std::path::Path,
+    slug: &str,
+    last_rev: &mut u64,
+  ) {
+    let Some(rev) = Self::eval_json(wv, "window.__museSpaceStorage?.rev||0")
+      .await
+      .and_then(|v| v.as_u64())
+    else {
+      return;
+    };
+    if rev == 0 || rev <= *last_rev {
+      return;
+    }
+    let Some(snap) = Self::eval_json(wv, "window.__museSpaceStorage||null").await else {
+      return;
+    };
+    let Some(obj) = snap["data"].as_object() else {
+      return;
+    };
+    let snap_rev = snap["rev"].as_u64().unwrap_or(rev);
+    let ts = snap["ts"].as_i64().unwrap_or_else(now_ms);
+    let mut data = HashMap::new();
+    for (k, v) in obj.iter().take(SPACE_STORAGE_MAX_KEYS) {
+      if let Some(s) = v.as_str() {
+        data.insert(k.clone(), s.to_owned());
+      }
+    }
+    if Self::save_space_storage(dir, slug, ts, &data).is_ok() {
+      *last_rev = snap_rev;
+    }
+  }
+
+  pub async fn flush_active_space_storage(&self, app: &AppHandle) {
+    let targets: Vec<(tauri::Webview, PathBuf, String)> = {
+      let st = self.inner.lock().await;
+      let mut out = Vec::new();
+      if let Some(sv) = &st.space_view {
+        if let Some(wv) = app.get_webview(&sv.label) {
+          out.push((wv, sv.dir.clone(), sv.slug.clone()));
+        }
+      }
+      if let Some(warm) = &st.warm_space {
+        if !st.space_view.as_ref().is_some_and(|sv| sv.label == warm.label) {
+          if let Some(wv) = app.get_webview(&warm.label) {
+            out.push((wv, warm.dir.clone(), warm.key.1.clone()));
+          }
+        }
+      }
+      out
+    };
+    for (wv, dir, slug) in targets {
+      let mut rev = 0u64;
+      Self::sync_space_storage(&wv, &dir, &slug, &mut rev).await;
+    }
+  }
+
   fn stage_bounds_for_window(app: &AppHandle, sidebar_collapsed: bool, mini_mode: bool) -> (f64, f64, f64, f64) {
     let (win_w, win_h) = app
       .get_window("main")
@@ -541,12 +711,12 @@ impl AppManager {
         }
       }
     }
-    if let Some((label, x, y, w, h)) = &st.space_view {
-      if let Some(wv) = app.get_webview(label) {
+    if let Some(sv) = &st.space_view {
+      if let Some(wv) = app.get_webview(&sv.label) {
         if st.modal_open {
           let _ = wv.set_bounds(tauri::Rect {
-            position: LogicalPosition::new(*x, *y).into(),
-            size: LogicalSize::new(*w, *h).into(),
+            position: LogicalPosition::new(sv.x, sv.y).into(),
+            size: LogicalSize::new(sv.w, sv.h).into(),
           });
           let _ = wv.show();
         } else {
@@ -2107,11 +2277,11 @@ impl AppManager {
           && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
         let num = |k: &str| arg0[k].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
         let (x, y, w, h) = (num("x"), num("y"), num("w").max(200.0), num("h").max(200.0));
-        let (acc, dir, old_label, log) = {
+        let (acc, dir, old_view, log) = {
           let mut st = self.inner.lock().await;
           let acc = st.store.accounts.iter().find(|a| a.id == id)
             .ok_or("账号不存在")?.clone();
-          let old = st.space_view.take().map(|(label, ..)| label);
+          let old = st.space_view.take();
           (acc, st.user_data_dir.join("profiles").join(&id), old, ScanLog::open(&st.user_data_dir, &id).ok())
         };
         // Keep the login origin and profile together. Never use an arbitrary
@@ -2123,43 +2293,63 @@ impl AppManager {
         let mut target = format!("{origin}{path}");
         let url = Url::parse(&target).map_err(|_| "Space 地址无效")?;
         let cache_key = (id.clone(), slug.clone(), target.clone(), acc.proxy_url.clone());
-        {
+        let stale_warm = {
           let mut st = self.inner.lock().await;
           if let Some(entry) = st.warm_space.take() {
             if let Some(wv) = app.get_webview(&entry.label) {
               if entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
-                && st.modal_open && old_label.is_none()
+                && st.modal_open && old_view.is_none()
                 && wv.url().is_ok_and(|url| url.as_str().trim_end_matches('/') == entry.resolved) {
-                st.space_view = Some((entry.label.clone(), x, y, w, h));
+                st.space_view = Some(SpaceViewState {
+                  label: entry.label.clone(),
+                  dir: entry.dir.clone(),
+                  slug: slug.clone(),
+                  x, y, w, h,
+                });
                 st.warm_space = Some(WarmSpace { parked: None, ..entry });
                 Self::apply_layout_locked(app, &mut st);
                 let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
                 if let Some(log) = &log { log.event("spaceView", "warmHit", json!({"slug":slug})); }
                 return Ok(Value::Bool(true));
               }
-              let _ = wv.close();
+              Some((wv, entry.dir, entry.key.1))
+            } else {
+              None
             }
+          } else {
+            None
           }
+        };
+        if let Some((wv, wdir, wslug)) = stale_warm {
+          let mut rev = 0u64;
+          Self::sync_space_storage(&wv, &wdir, &wslug, &mut rev).await;
+          let _ = wv.close();
         }
         let mut alternatives = Vec::new();
         for route in [format!("{origin}/library/artifacts/{}", space_id.unwrap_or(&slug)), format!("{origin}/spaces/{slug}")] {
           if route != target { alternatives.push(route); }
         }
         let mut alternatives = alternatives.into_iter();
-        if let Some(old) = old_label {
-          if let Some(wv) = app.get_webview(&old) { let _ = wv.close(); }
+        if let Some(old) = old_view {
+          if let Some(wv) = app.get_webview(&old.label) {
+            let mut rev = 0u64;
+            Self::sync_space_storage(&wv, &old.dir, &old.slug, &mut rev).await;
+            let _ = wv.close();
+          }
         }
         if let Some(log) = &log {
           log.event("spaceView", "navigate", json!({"slug":slug,"target":target}));
         }
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let (seed_ts, seed_storage) = Self::load_space_storage(&dir, &slug);
+        let init_script = Self::build_space_init_script(&slug, seed_ts, &seed_storage);
         let label = format!("space-{}", uuid::Uuid::new_v4());
         let mut builder = tauri::webview::WebviewBuilder::new(
           label.clone(), tauri::WebviewUrl::External(url),
-        ).data_directory(dir)
+        ).data_directory(dir.clone())
           .background_color(tauri::window::Color(13, 13, 13, 255))
           .focused(true)
-          .initialization_script_for_all_frames(include_str!("space-view.js"))
+          .initialization_script_for_all_frames(init_script)
           .initialization_script(&muse_scripts::timezone_override_js("Pacific/Auckland"));
         if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
           builder = builder.proxy_url(Url::parse(px).map_err(|_| "代理网址无效")?);
@@ -2180,13 +2370,34 @@ impl AppManager {
         ).map_err(|e| format!("创建 Space 视图失败：{e}"))?;
         {
           let mut st = self.inner.lock().await;
-          st.space_view = Some((label.clone(), x, y, w, h));
+          st.space_view = Some(SpaceViewState {
+            label: label.clone(),
+            dir: dir.clone(),
+            slug: slug.clone(),
+            x, y, w, h,
+          });
           Self::apply_layout_locked(app, &mut st);
+        }
+        // Periodically persist sandboxed Space localStorage changes to DPAPI file.
+        {
+          let app_sync = app.clone();
+          let label_sync = label.clone();
+          let dir_sync = dir.clone();
+          let slug_sync = slug.clone();
+          tauri::async_runtime::spawn(async move {
+            let mut last_rev = 0u64;
+            loop {
+              tokio::time::sleep(Duration::from_secs(2)).await;
+              let Some(wv) = app_sync.get_webview(&label_sync) else { break };
+              Self::sync_space_storage(&wv, &dir_sync, &slug_sync, &mut last_rev).await;
+            }
+          });
         }
         // Probe once loaded: a redirect into chat or an empty page must
         // surface as a concrete error in the modal, never a white screen.
         let mgr_probe = Arc::clone(self);
         let app_probe = app.clone();
+        let dir_probe = dir;
         tauri::async_runtime::spawn(async move {
           for delay in [2, 4, 4, 8] {
             tokio::time::sleep(Duration::from_secs(delay)).await;
@@ -2200,7 +2411,7 @@ impl AppManager {
                 blank:text.length<2&&!document.querySelector('iframe,canvas,video')};
             })()"#).await.unwrap_or(Value::Null);
             let st = mgr_probe.inner.lock().await;
-            if !st.space_view.as_ref().is_some_and(|(l, ..)| l == &label) { return; }
+            if !st.space_view.as_ref().is_some_and(|sv| sv.label == label) { return; }
             drop(st);
             let href = probe["href"].as_str().unwrap_or("").trim_end_matches('/');
             let status = probe["status"].as_u64().unwrap_or(0);
@@ -2219,8 +2430,8 @@ impl AppManager {
             }
             if problem.is_empty() && delay >= 4 {
               let mut st = mgr_probe.inner.lock().await;
-              if st.space_view.as_ref().is_some_and(|(l, ..)| l == &label) {
-                st.warm_space = Some(WarmSpace { label, key: cache_key, resolved: target, parked: None });
+              if st.space_view.as_ref().is_some_and(|sv| sv.label == label) {
+                st.warm_space = Some(WarmSpace { label, dir: dir_probe, key: cache_key, resolved: target, parked: None });
               }
               return;
             }
@@ -2250,34 +2461,56 @@ impl AppManager {
         let num = |k: &str| arg0[k].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
         let (x, y, w, h) = (num("x"), num("y"), num("w").max(200.0), num("h").max(200.0));
         let mut st = self.inner.lock().await;
-        if let Some((_, sx, sy, sw, sh)) = &mut st.space_view {
-          *sx = x; *sy = y; *sw = w; *sh = h;
+        if let Some(sv) = &mut st.space_view {
+          sv.x = x; sv.y = y; sv.w = w; sv.h = h;
         }
         Self::apply_layout_locked(app, &mut st);
         Ok(Value::Bool(true))
       }
       "spaceViewZoom" => {
         let zoom = arg0.as_f64().filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.6, 1.8);
-        let label = { self.inner.lock().await.space_view.as_ref().map(|(l, ..)| l.clone()) };
+        let label = { self.inner.lock().await.space_view.as_ref().map(|sv| sv.label.clone()) };
         if let Some(wv) = label.and_then(|l| app.get_webview(&l)) {
           let _ = wv.eval(&format!("document.documentElement.style.zoom = '{zoom:.2}';"));
         }
         Ok(Value::Bool(true))
       }
       "closeSpaceView" => {
+        let flush = {
+          let st = self.inner.lock().await;
+          st.space_view.as_ref().and_then(|sv| {
+            app.get_webview(&sv.label).map(|wv| (wv, sv.dir.clone(), sv.slug.clone()))
+          })
+        };
+        if let Some((wv, dir, slug)) = flush {
+          let mut rev = 0u64;
+          Self::sync_space_storage(&wv, &dir, &slug, &mut rev).await;
+        }
         let mut st = self.inner.lock().await;
-        if let Some((label, ..)) = st.space_view.take() {
-          if let Some(wv) = app.get_webview(&label) {
+        if let Some(sv) = st.space_view.take() {
+          if let Some(wv) = app.get_webview(&sv.label) {
             if arg0["park"].as_bool() == Some(true)
-              && st.warm_space.as_ref().is_some_and(|e| e.label == label) && wv.hide().is_ok() {
+              && st.warm_space.as_ref().is_some_and(|e| e.label == sv.label) && wv.hide().is_ok() {
               let at = std::time::Instant::now();
               if let Some(e) = &mut st.warm_space { e.parked = Some(at); }
               let mgr = Arc::clone(self);
+              let parked_label = sv.label;
+              let parked_dir = sv.dir;
+              let parked_slug = sv.slug;
               tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(120)).await;
-                let mut st = mgr.inner.lock().await;
-                if st.warm_space.as_ref().is_some_and(|e| e.label == label && e.parked == Some(at)) {
-                  st.warm_space = None;
+                let should_close = {
+                  let mut st = mgr.inner.lock().await;
+                  if st.warm_space.as_ref().is_some_and(|e| e.label == parked_label && e.parked == Some(at)) {
+                    st.warm_space = None;
+                    true
+                  } else {
+                    false
+                  }
+                };
+                if should_close {
+                  let mut rev = 0u64;
+                  Self::sync_space_storage(&wv, &parked_dir, &parked_slug, &mut rev).await;
                   let _ = wv.close();
                 }
               });
@@ -2296,12 +2529,16 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           st.modal_open = open;
           // Safety net: no modal, no floating Space view.
-          let old = if open { None } else { st.space_view.take().map(|(label, ..)| label) };
+          let old = if open { None } else { st.space_view.take() };
           Self::apply_layout_locked(app, &mut st);
           old
         };
-        if let Some(wv) = old_space.and_then(|l| app.get_webview(&l)) {
-          let _ = wv.close();
+        if let Some(old) = old_space {
+          if let Some(wv) = app.get_webview(&old.label) {
+            let mut rev = 0u64;
+            Self::sync_space_storage(&wv, &old.dir, &old.slug, &mut rev).await;
+            let _ = wv.close();
+          }
         }
         Ok(Value::Bool(true))
       }
