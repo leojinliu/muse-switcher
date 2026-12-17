@@ -255,8 +255,9 @@ function spaceDocument(slug:string, html:string, accId?:string) {
   return inject + html;
 }
 
-let spaceZoom = [1,1.25,1.5].includes(Number(localStorage.getItem('spaceZoom')))
-  ? Number(localStorage.getItem('spaceZoom')) : 1.25;
+const SPACE_ZOOM_KEY = 'spaceZoom.v2';
+let spaceZoom = [1,1.25,1.5].includes(Number(localStorage.getItem(SPACE_ZOOM_KEY)))
+  ? Number(localStorage.getItem(SPACE_ZOOM_KEY)) : 1;
 // Action Spaces (Roon) ship a shell whose JS/CSS bundles live under the cvm
 // route; the sandboxed srcdoc frame loads them without the account cookie
 // and stays white. Prefetch those subresources through the gateway proxy
@@ -398,7 +399,7 @@ async function openNativeSpace(view:any) {
   lastNativeBounds = [r.x,r.y,r.width,r.height].map(n=>Math.round(n)).join(',');
   try {
     await invoke('openSpaceView',{id:view.accountId,slug:view.slug,path:view.path,spaceId:view.spaceId,
-      x:r.x,y:r.y,w:r.width,h:r.height});
+      x:r.x,y:r.y,w:r.width,h:r.height,zoom:spaceZoom});
   } catch (e) {
     throw new Error(`https://muse.ai${view.path}：${e instanceof Error ? e.message : String(e)}`);
   }
@@ -3097,7 +3098,7 @@ function renderModal(): string {
             ${m.loading ? `<div class="hint-text" style="padding:28px 0;text-align:center">正在通过网关拉取 Space…（export.html）</div>` : ""}
             ${m.error ? `<p class="hint-text">Space 内嵌打开失败：${esc(m.error)}</p>` : ""}
             ${m.native ? `<div class="space-frame space-native-slot"><div class="hint-text" style="padding:28px 0;text-align:center">正在账号视图中打开 Space…</div></div>` : ""}
-            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html,m.accountId))}"></iframe>` : ""}
+            ${m.html ? `<iframe class="space-frame" title="${esc(m.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" style="zoom:${spaceZoom}" srcdoc="${esc(spaceDocument(m.slug,m.html,m.accountId))}"></iframe><div class="space-frame-mask" id="space-frame-mask"><div class="hint-text" style="padding:28px 0;text-align:center">正在打开 Space…</div></div>` : ""}
           </div>
           <div class="modal-foot">
             ${[1,1.25,1.5].map(z=>`<button class="btn ${spaceZoom===z?'primary':''}" data-space-zoom="${z}">${Math.round(z*100)}%</button>`).join('')}
@@ -3620,9 +3621,28 @@ function bindEvents(): void {
       })();
     };
   });
+  const spaceMask = document.getElementById('space-frame-mask');
+  const spaceFrame = document.querySelector<HTMLIFrameElement>('iframe.space-frame');
+  if (spaceMask && spaceFrame) {
+    let dismissed = false;
+    let loadTimer: number | null = null;
+    const dismissMask = () => {
+      if (dismissed) return;
+      dismissed = true;
+      if (loadTimer !== null) window.clearTimeout(loadTimer);
+      window.clearTimeout(fallbackTimer);
+      spaceMask.classList.add('fade-out');
+      window.setTimeout(() => spaceMask.remove(), 220);
+    };
+    const fallbackTimer = window.setTimeout(dismissMask, 4000);
+    spaceFrame.addEventListener('load', () => {
+      if (dismissed || loadTimer !== null) return;
+      loadTimer = window.setTimeout(dismissMask, 380);
+    }, { once: true });
+  }
   document.querySelectorAll<HTMLElement>("[data-space-zoom]").forEach((el) => {
     el.onclick = () => { spaceZoom = Number(el.dataset.spaceZoom)||1;
-      localStorage.setItem('spaceZoom',String(spaceZoom));
+      localStorage.setItem(SPACE_ZOOM_KEY,String(spaceZoom));
       // render() early-returns while a Space frame is live (never reload it),
       // so apply zoom to the frame and button states in place. No refetch.
       const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
