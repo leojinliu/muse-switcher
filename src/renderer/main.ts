@@ -46,7 +46,7 @@ function notify(title:string) {
 //   the parent, which calls the gateway; no cookie/key enters the frame
 // - JS errors surface in-frame instead of a silent white screen
 function spaceShim(slug:string) {
-  return `<script>(()=>{
+  return String.raw`<script>(()=>{
     const slug=${JSON.stringify(slug)};
     // cvm bundle prelude + SDK resolve './actions' against location.href;
     // in srcdoc that is about:srcdoc (cannot-be-base) and new URL throws
@@ -116,23 +116,28 @@ function spaceShim(slug:string) {
     const openExt=url=>{ try{ const u=new URL(url,location.href);
       if(/^https?:$/.test(u.protocol)) parent.postMessage({__spaceOpenLink:true,url:u.href},'*');
     }catch{} };
-    const linkOf=e=>{ const t=e.target;
-      const a=t?.closest?.('a[href],[data-href],[data-url]');
-      if(a) return a.href||a.getAttribute('href')||a.getAttribute('data-href')||a.getAttribute('data-url')||'';
-      // React-style rows: walk up for an element carrying a URL in dataset.
-      let el=t; for(let i=0;i<6&&el;i++,el=el.parentElement){
-        const u=el.dataset?.url||el.dataset?.href; if(u) return u; }
-      return ''; };
-    const onLink=e=>{ const href=linkOf(e); if(!href) return;
-      try{ const u=new URL(href,location.href);
-        if(/^https?:$/.test(u.protocol) && !proxied(u.href)) {
-          e.preventDefault(); e.stopPropagation(); openExt(u.href);
-          showErr('已交给外部浏览器打开：'+u.href.slice(0,120));
-          setTimeout(()=>{ const el=document.getElementById('__space_err'); if(el) el.remove(); },3000); }
+    // Leave tab, hash and internal navigation to the Space's own handlers.
+    const onLink=e=>{
+      if(e.defaultPrevented || (e.type==='auxclick' && e.button!==1)) return;
+      const link=e.target?.closest?.('a[href],[data-href],[data-url]');
+      if(!link) return;
+      // A fragment link resolves against the injected CVM <base>, not srcdoc.
+      // Let the tab handler run, but do not navigate away from its rendered app.
+      if(e.target.closest('[role="tab"],[data-tab]')) {
+        if(link.matches('a[href]')) e.preventDefault();
+        return;
+      }
+      const href=(link.getAttribute('href')||link.dataset.href||link.dataset.url||'').trim();
+      if(!/^(?:https?:)?\/\//i.test(href)) return;
+      try{
+        const u=new URL(href,document.baseURI);
+        if(u.origin==='https://muse.ai' && proxied(u.href)) return;
+        e.preventDefault(); openExt(u.href);
       }catch{} };
-    document.addEventListener('click',onLink,true);
-    document.addEventListener('auxclick',onLink,true);
+    document.addEventListener('click',onLink);
+    document.addEventListener('auxclick',onLink);
     window.open=(url)=>{ if(url) openExt(String(url)); return null; };
+    if(!window.hatchWidget.openUrl) window.hatchWidget.openUrl=openExt;
     let lastReq='';
     const origFetch=window.fetch.bind(window);
     window.fetch=async(input,init={})=>{
@@ -708,10 +713,11 @@ function avatarStyleFor(acc: MuseAccountRecord): string {
 
 function resetSuffix(d:MuseAccountRecord['quotaDetail']) {
   const days = Math.ceil(((d?.freeResetMs || 0)-Date.now())/86400000);
-  if (days>0) return `  Reset ${days} days`;
+  const format = (n:number) => `  Reset in ${n} ${n===1 ? "day" : "days"}`;
+  if (days>0) return format(days);
   if (!d || d.freeResetMs || !/\bfree\b|免费/i.test(d.planLabel)) return '';
   const match = d.planSubtext?.match(/(?:resets? in\s*|还有)?(\d+)\s*(?:days?\b|天后重置)/i);
-  return match ? `  Reset ${match[1]} days` : '';
+  return match ? format(Number(match[1])) : '';
 }
 
 type ModalState =
@@ -740,6 +746,7 @@ type ModalState =
   | {
       kind: "external_agents";
       manage: boolean;
+      groupDraft?: Extract<ModalState, {kind:"group"}>;
       editingId: string | null;
       agentKind: ExternalAgentKind;
       name: string;
@@ -1553,7 +1560,6 @@ function renderSidebar(): string {
       <aside class="sidebar ${collapsedCls}">
         <div class="sidebar-section-head">
           <span class="sidebar-section-title">群聊列表</span>
-          <button class="btn xs" id="btn-manage-ext">${ICO.terminal} ${bi("外部 Agent", "External Agents")} (${snapshot.externalAgents.filter(e => e.kind !== "web").length})</button>
         </div>
         ${noticeHtml}
         <div class="sidebar-body">${fourWay.entry}${groupCards}</div>
@@ -2698,6 +2704,7 @@ function renderModal(): string {
               <input id="m-grp-name" class="input" placeholder="例如：架构评审组 / Muse 讨论群" value="${esc(modal.name)}" />
             </div>
             <div class="field">
+              <button class="btn xs" id="btn-manage-ext">${ICO.terminal} ${bi("外部 Agent", "External Agents")}</button>
               <label>选择群成员（可多选 Muse 账号与外部 API/CLI Agent）</label>
               <div class="member-check-list">
                 ${
@@ -3109,7 +3116,6 @@ function renderModal(): string {
                   ${spaces ? (/^(?:https:\/\/(?:[\w-]+\.)*muse\.ai\/|data:image\/(?:png|webp|jpeg);base64,)/i.test(it.icon||'') ? `<img width="24" height="24" alt="🗂️" src="${esc(it.icon)}">` : esc((it.icon?.length||0)<12?it.icon:'🗂️')) : ''}
                   <span>${esc(it.title)}</span>
                 </div>
-                <div class="panel-card-desc">${spaces?esc(it.path || ''):esc([it.schedule,it.status].filter(Boolean).join(' · '))}</div>
               </div>
               <button class="btn xs" data-path="${esc(it.path||'')}" ${spaces?`data-space-slug="${esc(spaceSlug(it))}" data-space-id="${esc(it.spaceId||'')}" data-space-title="${esc(it.title)}"`:''} data-task-open-acc="${esc(it.accountId)}">${spaces && it.path?"Open":t("tasksOpenAccount", languagePref)}</button>
             </div>
@@ -3929,7 +3935,8 @@ function bindEvents(): void {
 
   function openAgent(id?:string, manage=false) {
     const agent = snapshot?.externalAgents.find(e=>e.id===id);
-    void openModal({kind:"external_agents", manage, editingId:agent?.id ?? null,
+    const groupDraft = modal?.kind === "group" ? modal : undefined;
+    void openModal({kind:"external_agents", manage, groupDraft, editingId:agent?.id ?? null,
       agentKind:agent?.kind ?? "openai_api", name:agent?.name ?? "",
       baseUrl:agent?.baseUrl ?? "https://api.openai.com/v1",
       model:agent?.model ?? "gpt-4o", command:agent?.command ?? "claude",
@@ -4556,7 +4563,7 @@ function bindEvents(): void {
     if (modal?.kind === "update" && snapshot?.updateState?.hasUpdate && snapshot.updateState.latestVersion) {
       rememberDismissedUpdateVersion(snapshot.updateState.latestVersion);
     }
-    void openModal(null);
+    void openModal(modal?.kind === "external_agents" ? modal.groupDraft ?? null : null);
   };
   document.getElementById("btn-close-modal")?.addEventListener("click", closeCurrentModal);
   document.getElementById("btn-cancel-modal")?.addEventListener("click", closeCurrentModal);
@@ -4657,13 +4664,20 @@ function bindEvents(): void {
 
   if (modal?.kind === "group") {
     const m = modal;
-    document.getElementById("btn-submit-group")?.addEventListener("click", () => {
+    const readDraft = () => {
       const name = (document.getElementById("m-grp-name") as HTMLInputElement)?.value || "";
       const members: MemberKey[] = [];
       document.querySelectorAll<HTMLInputElement>("[data-grp-member]:checked").forEach((cb) => {
         const [kind, id] = cb.dataset.grpMember!.split(":") as [MemberKind, string];
         members.push({ kind, id });
       });
+      Object.assign(m,{name,members});
+    };
+    document.getElementById("m-grp-name")?.addEventListener("input",readDraft);
+    document.querySelectorAll("[data-grp-member]").forEach(el=>el.addEventListener("change",readDraft));
+    document.getElementById("btn-submit-group")?.addEventListener("click", () => {
+      readDraft();
+      const {name,members} = m;
       void runAction(async () => {
         if (m.editingId) await api.updateGroupChat(m.editingId, name, members);
         else await api.createGroupChat(name, members);

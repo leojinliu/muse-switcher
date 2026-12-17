@@ -41,7 +41,7 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
       <section data-source="${i}"><strong>${esc(nameOf(source))}</strong>
       ${!page ? '<p>正在读取…</p>' : `
         <p>${page.total} 条${page.partial ? '部分匹配（仅命中一个词）' : '匹配'}${page.skipped ? ` · 跳过 ${page.skipped} 行异常数据` : ''}</p>
-        ${page.hits.map(hit=>`<div class="nas-hit"><b>${esc(hit.chat || '未知 chat')}</b><p>${esc([hit.speaker,friendlyTime(hit.ts)].filter(Boolean).join(' · '))}</p>${esc(hit.text)}</div>`).join('')}
+        ${page.hits.map(hit=>`<div class="nas-hit"><p>${esc([hit.speaker,friendlyTime(hit.ts)].filter(Boolean).join(' · '))}</p>${esc(hit.text)}</div>`).join('')}
         ${offset ? '<button class="btn xs" data-step="-50">上一页</button>' : ''}
         ${offset+page.hits.length<page.total ? '<button class="btn xs" data-step="50">下一页</button>' : ''}`}
       </section>`).join('')}</div>`;

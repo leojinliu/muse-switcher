@@ -2158,6 +2158,34 @@ impl AppManager {
         ).data_directory(dir)
           .background_color(tauri::window::Color(13, 13, 13, 255))
           .focused(true)
+          // Only the dedicated Space shell, never a chat or the Space's own frame.
+          // Keep the official bundle tunnel; do not change shared profile preferences.
+          .initialization_script(r#"(() => {
+            if (window !== top || !['muse.ai','www.muse.ai','app.muse.ai'].includes(location.hostname)
+                || !/^\/(?:library\/artifacts|spaces?)\/[\w-]+\/?$/.test(location.pathname)) return;
+            const rail = '[data-slot="sidebar"], [data-testid="sidebar"], [data-sidebar="sidebar"], '
+              + 'aside:has(a[href="/library"]), nav:has(a[href="/library"]), '
+              + 'aside:has(a[href^="/c/"]), nav:has(a[href^="/c/"])';
+            const style = document.createElement('style');
+            style.textContent = rail + ', [data-slot="sidebar-gap"], [data-slot="sidebar-container"]'
+              + '{display:none!important} [data-slot="sidebar-inset"]{margin-inline-start:0!important}';
+            // Process only new nodes: live boards can mutate on every tick.
+            const defer = el => {
+              if (el.closest(rail)) el.loading = 'lazy';
+            };
+            const media = 'img,iframe';
+            const observer = new MutationObserver(records => {
+              if (!style.isConnected && document.documentElement) document.documentElement.append(style);
+              for (const record of records) for (const node of record.addedNodes) {
+                if (node.nodeType !== 1) continue;
+                if (node.matches(media)) defer(node);
+                node.querySelectorAll(media).forEach(defer);
+              }
+            });
+            observer.observe(document,{childList:true,subtree:true});
+            if (document.documentElement) document.documentElement.append(style);
+            setTimeout(() => observer.disconnect(), 12000);
+          })()"#)
           .initialization_script(&muse_scripts::timezone_override_js("Pacific/Auckland"));
         if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
           builder = builder.proxy_url(Url::parse(px).map_err(|_| "代理网址无效")?);
@@ -2167,7 +2195,12 @@ impl AppManager {
         builder = builder.on_download(move |_wv, event| {
           mgr_dl.handle_download_event(&app_dl, event)
         });
-        builder = builder.on_new_window(|url, _features| handle_new_window_request(url));
+        builder = builder.on_new_window(|url, _features| {
+          if matches!(url.scheme(), "https" | "http") {
+            let _ = open::that_detached(url.as_str());
+          }
+          tauri::webview::NewWindowResponse::Deny
+        });
         app.get_window("main").ok_or("主窗口不存在")?.add_child(
           builder, LogicalPosition::new(x, y), LogicalSize::new(w, h),
         ).map_err(|e| format!("创建 Space 视图失败：{e}"))?;

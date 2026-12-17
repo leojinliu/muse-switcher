@@ -58,7 +58,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
   chat.innerHTML = `
     <div class="subbar"><strong>四方桥</strong><span></span><button class="btn sm">返回本地群聊</button></div>
     <div class="chat-feed"></div>
-    <div class="workflow-bar bridge-compose"><label>发送给 <select class="input"></select></label>
+    <div class="workflow-bar bridge-compose"><select class="input" aria-label="发送给"></select>
       <textarea class="input" rows="2" style="flex:1" placeholder="输入消息（最多 4000 字）"></textarea>
       <button class="btn primary">发送</button><button class="btn" title="单文件 10 MB">附件</button><input type="file" hidden><small></small></div>`;
   const feed = chat.querySelector<HTMLElement>(".chat-feed")!;

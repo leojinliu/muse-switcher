@@ -2372,10 +2372,12 @@ code {
 }
 
 .split-controls .select {
-  width: clamp(64px, 8cqw, 120px);
+  width: auto;
+  min-width: 120px;
+  flex: none;
+  field-sizing: content;
   padding: 4px;
   font-size: 12px;
-  text-overflow: ellipsis;
 }
 
 .split-pane-seg .seg-btn {
@@ -2408,9 +2410,7 @@ code {
   .account-stage .icon-op {
     width: 23px;
   }
-  .split-controls .select {
-    width: 54px;
-  }
+
 }
 
 .split-pane-seg .seg-btn:disabled {
@@ -2481,7 +2481,6 @@ code {
 .account-label .acc-avatar { display:flex; }
 .account-label .subbar-title { display:block; max-width:110px; }
 .split-controls { flex:none; }
-.bridge-compose label { display:flex; align-items:center; gap:6px; white-space:nowrap; }
 .bridge-compose select.input { width:auto; }
 .topbar-nav { white-space:nowrap; overflow-x:auto; scrollbar-width:none; min-width:0; }
 .topbar-nav .nav-pill { flex:none; }
@@ -2505,13 +2504,13 @@ code {
 
 .task-table {
   width: 100%;
-  table-layout: fixed;
+  table-layout: auto;
   text-align: left;
   border-spacing: 6px 9px;
 }
 .task-table th:first-child { width: 13%; }
 .task-table th:nth-child(3) { width: 16%; }
-.task-table th:last-child { width: 23%; white-space: nowrap; }
+.task-table th:last-child { width: 1%; white-space: nowrap; }
 .task-table td:last-child { white-space: nowrap; }
 .modal-box.tasks-box { width: min(980px, 96vw); }
 .task-table :is(th, td, .btn) {
@@ -2532,7 +2531,7 @@ code {
   border-top: 1px solid var(--border-strong);
 }
 
-.modal-body.board-scroll { min-height: 0; scrollbar-width: thin !important; scrollbar-gutter: stable; }
+.modal-body.board-scroll { min-height: 0; scrollbar-width: thin !important; scrollbar-gutter: stable both-edges; }
 .board-scroll::-webkit-scrollbar { display: block !important; width: 10px !important; }
 .board-scroll::-webkit-scrollbar-thumb { background: var(--text-sub); border-radius: 6px; }
 .task-detail { font-size: .85em; color: var(--text-sub); }
@@ -2595,7 +2594,7 @@ code {
 }
 
 .account-label[hidden], #more-accounts[hidden] { display:none; }
-.pane-left { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:110px; }
+.pane-left { white-space:nowrap; flex: none; }
 .sidebar-body.account-list { min-height:0; flex:1 1 0; }
 .account-list > .acc-card, .sidebar-foot { flex:none; }
 #more-accounts:not([hidden]) + .kbd { display:none; }

@@ -133,6 +133,10 @@ export function cachedBoard(accounts:MuseAccountRecord[], spaces:boolean) {
     }
     const rows=memory.get(key)||[];
     for (const row of spaces ? dedupeSpaces(rows) : orderedTasks(rows)) items.push({...row,accountAlias:a.alias});
+    if (spaces) {
+      if (failures.has(key)) warnings.push(`${a.alias} · ${failures.get(key)}`);
+      continue;
+    }
     const source=sources.get(key);
     const cached=rows.length?'缓存':'无缓存';
     if(source || failures.has(key) || rows.length) {
