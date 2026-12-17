@@ -408,6 +408,7 @@ export interface MuseStoreFile {
 }
 
 export interface ManagerSnapshot {
+  readOnly?: boolean;
   platform: string;
   appVersion: string;
   activeSection: AppSection;

@@ -140,7 +140,9 @@ fn data_root() -> PathBuf {
   let roaming = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
   let current = roaming.join("MuseSpace");
   let legacy = roaming.join("MuseSwitcher");
-  if !current.exists() && legacy.is_dir() { legacy } else { current }
+  let file = "muse-switcher-store.json";
+  if matches!(current.join(file).try_exists(), Ok(false)) &&
+      (legacy.join(file).exists() || (!current.exists() && legacy.is_dir())) { legacy } else { current }
 }
 
 // Fixed stage names only: never include panic payloads, paths or store data.
@@ -179,15 +181,15 @@ impl AppManager {
     // 改动立即落盘，避免每次启动重复播种或生成新账号 ID。
     startup_log("store.check");
     let mut read_only = false;
-    let (mut store, seeded_dirty) = match std::panic::catch_unwind(|| load_store_with_dirty(&store_path)) {
+    let mut recovery = Vec::new();
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+      load_store_with_dirty(&store_path, &mut recovery)));
+    let (mut store, seeded_dirty) = match loaded {
       Ok(Ok(loaded)) => loaded,
       _ => {
         startup_log("store.load_failed");
         read_only = true;
-        let mut empty = crate::models::create_default_store();
-        empty.accounts.clear();
-        empty.last_active_account_id = None;
-        (empty, false)
+        (crate::models::recovery_store(&base, recovery), false)
       }
     };
     let active_account_id = store
@@ -229,6 +231,9 @@ impl AppManager {
           read_only = true;
         }
         Err(_) => read_only = true,
+      }
+      if read_only {
+        store = crate::models::recovery_store(&base, store.accounts);
       }
     }
     startup_log(if read_only { "store.read_only" } else { "store.ready" });
@@ -285,6 +290,7 @@ impl AppManager {
       serde_json::to_string_pretty(&st.store.site_adapter_overrides).unwrap_or_default()
     };
     ManagerSnapshot {
+      read_only: st.store_path.is_none(),
       platform: if cfg!(windows) { "win32" } else { "darwin" }.into(),
       app_version: st.update_state.current_version.clone(),
       active_section: st.active_section.clone(),

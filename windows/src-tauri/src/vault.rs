@@ -23,6 +23,15 @@ pub fn prompt(label: &str) -> Result<String> {
     text.map_err(String::from)
 }
 
+// Elevated Windows processes may create files owned by Administrators.
+// Only migrate the exact inherited per-user ACL; the caller also verifies
+// the group SID against TokenUser. Never grant Administrators OWNER RIGHTS.
+fn elevated_private_source(sddl: &str) -> bool {
+    let Some((sid, acl)) = sddl.strip_prefix("O:BAG:").and_then(|v| v.split_once("D:")) else { return false };
+    let acl = acl.strip_prefix("AI").unwrap_or(acl);
+    sid.starts_with("S-1-5-21-") && acl == format!("(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;{sid})")
+}
+
 // OW = OWNER RIGHTS. Protect the DACL against inherited grants, then read
 // back the canonical SDDL; refusal to apply/verify it is a hard failure.
 pub fn protect(path: &Path) -> Result<()> {
@@ -41,30 +50,37 @@ pub fn protect(path: &Path) -> Result<()> {
         for repair in [true, false] {
             let mut sd = null_mut();
             let mut owner = null_mut();
-            if GetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION,
-                &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) != 0 { return Err(ERR.into()); }
-            if owner.is_null() || EqualSid(user, owner) == 0 {
+            let mut group = null_mut();
+            let info = DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION;
+            if GetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, info,
+                &mut owner, &mut group, null_mut(), null_mut(), &mut sd) != 0 { return Err(ERR.into()); }
+            let take_owner = !owner.is_null() && EqualSid(user, owner) == 0;
+            if owner.is_null() || (take_owner && (!repair || group.is_null() || EqualSid(user, group) == 0)) {
                 LocalFree(sd);
                 return Err(ERR.into());
             }
             let mut text = null_mut();
             let mut len = 0;
             let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION, &mut text, &mut len);
+                if take_owner { info } else { DACL_SECURITY_INFORMATION }, &mut text, &mut len);
             LocalFree(sd);
             if ok == 0 { return Err(ERR.into()); }
             let actual = String::from_utf16_lossy(std::slice::from_raw_parts(text, len as usize));
             LocalFree(text.cast());
-            if actual.trim_end_matches('\0').replace("D:PAI(", "D:P(").replace("S-1-3-4", "OW") == PRIVATE { return Ok(()); }
+            let actual = actual.trim_end_matches('\0');
+            if take_owner {
+                if !elevated_private_source(actual) { return Err(ERR.into()); }
+            } else if actual.replace("D:PAI(", "D:P(").replace("S-1-3-4", "OW") == PRIVATE { return Ok(()); }
             if !repair { break; }
             let mut desired = null_mut();
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(PRIVATE).as_ptr(), SDDL_REVISION_1,
                 &mut desired, null_mut()) == 0 { return Err(ERR.into()); }
             let (mut present, mut acl, mut defaulted) = (0, null_mut(), 0);
+            let (owner_flag, new_owner) = if take_owner { (OWNER_SECURITY_INFORMATION, user) } else { (0, null_mut()) };
             let ok = GetSecurityDescriptorDacl(desired, &mut present, &mut acl, &mut defaulted) != 0
                 && present != 0 && !acl.is_null() && SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    null_mut(), null_mut(), acl, null_mut()) == 0;
+                    owner_flag | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    new_owner, null_mut(), acl, null_mut()) == 0;
             LocalFree(desired);
             if !ok { break; }
         }
@@ -74,7 +90,10 @@ pub fn protect(path: &Path) -> Result<()> {
 
 pub fn read(path: &Path) -> Result<(Vec<u8>, bool)> {
     crate::manager::startup_log("store.acl");
-    protect(path)?;
+    protect(path).map_err(|e| {
+        crate::manager::startup_log("store.acl_failed");
+        e
+    })?;
     crate::manager::startup_log("store.read");
     let data = fs::read(path).map_err(|_| ERR)?;
     match data.strip_prefix(MAGIC) {
@@ -110,4 +129,19 @@ pub fn validate_endpoint(raw: &str) -> Result<()> {
         return Err("请使用不含凭据或查询参数的 HTTPS 或本机服务地址".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::elevated_private_source;
+
+    #[test]
+    fn elevated_owner_requires_exact_acl() {
+        let acl = "O:BAG:S-1-5-21-123-1001D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;S-1-5-21-123-1001)";
+        assert!(elevated_private_source(acl));
+        assert!(elevated_private_source(&acl.replace("D:(", "D:AI(")));
+        assert!(!elevated_private_source(&acl.replace("O:BA", "O:SY")));
+        assert!(!elevated_private_source(&acl.replace("1001)", "1002)")));
+        assert!(!elevated_private_source(&format!("{acl}(A;ID;FA;;;WD)")));
+    }
 }

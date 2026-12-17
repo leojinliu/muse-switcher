@@ -592,6 +592,7 @@ fn default_split_pane_count() -> i32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagerSnapshot {
+  pub read_only: bool,
   pub platform: String,
   pub app_version: String,
   pub active_section: String,
@@ -1065,14 +1066,54 @@ pub fn create_default_store() -> MuseStoreFile {
   }
 }
 
-pub fn load_store_with_dirty(path: &Path) -> Result<(MuseStoreFile, bool), String> {
+// Never instantiate URLs, credentials, plugins or settings from a failed load.
+// If the vault cannot be read, use only local WebView profile IDs, not cookies.
+pub fn recovery_store(base: &Path, accounts: Vec<MuseAccountRecord>) -> MuseStoreFile {
+  let mut store = create_default_store();
+  store.last_active_account_id = None;
+  store.accounts = accounts.into_iter().filter_map(|a| display_account(a.id, a.alias)).collect();
+  if store.accounts.is_empty() {
+    if let Ok(entries) = std::fs::read_dir(base.join("profiles")) {
+      for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
+        let Ok(id) = entry.file_name().into_string() else { continue };
+        if uuid::Uuid::parse_str(&id).is_ok() {
+          store.accounts.extend(display_account(id, String::new()));
+        }
+      }
+      store.accounts.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    crate::manager::startup_log("store.recovery_profiles");
+  } else {
+    crate::manager::startup_log("store.recovery_accounts");
+  }
+  store
+}
+
+fn display_account(id: String, alias: String) -> Option<MuseAccountRecord> {
+  if id.is_empty() { return None; }
+  let alias = if alias.trim().is_empty() { format!("本地账号 · {}", id.chars().take(8).collect::<String>()) } else { alias };
+  serde_json::from_value(serde_json::json!({"id":id, "alias":alias})).ok()
+}
+
+pub fn load_store_with_dirty(path: &Path, recovery: &mut Vec<MuseAccountRecord>) -> Result<(MuseStoreFile, bool), String> {
   if !path.try_exists().map_err(|_| "无法检查主配置")? {
     return Ok((create_default_store(), true));
   }
   // A locked or corrupt vault must never be replaced with a fresh store.
   let (raw, mut dirty) = crate::vault::read(path)?;
   crate::manager::startup_log("store.parse");
-  let mut parsed: MuseStoreFile = serde_json::from_slice(&raw).map_err(|_| "主配置损坏")?;
+  let mut parsed: MuseStoreFile = serde_json::from_slice(&raw).map_err(|_| {
+    // A bad setting must not hide the list in an otherwise readable vault.
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) {
+      if let Some(rows) = value["accounts"].as_array() {
+        recovery.extend(rows.iter().filter_map(|row| display_account(
+          row["id"].as_str()?.to_owned(), row["alias"].as_str().unwrap_or_default().to_owned(),
+        )));
+      }
+    }
+    "主配置损坏"
+  })?;
   if !parsed.accounts.is_empty() {
     if !parsed.accounts_seeded {
       parsed.accounts_seeded = true;

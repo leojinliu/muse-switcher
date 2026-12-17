@@ -3253,6 +3253,16 @@ function render(): void {
     return;
   }
 
+  if (snapshot.readOnly) {
+    const rows = snapshot.accounts.map(a => `<li style="padding:10px">${esc(a.alias)}</li>`).join("");
+    root.innerHTML = `<main style="height:100%;overflow:auto;padding:24px;box-sizing:border-box">
+      <h2 data-window-drag>Muse Space · 只读账号列表（${snapshot.accounts.length}）</h2>
+      <p>${esc(snapshot.notice)}</p>
+      ${rows ? `<ol>${rows}</ol>` : "<p>暂时无法读取账号或本地档案。请使用原 Windows 用户重新打开。</p>"}
+    </main>`;
+    return;
+  }
+
   // Native status events and index progress need not replace a live board.
   // Re-read local rows on profile changes (including sign-out), never scan here.
   const board = root.querySelector<HTMLElement>('.board-scroll');
@@ -5005,6 +5015,7 @@ async function init(): Promise<void> {
   });
   snapshot = await api.getSnapshot();
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
+  if (snapshot.readOnly) { render(); return; }
   // Default to the dark theme once; afterwards the user's own choice wins.
   try {
     if (!localStorage.getItem("muse_theme_default_dark_v1")) {
