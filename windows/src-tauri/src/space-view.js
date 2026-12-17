@@ -85,7 +85,7 @@
     const observeRoot = root => {
       if (!root || observedRoots.has(root) || typeof MutationObserver !== 'function') return;
       observedRoots.add(root);
-      try { new MutationObserver(onMutations).observe(root, { subtree: true, childList: true }); } catch {}
+      try { new MutationObserver(onMutations).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcdoc'] }); } catch {}
     };
     const collectRoots = () => {
       const seen = new Set();
@@ -158,25 +158,44 @@
       return r.width > 180 && r.height > 120;
     };
     const isPreferred = f => !!f.matches?.('iframe[src*="/spaces/cvm/"],iframe[src*="/spaces/v2/"],iframe[title*="space" i]');
+    const isBlankFrame = f => !f?.hasAttribute?.('srcdoc') && (!f?.src || /^about:/i.test(f.src));
     const isSpaceFrame = f =>
-      f.hasAttribute?.('srcdoc') || !f.src || /^(?:about:|blob:|https:\/\/(?:[\w-]+\.)*muse\.ai\/)/i.test(f.src);
+      !isBlankFrame(f) && (f.hasAttribute?.('srcdoc') || /^(?:blob:|https:\/\/(?:[\w-]+\.)*muse\.ai\/)/i.test(f.src));
+    const frameKind = f => !f ? 'none'
+      : f.hasAttribute?.('srcdoc') ? 'srcdoc'
+      : /\/spaces\/(cvm|v2)\//.test(f.src || '') ? 'cvm'
+      : /^blob:/i.test(f.src || '') ? 'blob'
+      : /^about:/i.test(f.src || '') ? 'about'
+      : f.src ? 'other' : 'none';
+    const FRAME_STYLE_PROPS = [
+      ['position', 'fixed'],
+      ['inset', '0'],
+      ['width', '100%'],
+      ['height', '100%'],
+      ['max-width', 'none'],
+      ['max-height', 'none'],
+      ['margin', '0'],
+      ['padding', '0'],
+      ['border', 'none'],
+      ['z-index', '2147483646'],
+      ['display', 'block'],
+      ['visibility', 'visible'],
+      ['opacity', '1'],
+      ['background', '#0d0d0d'],
+    ];
+    const clearFrameStyle = f => {
+      const s = f?.style;
+      if (!s) return;
+      if (typeof s.removeProperty === 'function') {
+        for (const [k] of FRAME_STYLE_PROPS) s.removeProperty(k);
+      } else if (typeof s.setProperty === 'function') {
+        for (const [k] of FRAME_STYLE_PROPS) s.setProperty(k, '');
+      }
+    };
     const applyFrameStyle = f => {
       const s = f.style;
       if (s && typeof s.setProperty === 'function') {
-        s.setProperty('position', 'fixed', 'important');
-        s.setProperty('inset', '0', 'important');
-        s.setProperty('width', '100%', 'important');
-        s.setProperty('height', '100%', 'important');
-        s.setProperty('max-width', 'none', 'important');
-        s.setProperty('max-height', 'none', 'important');
-        s.setProperty('margin', '0', 'important');
-        s.setProperty('padding', '0', 'important');
-        s.setProperty('border', 'none', 'important');
-        s.setProperty('z-index', '2147483646', 'important');
-        s.setProperty('display', 'block', 'important');
-        s.setProperty('visibility', 'visible', 'important');
-        s.setProperty('opacity', '1', 'important');
-        s.setProperty('background', '#0d0d0d', 'important');
+        for (const [k, v] of FRAME_STYLE_PROPS) s.setProperty(k, v, 'important');
       }
       let root = typeof f.getRootNode === 'function' ? f.getRootNode() : null;
       while (root && root !== document) {
@@ -192,7 +211,8 @@
       }
     };
     const pick = allFrames => {
-      const vis = allFrames.filter(visible);
+      const nonBlank = allFrames.filter(f => f && !isBlankFrame(f));
+      const vis = nonBlank.filter(visible);
       const preferred = vis.find(isPreferred);
       if (preferred) return preferred;
       const visSpace = vis.filter(isSpaceFrame).sort((a, b) => frameArea(b) - frameArea(a))[0];
@@ -200,7 +220,7 @@
       // Fallback only to a real Space frame (preferred src or srcdoc), never
       // an about:blank/no-src preload iframe: marking that early stretched a
       // blank frame over the real Space (v1.8.57 self-test black screen).
-      const connected = allFrames.filter(f => f && f.isConnected !== false
+      const connected = nonBlank.filter(f => f.isConnected !== false
         && (isPreferred(f) || f.hasAttribute?.('srcdoc')));
       if (!connected.length) return null;
       return connected.sort((a, b) => (Number(isPreferred(b)) - Number(isPreferred(a))) || (frameArea(b) - frameArea(a)))[0] || null;
@@ -210,18 +230,39 @@
       applyFrameStyle(f);
       if (f.getAttribute?.('loading') === 'lazy') f.loading = 'eager';
     };
+    const unmarkFrame = f => {
+      if (!f) return;
+      f.removeAttribute?.('data-space-content');
+      clearFrameStyle(f);
+    };
     const mount = (fromInterval = false) => {
       if (!style.isConnected && document.documentElement) document.documentElement.append(style);
       const roots = collectRoots();
       const current = findMarked(roots);
-      if (fromInterval && current && current.isConnected && visible(current)) {
+      if (fromInterval && current && current.isConnected && !isBlankFrame(current) && visible(current)) {
         applyFrameStyle(current);
         return;
       }
       markRail(roots);
       const allFrames = queryAll('iframe', roots);
+      if (current && current.isConnected && isBlankFrame(current)) {
+        const fromKind = frameKind(current);
+        unmarkFrame(current);
+        const visNonBlank = allFrames.filter(f => f !== current && !isBlankFrame(f) && visible(f));
+        const replacement = visNonBlank.filter(isPreferred).sort((a, b) => frameArea(b) - frameArea(a))[0]
+          || visNonBlank.filter(isSpaceFrame).sort((a, b) => frameArea(b) - frameArea(a))[0]
+          || null;
+        if (replacement) markFrame(replacement);
+        window.__museSpaceLastSwitch = {
+          reason: 'marked-blank',
+          at: Date.now(),
+          from: fromKind,
+          to: replacement ? frameKind(replacement) : null,
+        };
+        return;
+      }
       if (current && current.isConnected) {
-        const visOther = allFrames.filter(f => f !== current && visible(f));
+        const visOther = allFrames.filter(f => f !== current && !isBlankFrame(f) && visible(f));
         const betterPreferred = visOther.filter(isPreferred).sort((a, b) => frameArea(b) - frameArea(a))[0];
         const betterSpace = !visible(current)
           ? visOther.filter(isSpaceFrame).sort((a, b) => frameArea(b) - frameArea(a))[0]
@@ -230,23 +271,33 @@
           ? betterPreferred
           : betterSpace;
         if (replacement) {
-          current.removeAttribute('data-space-content');
+          const fromKind = frameKind(current);
+          unmarkFrame(current);
           markFrame(replacement);
+          window.__museSpaceLastSwitch = {
+            reason: 'replacement',
+            at: Date.now(),
+            from: fromKind,
+            to: frameKind(replacement),
+          };
         } else {
           applyFrameStyle(current);
         }
         return;
       }
-      if (current) current.removeAttribute('data-space-content');
+      if (current) unmarkFrame(current);
       const frame = pick(allFrames);
       if (frame) markFrame(frame);
     };
     window.__museSpaceRemount = () => mount();
     // Ignore board content churn; only inspect added frame trees or rail mounts.
     onMutations = records => {
-      if (!style.isConnected || records.some(r => [...r.addedNodes].some(n =>
-        n.matches?.('iframe') || n.querySelector?.('iframe') || n.shadowRoot || isNarrowLeftRail(n)
-      ))) {
+      if (!style.isConnected || records.some(r =>
+        (r.type === 'attributes' && r.target?.matches?.('iframe'))
+        || [...(r.addedNodes || [])].some(n =>
+          n.matches?.('iframe') || n.querySelector?.('iframe') || n.shadowRoot || isNarrowLeftRail(n)
+        )
+      )) {
         mount();
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => mount());
       }

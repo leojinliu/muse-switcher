@@ -564,20 +564,22 @@ impl AppManager {
     const missing=/(?:^|\n)\s*(?:404\s*[-:–]?\s*)?(?:page not found|页面不存在|找不到页面|404)\s*(?:$|\n)/i;
     const vw=window.innerWidth||0,vh=window.innerHeight||0;
     const docZ=document.documentElement?(parseFloat(getComputedStyle(document.documentElement).zoom)||1):1;
-    const frames=[];const roots=[document];let shadow=0;let frameReady=false;
+    const frames=[];const roots=[document];let shadow=0;let frameReady=false;let hasCandidate=false;
     for(let i=0;i<roots.length;i++){const r=roots[i];
       for(const el of r.querySelectorAll('*'))if(el.shadowRoot){shadow++;roots.push(el.shadowRoot);}
       for(const f of r.querySelectorAll('iframe')){
         const b=f.getBoundingClientRect();
         const marked=f.hasAttribute('data-space-content');
-        if(marked&&vw>100&&vh>100){
-          const cs=getComputedStyle(f);
+        const kind=f.hasAttribute('srcdoc')?'srcdoc':/\/spaces\/(cvm|v2)\//.test(f.src||'')?'cvm':/^blob:/i.test(f.src||'')?'blob':/^about:/i.test(f.src||'')?'about':f.src?'other':'none';
+        const nonBlank=kind!=='about'&&kind!=='none';
+        const cs=getComputedStyle(f);
+        const vis=cs.display!=='none'&&cs.visibility!=='hidden'&&parseFloat(cs.opacity)>0&&b.width>180&&b.height>120;
+        if(nonBlank&&vis){hasCandidate=true;}
+        if(marked&&nonBlank&&vis&&vw>100&&vh>100){
           const bw=Math.max(b.width,b.width*docZ),bh=Math.max(b.height,b.height*docZ);
-          if(cs.display!=='none'&&cs.visibility!=='hidden'&&parseFloat(cs.opacity)>0
-            &&b.width>180&&b.height>120&&bw>=vw*0.85&&bh>=vh*0.85){frameReady=true;}
+          if(bw>=vw*0.85&&bh>=vh*0.85){frameReady=true;}
         }
-        frames.push({kind:f.hasAttribute('srcdoc')?'srcdoc':/\/spaces\/(cvm|v2)\//.test(f.src||'')?'cvm':/^blob:/.test(f.src||'')?'blob':/^about:/.test(f.src||'')?'about':f.src?'other':'none',
-        marked,w:Math.round(b.width),h:Math.round(b.height),x:Math.round(b.x),y:Math.round(b.y)});
+        frames.push({kind,marked,w:Math.round(b.width),h:Math.round(b.height),x:Math.round(b.x),y:Math.round(b.y)});
       }
     }
     const railMarkers='a[href="/"],a[href="/library"],a[href="/spaces"],a[href="/mail"],a[href^="/c/"],[data-hatch-avatar-host],[data-avatar-parity-side],[data-testid="profile-avatar" i]';
@@ -604,7 +606,8 @@ impl AppManager {
       status:performance.getEntriesByType('navigation')[0]?.responseStatus||0,
       missing:missing.test(text)||/^page not found\b/i.test(document.title),
       blank:text.length<2&&!frames.length&&!document.querySelector('iframe,canvas,video'),
-      frameReady,railHidden:!railVisible,bgFilled,
+      frameReady,hasCandidate,railHidden:!railVisible,bgFilled,
+      switchInfo:window.__museSpaceLastSwitch||null,
       frames:frames.slice(0,8),shadow,textLen:text.length};
   })()"#;
 
@@ -615,6 +618,7 @@ impl AppManager {
     slug: String,
     view_seq: u64,
     from_warm_hit: bool,
+    target_url: String,
     log: Option<Arc<ScanLog>>,
   ) {
     tauri::async_runtime::spawn(async move {
@@ -623,6 +627,8 @@ impl AppManager {
       let mut warm_hit_ready_seen = false;
       let mut warm_hit_logged_10s = false;
       let mut recovery_attempts: u8 = 0;
+      let mut renavigations: u8 = 0;
+      let mut remounted_since_renavigate = false;
 
       loop {
         if started.elapsed() >= Duration::from_secs(95) {
@@ -668,6 +674,7 @@ impl AppManager {
 
         let elapsed = started.elapsed();
         let frame_ready = probe["frameReady"].as_bool().unwrap_or(false);
+        let has_candidate = probe["hasCandidate"].as_bool().unwrap_or(false);
         let rail_hidden = probe["railHidden"].as_bool().unwrap_or(false);
         let text_len = probe["textLen"].as_u64().unwrap_or(0);
 
@@ -684,9 +691,11 @@ impl AppManager {
             "warmHit": from_warm_hit,
             "elapsedMs": elapsed.as_millis() as u64,
             "frameReady": frame_ready,
+            "hasCandidate": has_candidate,
             "railHidden": rail_hidden,
             "textLen": text_len,
             "consecutiveUnready": consecutive_unready,
+            "switchInfo": probe["switchInfo"],
             "frames": probe["frames"],
             "shadow": probe["shadow"]
           }));
@@ -709,7 +718,6 @@ impl AppManager {
         if consecutive_unready >= 2 {
           consecutive_unready = 0;
           if recovery_attempts < 6 {
-            recovery_attempts += 1;
             let zoom_to_apply = {
               let mut st = mgr.inner.lock().await;
               let z = if st.modal_open {
@@ -725,6 +733,29 @@ impl AppManager {
               z
             };
             if let Some(z) = zoom_to_apply {
+              recovery_attempts += 1;
+              let can_renavigate = !has_candidate
+                && renavigations < 2
+                && (renavigations == 0 || remounted_since_renavigate);
+              if can_renavigate {
+                if let Ok(nav_url) = Url::parse(&target_url) {
+                  if wv.navigate(nav_url).is_ok() {
+                    renavigations += 1;
+                    remounted_since_renavigate = false;
+                    if let Some(log) = &log {
+                      log.event("spaceView", "watchdogRenavigate", json!({
+                        "slug": slug,
+                        "warmHit": from_warm_hit,
+                        "attempt": recovery_attempts,
+                        "elapsedMs": elapsed.as_millis() as u64,
+                        "frames": probe["frames"]
+                      }));
+                    }
+                    continue;
+                  }
+                }
+              }
+              remounted_since_renavigate = true;
               let _ = wv.eval(&format!("document.documentElement.style.zoom = '{z:.2}';"));
               let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
               let _ = wv.eval("window.__museSpaceRemount && window.__museSpaceRemount();");
@@ -736,7 +767,8 @@ impl AppManager {
                   "elapsedMs": elapsed.as_millis() as u64,
                   "frameReady": frame_ready,
                   "railHidden": rail_hidden,
-                  "textLen": text_len
+                  "textLen": text_len,
+                  "switchInfo": probe["switchInfo"]
                 }));
               }
             }
@@ -2493,16 +2525,59 @@ impl AppManager {
         let mut target = format!("{origin}{path}");
         let url = Url::parse(&target).map_err(|_| "Space 地址无效")?;
         let cache_key = (id.clone(), slug.clone(), target.clone(), acc.proxy_url.clone());
+        let warm_candidate = {
+          let st = self.inner.lock().await;
+          st.warm_space.as_ref().and_then(|entry| {
+            let wv = app.get_webview(&entry.label)?;
+            if entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
+              && st.modal_open && old_view.is_none()
+              && wv.url().is_ok_and(|url| url.as_str().trim_end_matches('/') == entry.resolved) {
+              Some((wv, entry.label.clone(), entry.parked))
+            } else {
+              None
+            }
+          })
+        };
+        let warm_probe = if let Some((wv, _, _)) = &warm_candidate {
+          Some(
+            tokio::time::timeout(
+              Duration::from_millis(1500),
+              Self::eval_json(wv, Self::SPACE_PROBE_JS),
+            )
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null),
+          )
+        } else {
+          None
+        };
+        let warm_probe_ready = warm_probe.as_ref().is_some_and(|p| p["frameReady"].as_bool() == Some(true));
+        if let Some(probe) = &warm_probe {
+          if !warm_probe_ready {
+            if let Some(log) = &log {
+              log.event("spaceView", "warmHitInvalid", json!({
+                "slug": slug,
+                "frames": probe["frames"],
+                "frameReady": probe["frameReady"].as_bool().unwrap_or(false)
+              }));
+            }
+          }
+        }
         let stale_warm = {
           let mut st = self.inner.lock().await;
           if let Some(entry) = st.warm_space.take() {
             if let Some(wv) = app.get_webview(&entry.label) {
-              if entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
-                && st.modal_open && old_view.is_none()
+              if warm_probe_ready
+                && entry.label == warm_candidate.as_ref().map(|c| c.1.as_str()).unwrap_or("")
+                && entry.parked == warm_candidate.as_ref().and_then(|c| c.2)
+                && entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
+                && st.modal_open && old_view.is_none() && st.space_view.is_none()
                 && wv.url().is_ok_and(|url| url.as_str().trim_end_matches('/') == entry.resolved) {
                 st.space_view_seq = st.space_view_seq.wrapping_add(1);
                 let view_seq = st.space_view_seq;
                 let watch_label = entry.label.clone();
+                let watch_target = if entry.resolved.is_empty() { target.clone() } else { entry.resolved.clone() };
                 st.space_view = Some(SpaceViewState {
                   label: entry.label.clone(),
                   dir: entry.dir.clone(),
@@ -2517,7 +2592,7 @@ impl AppManager {
                 let _ = wv.eval(&format!("document.documentElement.style.zoom = '{zoom:.2}';"));
                 let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
                 if let Some(log) = &log { log.event("spaceView", "warmHit", json!({"slug":slug,"zoom":zoom})); }
-                Self::spawn_space_watchdog(Arc::clone(self), app.clone(), watch_label, slug, view_seq, true, log);
+                Self::spawn_space_watchdog(Arc::clone(self), app.clone(), watch_label, slug, view_seq, true, watch_target, log);
                 return Ok(Value::Bool(true));
               }
               Some((wv, entry.dir, entry.key.1))
@@ -2702,6 +2777,7 @@ impl AppManager {
                 slug_probe.clone(),
                 view_seq,
                 false,
+                target.clone(),
                 log.clone(),
               );
             }

@@ -664,3 +664,123 @@ test('Shell switches data-space-content to largest visible non-preferred Space f
   assert.equal(largeBlobSpace.hasAttribute('data-space-content'),false);
   assert.equal(smallSrcdoc.hasAttribute('data-space-content'),true);
 });
+
+const createTestFrame=(opts:{src:string;w:number;h:number;display?:string;preferredTitle?:boolean;srcdoc?:boolean})=>{
+  const attrs=new Set<string>(opts.srcdoc?['srcdoc']:[]);
+  const inlineStyle:Record<string,string>={};
+  return {
+    src:opts.src,
+    isConnected:true,
+    clientWidth:opts.w,
+    clientHeight:opts.h,
+    loading:'lazy',
+    contentWindow:{},
+    _display:opts.display||'block',
+    _w:opts.w,
+    _h:opts.h,
+    style:{
+      _props:inlineStyle,
+      setProperty:(k:string,v:string)=>{inlineStyle[k]=v;},
+      removeProperty:(k:string)=>{delete inlineStyle[k];},
+    },
+    matches(s:string){
+      if (s==='iframe') return true;
+      if (s.includes('/spaces/cvm/') && /\/spaces\/cvm\//.test(this.src)) return true;
+      if (s.includes('/spaces/v2/') && /\/spaces\/v2\//.test(this.src)) return true;
+      if (s.includes('title*="space"') && !!opts.preferredTitle) return true;
+      return false;
+    },
+    hasAttribute:(k:string)=>attrs.has(k),
+    setAttribute:(k:string)=>{attrs.add(k);},
+    removeAttribute:(k:string)=>{attrs.delete(k);},
+    getAttribute:(k:string)=>k==='loading'?'lazy':null,
+    getBoundingClientRect:function(){return {width:this._w,height:this._h};},
+  };
+};
+
+const runShellWithFrames=(getFrames:()=>any[])=>{
+  const intervals:Function[]=[];
+  const doc={
+    baseURI:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',
+    documentElement:{append:(el:{isConnected:boolean})=>{el.isConnected=true;}},
+    createElement:()=>({textContent:'',isConnected:false,setAttribute:()=>{}}),
+    querySelector:(s:string)=>s==='iframe[data-space-content]' ? getFrames().find(f=>f.hasAttribute('data-space-content'))||null : null,
+    querySelectorAll:(s:string)=>s==='iframe' ? getFrames() : [],
+  };
+  const win:Record<string,any>={open:()=>{},addEventListener:()=>{}};
+  class FakeObserver { observe(){} }
+  runInNewContext(script,{
+    location:{href:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',hostname:'muse.ai',pathname:'/library/artifacts/roon-zheng-zai-bo'},
+    document:doc,top:win,parent:win,window:win,URL,setTimeout,
+    setInterval:(fn:Function)=>{intervals.push(fn);return intervals.length;},
+    MutationObserver:FakeObserver,
+    getComputedStyle:(f:{_display:string})=>({display:f._display,visibility:'visible',opacity:'1'}),
+  });
+  return {win,interval:intervals[0]};
+};
+
+test('Shell switches away when marked frame src becomes about:blank, clears inline styles, and records switch evidence',()=>{
+  const marked=createTestFrame({src:'https://muse.ai/spaces/cvm/roon/',w:1328,h:606});
+  const recycledReplacement=createTestFrame({src:'about:blank',w:1256,h:546});
+  const frames=[marked,recycledReplacement];
+  const {win,interval}=runShellWithFrames(()=>frames);
+
+  assert.equal(marked.hasAttribute('data-space-content'),true);
+  assert.equal(marked.style._props.position,'fixed');
+  assert.equal(marked.style._props.inset,'0');
+  assert.equal(marked.style._props['z-index'],'2147483646');
+
+  // Roon shell data refresh recycles the marked iframe to about:blank and mounts content in the other iframe.
+  marked.src='about:blank';
+  recycledReplacement.src='https://muse.ai/embed/roon-live';
+  interval();
+
+  assert.equal(marked.hasAttribute('data-space-content'),false);
+  assert.deepEqual(Object.keys(marked.style._props),[]);
+  assert.equal(recycledReplacement.hasAttribute('data-space-content'),true);
+  assert.equal(recycledReplacement.style._props.position,'fixed');
+  assert.equal(win.__museSpaceLastSwitch.reason,'marked-blank');
+  assert.equal(win.__museSpaceLastSwitch.from,'about');
+  assert.equal(win.__museSpaceLastSwitch.to,'other');
+  assert.equal(typeof win.__museSpaceLastSwitch.at,'number');
+});
+
+test('pick and mount never mark an about:blank or no-src frame even if largest visible',()=>{
+  const largestAbout=createTestFrame({src:'about:blank',w:1400,h:900,preferredTitle:true});
+  const largestNoSrc=createTestFrame({src:'',w:1400,h:900,preferredTitle:true});
+  const frames=[largestAbout,largestNoSrc];
+  const {interval}=runShellWithFrames(()=>frames);
+
+  assert.equal(largestAbout.hasAttribute('data-space-content'),false);
+  assert.equal(largestNoSrc.hasAttribute('data-space-content'),false);
+
+  const smallerContent=createTestFrame({src:'blob:https://muse.ai/abc-123',w:400,h:300});
+  frames.push(smallerContent);
+  interval();
+
+  assert.equal(largestAbout.hasAttribute('data-space-content'),false);
+  assert.equal(largestNoSrc.hasAttribute('data-space-content'),false);
+  assert.equal(smallerContent.hasAttribute('data-space-content'),true);
+});
+
+test('Shell unmarks blanked frame and clears inline styles when no replacement exists',()=>{
+  const marked=createTestFrame({src:'https://muse.ai/spaces/cvm/roon/',w:1328,h:606});
+  const thirdParty=createTestFrame({src:'https://example.com/embed',w:800,h:600});
+  const otherBlank=createTestFrame({src:'about:blank',w:900,h:700});
+  const frames=[marked,thirdParty,otherBlank];
+  const {win,interval}=runShellWithFrames(()=>frames);
+
+  assert.equal(marked.hasAttribute('data-space-content'),true);
+  assert.equal(marked.style._props.position,'fixed');
+
+  marked.src='about:blank';
+  interval();
+
+  assert.equal(marked.hasAttribute('data-space-content'),false);
+  assert.deepEqual(Object.keys(marked.style._props),[]);
+  assert.equal(thirdParty.hasAttribute('data-space-content'),false);
+  assert.equal(otherBlank.hasAttribute('data-space-content'),false);
+  assert.equal(win.__museSpaceLastSwitch.reason,'marked-blank');
+  assert.equal(win.__museSpaceLastSwitch.from,'about');
+  assert.equal(win.__museSpaceLastSwitch.to,null);
+});
