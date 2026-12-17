@@ -1,6 +1,6 @@
 [package]
 name = "muse-switcher"
-version = "1.8.46"
+version = "1.8.47"
 description = "Muse Space — Windows 原生轻量客户端：Meta Muse (muse.ai) 多账号隔离切换、多账号群聊协作与插件/Skill 管理"
 authors = ["lucaisgrowing"]
 edition = "2021"
@@ -34,4 +34,4 @@ open = "5"
 rfd = "0.15"
 dirs = "5"
 rusqlite = { version = "0.32", features = ["bundled"] }
-windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Graphics_Gdi"] }

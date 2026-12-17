@@ -137,7 +137,6 @@ export interface ExternalAgentRecord {
   kind: ExternalAgentKind;
   name: string;
   baseUrl: string;
-  apiKey: string;
   model: string;
   command: string;
   args: string[];
@@ -233,6 +232,7 @@ export interface GroupThreadBinding {
 }
 
 export interface GroupChatMessage {
+  delivery?: "sending" | "accepted" | "failed" | null;
   id: string;
   role: "user" | "assistant";
   sender: MemberKey | null;
@@ -288,7 +288,7 @@ export interface SiteAdaptersSnapshot {
 export interface WebDavConfig {
   url: string;
   username: string;
-  password: string;
+  replacePassword?: boolean;
   filename: string;
 }
 

@@ -176,7 +176,7 @@ impl AppManager {
         store.split_third_account_id.clone(),
       );
     if seeded_dirty || split_dirty {
-      save_store_atomic(&store, &store_path);
+      save_store_atomic(&store, &store_path).expect("无法初始化加密主配置");
     }
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
@@ -265,16 +265,26 @@ impl AppManager {
       syncing_account_ids: st.syncing_account_ids.iter().cloned().collect(),
       group_chats: st.store.group_chats.clone(),
       active_group_id: st.active_group_id.clone(),
-      external_agents: st.store.external_agents.clone(),
+      external_agents: st.store.external_agents.iter().cloned().map(|mut e| { e.api_key = None;
+        if e.base_url.as_deref().is_some_and(|v| crate::vault::validate_endpoint(v).is_err()) { e.base_url = None; }
+        e }).collect(),
       skills: st.store.skills.clone(),
-      plugins: st.store.plugins.clone(),
+      plugins: st.store.plugins.iter().cloned().map(|mut p| {
+        p.config.clear();
+        for w in p.webhooks.iter_mut().flatten() {
+          w.headers = None; w.url.clear(); w.body_template = None;
+        }
+        p
+      }).collect(),
       quick_prompts: st.store.quick_prompts.clone(),
       site_adapters: SiteAdaptersSnapshot {
         adapters,
         has_overrides: !st.store.site_adapter_overrides.is_empty(),
         override_json: ov_json,
       },
-      settings: st.store.settings.clone(),
+      settings: { let mut cfg = st.store.settings.clone(); cfg.webdav.password.clear();
+        if crate::vault::validate_endpoint(&cfg.webdav.url).is_err() { cfg.webdav.url.clear(); }
+        cfg },
       global_shortcut_active: false,
       global_shortcut_error: None,
       notice: st.notice.clone(),
@@ -308,8 +318,11 @@ impl AppManager {
   async fn persist_and_emit(&self, app: &AppHandle) -> ManagerSnapshot {
     let snap = {
       let st = self.inner.lock().await;
-      save_store_atomic(&st.store, &st.store_path);
-      Self::make_snapshot_locked(&st)
+      let mut snapshot = Self::make_snapshot_locked(&st);
+      if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+        snapshot.notice = Some(e);
+      }
+      snapshot
     };
     Self::emit_snapshot_value(app, &snap);
     snap
@@ -888,13 +901,16 @@ impl AppManager {
             || path.starts_with("/assets/")
             || path.starts_with(&format!("/spaces/v2/{slug}/"))
             || path.starts_with(&format!("/spaces/{slug}/")));
-        if !ok_slug || !ok_path {
+        let verb = request["method"].as_str().unwrap_or("");
+        let body = request["body"].as_str().unwrap_or_default();
+        if !ok_slug || !ok_path || !matches!(verb, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
+          || body.len() > 262144 || (verb == "GET" && !body.is_empty())
+          || !(request["body"].is_null() || request["body"].is_string()) {
           let _ = wv.close();
           return Err("Space 代理路径无效".into());
         }
         let proxy = json!({"slug":slug,"path":path,
-          "method":request["method"].as_str().unwrap_or("GET"),
-          "body":request["body"].as_str().unwrap_or_default(),
+          "method":verb, "body":body,
           "contentType":request["contentType"].as_str().unwrap_or("application/json")});
         format!("window.__spaceProxy={};{}", proxy, muse_scripts::BOARD_GATEWAY_JS)
       } else if action == "mailbox" {
@@ -3305,7 +3321,9 @@ impl AppManager {
         let content = arg0.get("content").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let targets: Option<Vec<MemberKey>> = arg0.get("targetMembers").and_then(|v| serde_json::from_value(v.clone()).ok());
         let auto_ch: Option<Vec<String>> = arg0.get("autoChannels").and_then(|v| serde_json::from_value(v.clone()).ok());
-        let snap = self.send_group_message(app, gid, content, targets, auto_ch).await?;
+        let request_id = uuid::Uuid::parse_str(arg0["requestId"].as_str().unwrap_or_default())
+          .map_err(|_| "缺少投递 ID")?.to_string();
+        let snap = self.send_group_message(app, gid, content, targets, auto_ch, request_id).await?;
         Ok(serde_json::to_value(snap).unwrap())
       }
 
@@ -3322,13 +3340,19 @@ impl AppManager {
         let kind = arg0.get("kind").and_then(|v| v.as_str()).unwrap_or("openai_api").to_string();
         let name = arg0.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         if name.is_empty() { return Err("名称不能为空".into()); }
-        let rec = ExternalAgentRecord {
+        if kind == "openai_api" {
+          if let Some(base) = arg0["baseUrl"].as_str().filter(|s| !s.is_empty()) {
+            crate::vault::validate_endpoint(base)?;
+          }
+        }
+        let replace = arg0["replaceKey"] == true && kind == "openai_api";
+        let mut rec = ExternalAgentRecord {
           id: id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
           kind,
           name,
           created_at_ms: now_ms(),
           base_url: arg0.get("baseUrl").and_then(|v| v.as_str()).map(String::from),
-          api_key: arg0.get("apiKey").and_then(|v| v.as_str()).map(String::from),
+          api_key: if replace { Some(crate::vault::prompt("Muse Space API Key")?) } else { None },
           model: arg0.get("model").and_then(|v| v.as_str()).map(String::from),
           command: arg0.get("command").and_then(|v| v.as_str()).map(String::from),
           args: arg0.get("args").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
@@ -3336,13 +3360,21 @@ impl AppManager {
         };
         {
           let mut st = self.inner.lock().await;
-          if let Some(idx) = st.store.external_agents.iter().position(|e| e.id == rec.id) {
+          let before = st.store.external_agents.clone();
+          if let Some(idx) = before.iter().position(|e| e.id == rec.id) {
+            if !replace && before[idx].kind == rec.kind && before[idx].base_url == rec.base_url {
+              rec.api_key = before[idx].api_key.clone();
+            }
             st.store.external_agents[idx] = rec;
           } else {
             st.store.external_agents.insert(0, rec);
           }
+          if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+            st.store.external_agents = before;
+            return Err(e);
+          }
         }
-        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+        Ok(serde_json::to_value(self.emit_snapshot(app).await).unwrap())
       }
 
       "deleteExternalAgent" => {
@@ -3617,6 +3649,9 @@ impl AppManager {
       "exportPluginJson" => {
         let pid = arg0.as_str().ok_or("缺少 pluginId")?;
         let pl = self.inner.lock().await.store.plugins.iter().find(|p| p.id == pid).cloned().ok_or("插件不存在")?;
+        if !pl.config.is_empty() || pl.webhooks.as_ref().is_some_and(|w| !w.is_empty()) {
+          return Err("含配置或 Webhook 的插件请使用加密备份".into());
+        }
         if let Some(path) = rfd::FileDialog::new().set_file_name(&format!("{}.muse-plugin.json", pl.id)).save_file() {
           fs::write(&path, serde_json::to_string_pretty(&pl).unwrap()).map_err(|e| e.to_string())?;
           return Ok(json!({ "savedPath": path.to_string_lossy() }));
@@ -3889,23 +3924,13 @@ impl AppManager {
       }
 
       "testWebDav" => {
-        let cfg: WebDavConfig = serde_json::from_value(arg0).map_err(|_| "WebDAV 配置无效")?;
-        {
-          let mut st = self.inner.lock().await;
-          st.store.settings.webdav = cfg.clone();
-          save_store_atomic(&st.store, &st.store_path);
-        }
+        let cfg = self.save_webdav(arg0).await?;
         Ok(serde_json::to_value(test_webdav_connection(&cfg).await?).unwrap())
       }
 
       "pushWebDav" => {
-        let cfg: WebDavConfig = serde_json::from_value(arg0).map_err(|_| "WebDAV 配置无效")?;
+        let cfg = self.save_webdav(arg0).await?;
         let pass = arg1.as_str().unwrap_or("");
-        {
-          let mut st = self.inner.lock().await;
-          st.store.settings.webdav = cfg.clone();
-          save_store_atomic(&st.store, &st.store_path);
-        }
         let payload = self.build_backup_payload().await;
         let res = push_encrypted_webdav(&cfg, &payload, pass).await?;
         {
@@ -3917,13 +3942,8 @@ impl AppManager {
       }
 
       "pullWebDav" => {
-        let cfg: WebDavConfig = serde_json::from_value(arg0).map_err(|_| "WebDAV 配置无效")?;
+        let cfg = self.save_webdav(arg0).await?;
         let pass = arg1.as_str().unwrap_or("");
-        {
-          let mut st = self.inner.lock().await;
-          st.store.settings.webdav = cfg.clone();
-          save_store_atomic(&st.store, &st.store_path);
-        }
         let payload = pull_encrypted_webdav(&cfg, pass).await?;
         let summary = self.merge_backup_payload(app, payload).await;
         let snap = self.persist_and_emit(app).await;
@@ -3981,6 +4001,22 @@ impl AppManager {
       .collect();
     cands.sort_by_key(|(_, e)| (e.tier, e.effective_used_percent));
     cands.first().map(|(a, _)| a.id.clone())
+  }
+
+  async fn save_webdav(&self, input: Value) -> Result<WebDavConfig, String> {
+    let replace = input["replacePassword"] == true;
+    let mut cfg: WebDavConfig = serde_json::from_value(input).map_err(|_| "WebDAV 配置无效")?;
+    crate::vault::validate_endpoint(&cfg.url)?;
+    cfg.password = if replace { crate::vault::prompt("Muse Space WebDAV")? } else { String::new() };
+    let mut st = self.inner.lock().await;
+    let old = st.store.settings.webdav.clone();
+    if !replace && old.url == cfg.url && old.username == cfg.username { cfg.password = old.password.clone(); }
+    st.store.settings.webdav = cfg.clone();
+    if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+      st.store.settings.webdav = old;
+      return Err(e);
+    }
+    Ok(cfg)
   }
 
   async fn build_backup_payload(&self) -> BackupPayload {
@@ -4123,6 +4159,7 @@ impl AppManager {
     content: String,
     target_members: Option<Vec<MemberKey>>,
     auto_channels: Option<Vec<String>>,
+    request_id: String,
   ) -> Result<ManagerSnapshot, String> {
     if content.is_empty() {
       return Err("发送内容不能为空".into());
@@ -4130,6 +4167,10 @@ impl AppManager {
     let (workflow_mode, jobs) = {
       let mut st = self.inner.lock().await;
       let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
+      if let Some(prev) = st.store.group_chats[g_idx].messages.iter().find(|m| m.id == request_id) {
+        if prev.role != "user" || prev.content != content { return Err("投递 ID 冲突".into()); }
+        return Ok(Self::make_snapshot_locked(&st));
+      }
       let g_clone = st.store.group_chats[g_idx].clone();
       let eligible = Self::eligible_members_locked(&st, &g_clone);
       if eligible.is_empty() {
@@ -4168,7 +4209,8 @@ impl AppManager {
       let ts = now_ms();
       let targets: Vec<MemberKey> = dispatch_list.iter().map(|(m, _)| m.key.clone()).collect();
       st.store.group_chats[g_idx].messages.push(GroupChatMessage {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: request_id,
+        delivery: Some("accepted".into()),
         role: "user".into(),
         sender: None,
         sender_name: "我".into(),
@@ -4195,6 +4237,7 @@ impl AppManager {
         let mid = uuid::Uuid::new_v4().to_string();
         st.store.group_chats[g_idx].messages.push(GroupChatMessage {
           id: mid.clone(),
+          delivery: None,
           role: "assistant".into(),
           sender: Some(m.key.clone()),
           sender_name: m.alias.clone(),
@@ -4209,9 +4252,14 @@ impl AppManager {
         });
         jobs.push((m, mid, auto_ch));
       }
+      // Acknowledge the queue only once the request ID is durable.
+      if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+        st.store.group_chats[g_idx].messages.truncate(g_clone.messages.len());
+        return Err(e);
+      }
       (g_clone.workflow_mode, jobs)
     };
-    let snap = self.persist_and_emit(app).await;
+    let snap = self.emit_snapshot(app).await;
 
     let mgr = Arc::clone(self);
     let app_c = app.clone();
@@ -4249,6 +4297,10 @@ impl AppManager {
         .iter()
         .position(|m| m.id == message_id && m.role == "assistant")
         .ok_or("未找到可重试消息")?;
+      let current = &st.store.group_chats[g_idx].messages[m_idx];
+      if current.delivery.as_deref() != Some("failed") || current.status == "queued" {
+        return Err("消息已受理或投递结果未确认，拒绝重复发送".into());
+      }
       let sender = st.store.group_chats[g_idx].messages[m_idx].sender.clone().ok_or("缺少发送者")?;
       let alias = st.store.group_chats[g_idx].messages[m_idx].sender_name.clone();
       let auto_ch = st.store.group_chats[g_idx].messages[m_idx].auto_routed_channel.clone();
@@ -4261,6 +4313,7 @@ impl AppManager {
       if user_content.is_empty() {
         return Err("缺少原始提问".into());
       }
+      st.store.group_chats[g_idx].messages[m_idx].delivery = None;
       st.store.group_chats[g_idx].messages[m_idx].status = "queued".into();
       st.store.group_chats[g_idx].messages[m_idx].content.clear();
       st.store.group_chats[g_idx].messages[m_idx].error = None;
@@ -4291,7 +4344,14 @@ impl AppManager {
       let mut st = self.inner.lock().await;
       if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
         if let Some(m) = g.messages.iter_mut().find(|m| m.id == msg_id) {
-          if let Some(s) = status { m.status = s.into(); }
+          if let Some(s) = status {
+            m.status = s.into();
+            match s {
+              "streaming" | "done" => m.delivery = Some("accepted".into()),
+              "error" | "needs_auth" if m.delivery.is_none() => m.delivery = Some("failed".into()),
+              _ => {}
+            }
+          }
           if let Some(c) = content { m.content = c; }
           if let Some(e) = error { m.error = e; }
         }
@@ -4383,6 +4443,8 @@ impl AppManager {
       let mut st = self.inner.lock().await;
       let g = st.store.group_chats.iter().find(|g| g.id == group_id)?.clone();
       let eligible = Self::eligible_members_locked(&st, &g);
+      let failed = g.messages.iter().find(|m| m.id == msg_id)?;
+      if failed.delivery.as_deref() != Some("failed") { return None; }
       let picked = Self::pick_auto_channel_locked(&st, &g, &ch, &eligible, &[member.key.clone()]).ok()?;
       st.last_assigned_ms.insert(picked.key.key_id(), now_ms());
       if let Some(gr) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
@@ -4390,6 +4452,7 @@ impl AppManager {
           m.sender = Some(picked.key.clone());
           m.sender_name = picked.alias.clone();
           m.status = "queued".into();
+          m.delivery = None;
           m.content.clear();
           m.error = None;
         }
@@ -4456,6 +4519,24 @@ impl AppManager {
     result
   }
 
+  async fn claim_delivery(&self, app: &AppHandle, gid: &str, mid: &str) -> Option<()> {
+    let mut st = self.inner.lock().await;
+    let m = st.store.group_chats.iter_mut().find(|g| g.id == gid)?.messages.iter_mut().find(|m| m.id == mid)?;
+    if m.delivery.is_some() { return None; }
+    m.delivery = Some("sending".into());
+    // Persist before the first irreversible action. Unknown outcomes stay locked.
+    if let Err(e) = save_store_atomic(&st.store, &st.store_path) {
+      let m = st.store.group_chats.iter_mut().find(|g| g.id == gid)?.messages.iter_mut().find(|m| m.id == mid)?;
+      m.delivery = Some("failed".into());
+      m.status = "error".into();
+      m.error = Some(e);
+      drop(st);
+      self.emit_snapshot(app).await;
+      return None;
+    }
+    Some(())
+  }
+
   #[allow(clippy::too_many_arguments)]
   async fn execute_member_turn_inner(
     self: &Arc<Self>,
@@ -4488,6 +4569,7 @@ impl AppManager {
         self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some("外部成员已被删除".into())), true).await;
         return None;
       };
+      self.claim_delivery(app, group_id, msg_id).await?;
       let res = if ext.kind == "openai_api" {
         execute_openai_api_turn(&ext, &prompts.system_prompt, &prompts.user_prompt, |_| {}).await
       } else {
@@ -4512,7 +4594,10 @@ impl AppManager {
         return None;
       }
     };
-    let Some(wv) = app.get_webview(&label) else { return None };
+    let Some(wv) = app.get_webview(&label) else {
+      self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some("账号页不可用".into())), true).await;
+      return None;
+    };
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     for _ in 0..40 {
       if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
@@ -4525,7 +4610,8 @@ impl AppManager {
     tokio::time::sleep(Duration::from_millis(380)).await;
     let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
     let adapter = resolve_adapter_for_host(&adapter_overrides, &host);
-    let job_id = format!("job_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    self.claim_delivery(app, group_id, msg_id).await?;
+    let job_id = format!("job_{msg_id}");
     let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, &prompts.combined_web_prompt);
 
     let mut send_obj = Value::Null;
@@ -4537,12 +4623,20 @@ impl AppManager {
         if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
           break;
         }
+      } else {
+        send_obj = Value::Null;
+        break; // Lost evaluation result: the page might already have submitted.
       }
       tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
     if send_obj.get("ok").and_then(|b| b.as_bool()) != Some(true) {
       let st = send_obj.get("status").and_then(|s| s.as_str()).unwrap_or("error");
+      if matches!(st, "no_composer" | "retry_soon" | "needs_auth" | "logged_out") {
+        let mut state = self.inner.lock().await;
+        let g = state.store.group_chats.iter_mut().find(|g| g.id == group_id)?;
+        g.messages.iter_mut().find(|m| m.id == msg_id)?.delivery = None;
+      }
       let final_st = if st == "needs_auth" || st == "logged_out" { "needs_auth" } else { "error" };
       let err = send_obj.get("error").and_then(|s| s.as_str()).unwrap_or("发送失败").to_string();
       self.update_msg(app, group_id, msg_id, Some(final_st), None, Some(Some(err)), true).await;
@@ -4552,7 +4646,7 @@ impl AppManager {
     {
       self.inner.lock().await.group_context_synced.insert(sync_key, fp);
     }
-    self.update_msg(app, group_id, msg_id, Some("streaming"), Some(String::new()), Some(None), false).await;
+    self.update_msg(app, group_id, msg_id, Some("streaming"), Some(String::new()), Some(None), true).await;
 
     let poll_js = muse_scripts::build_group_poll_js(&adapter, &job_id, &member.alias);
     let mut last_real = String::new();

@@ -649,6 +649,8 @@ function mergeSharedCapabilities(incoming: SharedCapabilityItem[]): number {
 let selectedGroupTargets: MemberKey[] = [];
 let selectedAutoChannels: MemberKind[] = [];
 let groupDraftInput = "";
+// Retain the logical request across an IPC failure, not across confirmed sends.
+const pendingGroupSends = new Map<string, string>();
 let syncPassphrase = "";
 
 const AVATAR_GRADIENTS = [
@@ -726,7 +728,6 @@ type ModalState =
       agentKind: ExternalAgentKind;
       name: string;
       baseUrl: string;
-      apiKey: string;
       model: string;
       command: string;
       args: string;
@@ -1700,7 +1701,7 @@ function renderGroupStage(): string {
                     : msg.status === "needs_auth"
                       ? "待授权"
                       : msg.status === "error"
-                        ? "失败"
+                        ? msg.delivery === "accepted" ? "已提交，回复异常" : msg.delivery === "sending" ? "投递结果未知，请核对" : "失败"
                         : "";
             return `
               <div class="msg-card ${msg.role}">
@@ -1717,7 +1718,7 @@ function renderGroupStage(): string {
                     ? `<div class="msg-foot">
                         ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} 沉淀上下文</button>` : ""}
                         ${
-                          msg.status === "error" || msg.status === "needs_auth"
+                          msg.delivery === "failed"
                             ? `<button class="btn xs" data-retry-msg="${esc(msg.id)}">${ICO.refresh} 重试</button>`
                             : ""
                         }
@@ -2200,7 +2201,7 @@ function renderSyncStage(): string {
               </div>
               <div class="field" style="flex:1">
                 <label>应用密码</label>
-                <input id="wd-pass" class="input" type="password" value="${esc(wd.password)}" />
+                <label><input id="wd-pass" type="checkbox" /> 在 Windows 安全窗口输入或更换密码（同地址和用户默认保留）</label>
               </div>
               <div class="field" style="flex:1">
                 <label>同步文件名</label>
@@ -2760,7 +2761,7 @@ function renderModal(): string {
                 </div>
                 <div class="field" style="flex:1">
                   <label>API Key</label>
-                  <input id="m-ext-key" class="input" type="password" value="${esc(modal.apiKey)}" placeholder="sk-..." />
+                  <label><input id="m-ext-key" type="checkbox" ${modal.editingId ? "" : "checked"} /> 在 Windows 密码栏输入或更换 Key（同地址默认保留）</label>
                 </div>
               </div>
             `
@@ -3879,7 +3880,7 @@ function bindEvents(): void {
     const agent = snapshot?.externalAgents.find(e=>e.id===id);
     void openModal({kind:"external_agents", manage, editingId:agent?.id ?? null,
       agentKind:agent?.kind ?? "openai_api", name:agent?.name ?? "",
-      baseUrl:agent?.baseUrl ?? "https://api.openai.com/v1", apiKey:agent?.apiKey ?? "",
+      baseUrl:agent?.baseUrl ?? "https://api.openai.com/v1",
       model:agent?.model ?? "gpt-4o", command:agent?.command ?? "claude",
       args:agent?.args?.join(" ") ?? "-p", workdir:agent?.workdir ?? ""});
   }
@@ -4024,15 +4025,29 @@ function bindEvents(): void {
     const text = groupIsolateMemory
       ? wrapGroupMemoryIsolationPrompt(rawText, resolveLang(languagePref))
       : rawText;
+    const payload = {
+      groupId: g.id,
+      content: text,
+      targetMembers: selectedGroupTargets.length ? selectedGroupTargets : undefined,
+      autoChannels: selectedAutoChannels.length ? selectedAutoChannels : undefined,
+    };
+    const key = JSON.stringify(payload);
+    const requestId = pendingGroupSends.get(key) ?? crypto.randomUUID();
+    pendingGroupSends.set(key, requestId);
     groupDraftInput = "";
-    void runAction(() =>
-      api.sendGroupMessage({
-        groupId: g.id,
-        content: text,
-        targetMembers: selectedGroupTargets.length > 0 ? selectedGroupTargets : undefined,
-        autoChannels: selectedAutoChannels.length > 0 ? selectedAutoChannels : undefined,
-      })
-    );
+    void runAction(async () => {
+      try {
+        const result = await api.sendGroupMessage({ ...payload, requestId });
+        pendingGroupSends.delete(key);
+        return result;
+      } catch (err) {
+        if (!groupDraftInput && getActiveGroup()?.id === g.id) {
+          groupDraftInput = rawText;
+          render();
+        }
+        throw err;
+      }
+    });
   });
 
   document.querySelectorAll<HTMLElement>("[data-pin-msg]").forEach((el) => {
@@ -4393,7 +4408,7 @@ function bindEvents(): void {
   const readWebDavForm = () => ({
     url: (document.getElementById("wd-url") as HTMLInputElement)?.value || "",
     username: (document.getElementById("wd-user") as HTMLInputElement)?.value || "",
-    password: (document.getElementById("wd-pass") as HTMLInputElement)?.value || "",
+    replacePassword: !!(document.getElementById("wd-pass") as HTMLInputElement)?.checked,
     filename: (document.getElementById("wd-file") as HTMLInputElement)?.value || "muse-switcher-sync.musebackup",
   });
 
@@ -4623,7 +4638,6 @@ function bindEvents(): void {
           agentKind: agent.kind,
           name: agent.name,
           baseUrl: agent.baseUrl || "",
-          apiKey: agent.apiKey || "",
           model: agent.model || "",
           command: agent.command || "",
           args: (agent.args || []).join(" "),
@@ -4652,7 +4666,7 @@ function bindEvents(): void {
       const name = (document.getElementById("m-ext-name") as HTMLInputElement)?.value || "";
       const baseUrl = (document.getElementById("m-ext-url") as HTMLInputElement)?.value || "";
       const model = (document.getElementById("m-ext-model") as HTMLInputElement)?.value || "";
-      const apiKey = (document.getElementById("m-ext-key") as HTMLInputElement)?.value || "";
+      const replaceKey = !!(document.getElementById("m-ext-key") as HTMLInputElement)?.checked;
       const command = (document.getElementById("m-ext-cmd") as HTMLInputElement)?.value || "";
       const argsRaw = (document.getElementById("m-ext-args") as HTMLInputElement)?.value || "";
       const workdir = (document.getElementById("m-ext-workdir") as HTMLInputElement)?.value || "";
@@ -4664,7 +4678,7 @@ function bindEvents(): void {
           kind: m.agentKind,
           name,
           baseUrl: baseUrl.trim(),
-          apiKey,
+          replaceKey,
           model,
           command,
           args: argsRaw.split(/\s+/).filter(Boolean),

@@ -1,3 +1,4 @@
+mod vault;
 mod nas_search;
 mod four_way;
 mod crypto_backup;

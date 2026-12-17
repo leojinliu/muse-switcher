@@ -45,10 +45,10 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
     <div class="panel-card-head">四方桥 · Windows 本机加密</div>
     <div class="field"><label>桥地址（仅 HTTPS）</label><input class="input" type="url" value="https://bridge.nobaddays.eu.cc"></div>
     <div class="field"><label>成员 ID</label><select class="input"></select></div>
-    <div class="field"><label>成员 Key（保存时须重新输入）</label><input class="input" type="password" autocomplete="off" spellcheck="false"></div>
+    <div class="field"><label>保存时在 Windows 安全窗口的密码栏输入成员 Key</label></div>
     <div class="workflow-bar"><button class="btn primary">保存并连接</button><button class="btn">断开并移除密钥</button><span></span></div>
     <p class="hint-text">请核对地址与身份。增量同步历史，不确认其他客户端的未读。历史仅保存在当前 Windows 用户下。</p>`;
-  const [url, key] = settings.querySelectorAll("input");
+  const [url] = settings.querySelectorAll("input");
   const member = settings.querySelector("select")!;
   for (const id of members) member.add(new Option(id,id));
   const [save, disable] = settings.querySelectorAll("button");
@@ -164,7 +164,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
     attach.disabled=!profile;
     feed.replaceChildren();
     active = Boolean(profile) && storedView() === 'bridge';
-    draft.value = error.textContent = key.value = "";
+    draft.value = error.textContent = "";
     send.disabled = draft.disabled = disable.disabled = !profile;
     notice.textContent = "未连接";
     if (profile) {
@@ -182,20 +182,25 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
     save.disabled = disable.disabled = true;
     try {
       configure(remove ? await invoke<null>("fourWayDisable") : await invoke<Config>("fourWaySave", {
-        member: member.value, url: url.value.trim(), key: key.value.trim(),
+        member: member.value, url: url.value.trim(),
       }));
     } catch { notice.textContent = "保存失败，请检查地址、Key 和本地存储"; }
-    finally { key.value = ""; save.disabled = false; disable.disabled = !profile; }
+    finally { save.disabled = false; disable.disabled = !profile; }
   }
   save.onclick = () => void change(false);
   disable.onclick = () => void change(true);
+  let pending: { revision: string; to: string; text: string; requestId: string } | undefined;
   send.onclick = async () => {
     const c = profile;
-    if (!c || !draft.value.trim()) return;
+    if (!c || send.disabled || !draft.value.trim()) return;
     send.disabled = draft.disabled = true;
     error.textContent = "";
     try {
-      await invoke("fourWaySend", { revision: c.revision, to: target.value, text: draft.value });
+      if (!pending || pending.revision !== c.revision || pending.to !== target.value || pending.text !== draft.value) {
+        pending = { revision: c.revision, to: target.value, text: draft.value, requestId: crypto.randomUUID() };
+      }
+      await invoke("fourWaySend", pending);
+      pending = undefined;
       if (profile !== c) return;
       draft.value = "";
       try {
@@ -222,7 +227,6 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
         slot.append(chat); feed.scrollTop = feed.scrollHeight; }
       const panel = document.getElementById("bridge-settings");
       if (panel) panel.replaceWith(settings);
-      else key.value = "";
     },
     editing() { return settings.contains(document.activeElement) || chat.contains(document.activeElement); },
   };

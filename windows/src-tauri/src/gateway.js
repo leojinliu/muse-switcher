@@ -198,17 +198,64 @@
     const inbound=await cipher(await derive(empty)), outbound=await cipher(chain);
     return {send:async data=>socket.send(await outbound('encrypt',data)),read:async()=>await inbound('decrypt',await receive())};
   }
+  // Existing calls only. Method names/verbs: qybaihe/botark
+  // docs/museai/PROTOCOL_FULL.md (MIT; see docs/BotArk-LICENSE.txt).
+  function protocolMethod(verb,path,body,proxySlug) {
+    check(typeof path==='string' && path.length<=2048 && !/[\s\\#\x00-\x1f\x7f]/.test(path));
+    const route=path.split('?')[0];
+    check(!/(?:^|\/)\.{1,2}(?:\/|$)|%(?:00|2e|2f|5c|25|0a|0d)/i.test(route));
+    if(proxySlug!==undefined) {
+      check(/^[\w-]{1,128}$/.test(proxySlug) && /^(GET|POST|PUT|PATCH|DELETE)$/.test(verb));
+      check(body==null || (typeof body==='string' && bytes(body).length<=262144 && (verb!=='GET'||!body)));
+      const cvm='/spaces/cvm/'+proxySlug;
+      if(route===cvm || route.startsWith(cvm+'/')) {
+        if(verb==='GET') return route===cvm+'/'?'spaces.cvm.render':'spaces.cvm.get';
+        if(verb==='POST') return 'spaces.cvm.post';
+      } else {
+        check(['/api/spaces/','/api/artifacts/'+proxySlug+'/','/artifacts/'+proxySlug+'/',
+          '/spaces/'+proxySlug+'/','/spaces/v2/'+proxySlug+'/','/assets/'].some(prefix=>route.startsWith(prefix)));
+      }
+      if(verb==='POST' && route==='/spaces/v2/'+proxySlug+'/save') return 'spaces.save';
+      return 'local.spaceProxy'; // application assets/actions, not catalog RPCs
+    }
+    if(verb==='POST' && path==='/fs/list') {
+      check(body && Object.keys(body).length===1 && ['','/','home','workspace'].includes(body.path));
+      return 'fs.list';
+    }
+    if(verb==='POST' && path==='/chat/subscribe') {
+      check(JSON.stringify(body)==='{"capabilities":["chat_cancel","delta_stream"]}');
+      return 'chat.subscribe';
+    }
+    check(verb==='GET' && body==null);
+    const methods=[
+      ['spaces.list',/^\/spaces\/v2$/], ['tasks.list',/^\/tasks$/],
+      ['sessions.list',/^\/api\/session\/list(?:\?limit=(50|200))?$/],
+      ['chat.history',/^\/chat\/history\?session_id=[\w-]{1,128}&limit=60$/],
+      ['fs.raw',/^\/fs\/raw\/(?:home\/|workspace\/)?(?:spaces|scheduled_tasks|tasks|cron)\.json$/],
+      ['spaces.export_html',/^\/spaces\/[\w-]{1,128}\/export\.html$/],
+      ['spaces.cvm.render',/^\/spaces\/cvm\/[\w-]{1,128}\/$/],
+      ['local.spaceV2Shell',/^\/spaces\/v2\/[\w-]{1,128}\/$/],
+      ['email.mailbox.get',/^\/api\/email\/mailbox$/],
+      ['email.threads.list',/^\/api\/email\/threads$/],
+      ['email.threads.get',/^\/api\/email\/threads\/[\w-]{1,128}$/],
+    ];
+    const match=methods.find(([,pattern])=>pattern.test(path));
+    check(match);
+    return match[0];
+  }
   function client(channel) {
     let stream=0;
     return async function request(path,body,opts={}) {
-      result.stage=path.split('?')[0];
+      const verb=opts.method??(body?'POST':'GET');
+      result.stage=protocolMethod(verb,path,body,opts.proxySlug);
+      if(result.stage==='spaces.export_html') result.stage+=' export.html';
       await pause(550);
       const id=++stream;
       const header=(k,v)=>field(3,join(field(1,k),field(2,v)));
       const uuid=()=>{const b=crypto.getRandomValues(new Uint8Array(16));b[6]=64|(b[6]&15);b[8]=128|(b[8]&63);const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);};
       const heads=opts.cli?header('x-request-id',uuid()):join(header('x-app-id',app),header('accept-encoding','identity'),opts.accept?header('accept',opts.accept):empty);
       const payload = body==null ? '' : typeof body==='string' ? body : JSON.stringify(body);
-      const http=join(field(1,opts.method||(body?'POST':'GET')),field(2,path),heads,
+      const http=join(field(1,verb),field(2,path),heads,
         payload?join(header('content-type',opts.contentType||'application/json'),field(4,payload)):empty,field(5,1));
       const envelope=join(field(1,0),field(2,join(field(1,id),field(2,http))));
       await channel.send(join(field(1,crypto.getRandomValues(new Uint32Array(1))[0]),field(2,0),field(3,1),field(4,envelope)));
@@ -236,7 +283,7 @@
           check(Number.isInteger(status) && status>=100 && status<600);
           if(status!==200) { result.stage+=' HTTP '+status; result.notes.push(result.stage);
             if(opts.wantText) return {status,text:new TextDecoder('utf-8',{fatal:false}).decode(join(...parts)).slice(0,2*1024*1024)};
-            if(opts.wantError) return {status,errorBody:new TextDecoder('utf-8',{fatal:false}).decode(join(...parts)).slice(0,300)};
+            if(opts.wantError) return {status,errorBody:'请求失败'};
             return null; }
           const all=join(...parts);
           if(opts.wantText) return {status,text:new TextDecoder('utf-8',{fatal:false}).decode(all)};
@@ -306,7 +353,7 @@
       const hits=entries.filter(e=>typeof e?.name==='string' && /^(spaces|scheduled_tasks|tasks|cron)(\.json)?$/.test(e.name));
       result.notes.push(path+':'+entries.length+' 匹配 '+(hits.map(e=>e.name).slice(0,6).join(',')||'0'));
       for(const {name} of hits) {
-        const file=path+'/'+name;
+        const file=path && path!=='/' ? path+'/'+name : name;
         if(!name.endsWith('.json')) {
           if(folders.length<4 && !path.includes('/')) folders.push(file);
           continue;
@@ -342,7 +389,7 @@
           result.notes.push(path+' OK '+raw.length+'B');
           return;
         }
-        result.notes.push(path+' 非HTML '+raw.length+'B: '+html.replace(/\s+/g,' ').slice(0,120));
+        result.notes.push(path+' 非HTML '+raw.length+'B');
         continue;
       }
       result.notes.push(path+' HTTP '+(raw?.status??'?')+': '+
@@ -354,17 +401,9 @@
   // Space data channel: only this Space's cvm/api routes may be proxied.
   async function proxySpace(get) {
     const slug=String(proxyReq.slug||''), path=String(proxyReq.path||'');
-    const method=/^(GET|POST|PUT|PATCH|DELETE)$/.test(proxyReq.method||'')?proxyReq.method:'GET';
-    check(/^[\w-]{1,128}$/.test(slug));
-    check(path.startsWith('/spaces/cvm/'+slug+'/') || path===('/spaces/cvm/'+slug) ||
-          path.startsWith('/api/spaces/') || path.startsWith('/api/artifacts/'+slug+'/') ||
-          path.startsWith('/artifacts/'+slug+'/') ||
-          path.startsWith('/spaces/'+slug+'/') || path.startsWith('/spaces/v2/'+slug+'/') ||
-          path.startsWith('/assets/'));
-    check(!path.includes('..') && path.length<=2048);
-    const body = typeof proxyReq.body==='string' && proxyReq.body.length<=262144 ? proxyReq.body : null;
-    const r=await get(path, method==='GET'?null:body, {method,cli:true,wantText:true,raw:true,
-      contentType:typeof proxyReq.contentType==='string'?proxyReq.contentType.slice(0,80):'application/json'});
+    const {method,body,contentType}=proxyReq;
+    check(typeof contentType==='string' && /^[\x20-\x7e]{1,80}$/.test(contentType));
+    const r=await get(path,body,{method,proxySlug:slug,cli:true,wantText:true,raw:true,contentType});
     check(r && Number.isInteger(r.status));
     result.status=r.status; result.text=String(r.text||'').slice(0,2*1024*1024);
     result.stage='spaceProxy 完成';
@@ -451,7 +490,9 @@
   async function subscribeEvents(channel) {
     const id=1;
     const header=(k,v)=>field(3,join(field(1,k),field(2,v)));
-    const payload=JSON.stringify({capabilities:['chat_cancel','delta_stream']});
+    const sub={capabilities:['chat_cancel','delta_stream']};
+    result.stage=protocolMethod('POST','/chat/subscribe',sub);
+    const payload=JSON.stringify(sub);
     const http=join(field(1,'POST'),field(2,'/chat/subscribe'),header('x-app-id',app),
       header('accept-encoding','identity'),header('content-type','application/json'),
       field(4,payload),field(5,1));

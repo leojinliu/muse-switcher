@@ -9,7 +9,7 @@ type Result<T> = std::result::Result<T, String>;
 const STORAGE: &str = "四方桥本地存储失败";
 const MEMBERS: &[&str] = &["leo", "xiaomitou", "xiaoxiaomitou", "mitouzi", "mimi", "adada"];
 
-fn dpapi(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn dpapi(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
   let input = CRYPT_INTEGER_BLOB {
     cbData: data.len().try_into().map_err(|_| STORAGE)?,
     pbData: data.as_ptr() as *mut u8,
@@ -34,8 +34,18 @@ fn decode(data: Vec<u8>) -> Result<Value> {
 }
 
 fn open(path: &Path) -> Result<Connection> {
+  if !path.try_exists().map_err(|_| STORAGE)? {
+    match std::fs::File::create_new(path) {
+      Ok(_) => (),
+      Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+      Err(_) => return Err(STORAGE.into()),
+    }
+  }
+  crate::vault::protect(path)?;
   let db = Connection::open(path).map_err(|_| STORAGE)?;
   db.execute_batch("PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS deliveries (scope TEXT, rid TEXT, digest BLOB NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('sending','accepted','failed')), PRIMARY KEY(scope,rid));
     CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY, data BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS cursors (scope TEXT PRIMARY KEY, mid TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS messages (scope TEXT, mid TEXT, data BLOB NOT NULL, UNIQUE(scope,mid));")
@@ -86,7 +96,8 @@ fn history(path: &Path, scope: &str, after: i64) -> Result<Value> {
   let mut cursor = after;
   while let Some(row) = rows.next().map_err(|_| STORAGE)? {
     cursor = row.get(0).map_err(|_| STORAGE)?;
-    messages.push(decode(row.get(1).map_err(|_| STORAGE)?)?);
+    let m = decode(row.get(1).map_err(|_| STORAGE)?)?;
+    messages.push(json!({"id":m["id"],"from":m["from"],"to":m["to"],"text":m["text"],"ts":m["ts"]}));
   }
   Ok(json!({"messages":messages, "cursor":cursor}))
 }
@@ -97,10 +108,10 @@ pub async fn dispatch(dir: PathBuf, method: &str, arg: &Value) -> Result<Value> 
   if method == "fourWaySave" {
     let url = url::Url::parse(field(arg,"url")?).map_err(|_| "地址无效")?;
     let member = field(arg,"member")?;
-    let key = field(arg,"key")?;
+    let key = crate::vault::prompt("Muse Space Bridge Key")?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
       || url.query().is_some() || url.fragment().is_some() || !MEMBERS.contains(&member)
-      || !key.bytes().all(|b| b.is_ascii_graphic()) { return Err("请检查 HTTPS 地址、成员和 Key".into()); }
+      || key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) { return Err("请检查 HTTPS 地址、成员和 Key".into()); }
     let c = json!({"url":url.as_str().trim_end_matches('/'),"member":member,"key":key,"revision":uuid::Uuid::new_v4().to_string()});
     let bytes = dpapi(c.to_string().as_bytes(),true)?;
     open(&path)?.execute("INSERT OR REPLACE INTO config VALUES (1,?)", [bytes]).map_err(|_| STORAGE)?;
@@ -140,8 +151,35 @@ pub async fn dispatch(dir: PathBuf, method: &str, arg: &Value) -> Result<Value> 
         return Err("收件人无效或超过 4000 字".into());
       }
       let m = json!({"from":member,"to":to,"text":text});
-      let res = request(http.post(format!("{url}/v1/send")).json(&m),key).await?;
-      if res["ok"] != true { return Err("发送未确认".into()); }
+      use sha2::{Digest, Sha256};
+      let rid = uuid::Uuid::parse_str(field(arg,"requestId")?).map_err(|_| "投递 ID 无效")?.to_string();
+      let digest = Sha256::digest(m.to_string().as_bytes()).to_vec();
+      // Atomic claim across concurrent IPC requests and process restarts.
+      {
+        let db = open(&path)?;
+        if db.execute("INSERT INTO deliveries VALUES (?,?,?,'sending') ON CONFLICT(scope,rid)
+          DO UPDATE SET state='sending' WHERE state='failed' AND digest=excluded.digest",
+          params![scope,rid,digest]).map_err(|_| STORAGE)? == 0 {
+          let accepted: bool = db.query_row("SELECT state='accepted' AND digest=? FROM deliveries WHERE scope=? AND rid=?",
+            params![digest,scope,rid], |r| r.get(0)).map_err(|_| STORAGE)?;
+          return if accepted { Ok(Value::Null) } else { Err("投递中、结果未知或 ID 冲突，请先核对历史".into()) };
+        }
+      }
+      let response = http.post(format!("{url}/v1/send")).bearer_auth(key).header("Idempotency-Key", &rid)
+        .json(&m).send().await;
+      let state = match response {
+        Err(e) if e.is_connect() || e.is_builder() => "failed",
+        Ok(r) if matches!(r.status().as_u16(), 400 | 401 | 403 | 413 | 422 | 429) => "failed",
+        Ok(r) if r.status().is_success() => {
+          let v = r.json::<Value>().await.map_err(|_| "投递未确认，请先核对历史")?;
+          if v["ok"] != true { return Err("投递未确认，请先核对历史".into()); }
+          "accepted"
+        }
+        _ => return Err("投递未确认，请先核对历史".into()),
+      };
+      open(&path)?.execute("UPDATE deliveries SET state=? WHERE scope=? AND rid=? AND state='sending'",
+        params![state,scope,rid]).map_err(|_| STORAGE)?;
+      if state == "failed" { return Err("发送失败，可重试".into()); }
     }
     "fourWayPoll" => {
       // Serialize incremental pulls, including those triggered immediately after a send.

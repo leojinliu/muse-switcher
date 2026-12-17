@@ -7,10 +7,11 @@ import type {
   PluginRecord,
   SiteAdapterConfig,
   SkillRecord,
-  WebDavConfig,
+  WebDavConfig as WebDavPublicConfig,
   WebDavPushResult,
   WebDavTestResult,
 } from "./types";
+type WebDavConfig = WebDavPublicConfig & { password: string };
 
 export interface EncryptedBackupEnvelope {
   format: "muse-switcher-backup-v1";

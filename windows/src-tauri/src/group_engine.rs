@@ -263,6 +263,7 @@ where
     .unwrap_or("https://api.openai.com/v1")
     .trim()
     .trim_end_matches('/');
+  crate::vault::validate_endpoint(base)?;
   let endpoint = if base.ends_with("/chat/completions") {
     base.to_string()
   } else {
@@ -284,6 +285,7 @@ where
     "stream": true
   });
   let client = reqwest::Client::builder()
+    .redirect(reqwest::redirect::Policy::none())
     .timeout(Duration::from_secs(120))
     .build()
     .map_err(|e| e.to_string())?;
@@ -293,14 +295,10 @@ where
       req = req.bearer_auth(key.trim());
     }
   }
-  let resp = req.send().await.map_err(|e| format!("API 请求失败：{e}"))?;
+  let resp = req.send().await.map_err(|_| "API 请求失败，投递未确认")?;
   if !resp.status().is_success() {
     let code = resp.status().as_u16();
-    let txt = resp.text().await.unwrap_or_default();
-    return Err(format!(
-      "API 返回 HTTP {code}：{}",
-      txt.chars().take(180).collect::<String>()
-    ));
+    return Err(format!("API 返回 HTTP {code}"));
   }
 
   let mut full = String::new();
@@ -331,6 +329,9 @@ where
   }
   if full.trim().is_empty() {
     return Err("API 未返回有效文本内容".into());
+  }
+  if let Some(key) = agent.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    full = full.replace(key, "[已隐藏]");
   }
   Ok(full)
 }
@@ -396,6 +397,7 @@ pub async fn execute_plugin_webhook(
     return Err("Webhook 仅允许 HTTPS 或本机回环地址".into());
   }
   let client = reqwest::Client::builder()
+    .redirect(reqwest::redirect::Policy::none())
     .timeout(Duration::from_secs(20))
     .build()
     .map_err(|e| e.to_string())?;
@@ -416,7 +418,7 @@ pub async fn execute_plugin_webhook(
       .header("Content-Type", "application/json")
       .body(rendered);
   }
-  let resp = req.send().await.map_err(|e| format!("Webhook 请求失败：{e}"))?;
+  let resp = req.send().await.map_err(|_| "Webhook 请求失败")?;
   let txt = resp.text().await.unwrap_or_default();
   Ok(txt)
 }

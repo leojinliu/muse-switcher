@@ -107,6 +107,7 @@ export interface MuseDesktopApi {
   ) => Promise<ManagerSnapshot>;
   startGroupNewTopic: (groupId: string, keepSharedContext: boolean) => Promise<ManagerSnapshot>;
   sendGroupMessage: (payload: {
+    requestId: string;
     groupId: string;
     content: string;
     targetMembers?: MemberKey[];
@@ -119,7 +120,7 @@ export interface MuseDesktopApi {
     kind: ExternalAgentKind;
     name: string;
     baseUrl?: string;
-    apiKey?: string;
+    replaceKey?: boolean;
     model?: string;
     command?: string;
     args?: string[];

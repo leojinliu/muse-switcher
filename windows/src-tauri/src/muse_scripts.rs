@@ -1443,16 +1443,6 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
             if (adapter.preferEnterSubmit && attempt === 0) {
               submitClicked = true;
               dispatchEnter();
-              setTimeout(() => {
-                try {
-                  const curBlocks = collectBaseline().texts;
-                  const rem = (composer.value || composer.innerText || '').trim();
-                  if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
-                    const sb = findSendBtn(true);
-                    if (sb) sb.click();
-                  }
-                } catch (_) {}
-              }, 450);
               return;
             }
             const sendBtn = findSendBtn(attempt >= 4);
@@ -1460,15 +1450,6 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
               submitClicked = true;
               composer.focus();
               sendBtn.click();
-              setTimeout(() => {
-                try {
-                  const curBlocks = collectBaseline().texts;
-                  const rem = (composer.value || composer.innerText || '').trim();
-                  if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
-                    dispatchEnter();
-                  }
-                } catch (_) {}
-              }, 450);
               return;
             }
             if (attempt < 20) { setTimeout(() => trySubmit(attempt + 1), 80); return; }

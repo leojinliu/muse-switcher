@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -107,6 +106,8 @@ pub struct GroupMemberRole {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupChatMessage {
+  #[serde(default)]
+  pub delivery: Option<String>,
   pub id: String,
   pub role: String,
   pub sender: Option<MemberKey>,
@@ -171,6 +172,7 @@ pub struct ExternalAgentRecord {
   #[serde(default = "now_ms")]
   pub created_at_ms: i64,
   pub base_url: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub api_key: Option<String>,
   pub model: Option<String>,
   pub command: Option<String>,
@@ -322,6 +324,7 @@ pub struct WebDavConfig {
   #[serde(default)]
   pub username: String,
   #[serde(default)]
+  #[serde(skip_serializing_if = "String::is_empty")]
   pub password: String,
   #[serde(default = "default_dav_file")]
   pub filename: String,
@@ -1063,16 +1066,12 @@ pub fn create_default_store() -> MuseStoreFile {
 }
 
 pub fn load_store_with_dirty(path: &Path) -> (MuseStoreFile, bool) {
-  if !path.exists() {
+  if !path.try_exists().expect("无法检查主配置") {
     return (create_default_store(), true);
   }
-  let Ok(raw) = fs::read_to_string(path) else {
-    return (create_default_store(), false);
-  };
-  let Ok(mut parsed) = serde_json::from_str::<MuseStoreFile>(&raw) else {
-    return (create_default_store(), false);
-  };
-  let mut dirty = false;
+  // A locked or corrupt vault must never be replaced with a fresh store.
+  let (raw, mut dirty) = crate::vault::read(path).expect("无法打开用户保险箱");
+  let mut parsed: MuseStoreFile = serde_json::from_slice(&raw).unwrap_or_else(|_| panic!("主配置损坏"));
   if !parsed.accounts.is_empty() {
     if !parsed.accounts_seeded {
       parsed.accounts_seeded = true;
@@ -1102,18 +1101,7 @@ pub fn load_store_with_dirty(path: &Path) -> (MuseStoreFile, bool) {
   (parsed, dirty)
 }
 
-pub fn save_store_atomic(store: &MuseStoreFile, path: &Path) {
-  if let Some(dir) = path.parent() {
-    let _ = fs::create_dir_all(dir);
-  }
-  let Ok(json) = serde_json::to_string_pretty(store) else {
-    return;
-  };
-  let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-  if fs::write(&tmp, json).is_ok() {
-    if fs::rename(&tmp, path).is_err() {
-      let _ = fs::copy(&tmp, path);
-      let _ = fs::remove_file(&tmp);
-    }
-  }
+pub fn save_store_atomic(store: &MuseStoreFile, path: &Path) -> Result<(), String> {
+  let data = serde_json::to_vec(store).map_err(|_| "主配置编码失败")?;
+  crate::vault::write(path, &data)
 }
