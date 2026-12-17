@@ -51,3 +51,19 @@ test('spaces dedupe merges DOM icon row with protocol slug/path row',()=>{
   assert.equal(out[0].icon,'https://muse.ai/icon.png');
   assert.equal(out[2].accountId,'b');
 });
+
+import { formatSchedule } from '../shared/board-fields';
+test('formatSchedule maps known schedule tokens and passes unknown formats through',()=>{
+  assert.equal(formatSchedule('interval@2h'),'Every 2h');
+  assert.equal(formatSchedule('interval@5m'),'Every 5m');
+  assert.equal(formatSchedule('interval@30s'),'Every 30s');
+  assert.equal(formatSchedule('daily@00:00:00'),'Daily 00:00');
+  assert.equal(formatSchedule('daily@07:30'),'Daily 07:30');
+  assert.equal(formatSchedule('weekly@Sun-21:00:00'),'Weekly Sun 21:00');
+  assert.equal(formatSchedule('weekly@Sun 21:00'),'Weekly Sun 21:00');
+  assert.equal(formatSchedule('runonce@2027-01-16T09:00:00'),'Once 2027-01-16 09:00');
+  assert.equal(formatSchedule('monthly@15-09:00:00'),'Monthly 15 09:00');
+  assert.equal(formatSchedule('0 8 * * 1'),'0 8 * * 1');
+  assert.equal(formatSchedule('Every weekday'),'Every weekday');
+  assert.equal(formatSchedule(''),'');
+});
