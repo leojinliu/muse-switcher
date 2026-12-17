@@ -54,6 +54,17 @@ function spaceShim(slug:string) {
     try{ const NativeURL=window.URL; const cvmBase='https://muse.ai/spaces/cvm/'+slug+'/';
       class ShimURL extends NativeURL{ constructor(u,b){ try{ super(u,b); }catch{ super(u,cvmBase); } } }
       window.URL=ShimURL; globalThis.URL=ShimURL; }catch{}
+    // Bundle announces bundle:ready to its official parent origin
+    // (muse.ai); in srcdoc that targetOrigin never matches our
+    // parent, so the message is dropped by the browser. Forward any
+    // parent.postMessage through a fake parent with '*' instead.
+    let tunnelSeen=false;
+    try{ const realParent=window.parent;
+      window.addEventListener('message',e=>{ if(e.data&&e.data.type==='bundle:init-port') tunnelSeen=true; });
+      const fakeParent={postMessage:(msg,_origin,transfer)=>{
+        try{ realParent.postMessage(msg,'*',transfer||[]); }catch{ try{ realParent.postMessage(msg,'*'); }catch{} } }};
+      Object.defineProperty(window,'parent',{value:fakeParent,configurable:true});
+    }catch{}
     const mem={}; const store={getItem:k=>k in mem?mem[k]:null,setItem:(k,v)=>{mem[k]=String(v)},
       removeItem:k=>{delete mem[k]},clear:()=>{for(const k in mem)delete mem[k]},
       key:i=>Object.keys(mem)[i]??null,get length(){return Object.keys(mem).length}};
@@ -183,7 +194,7 @@ function spaceShim(slug:string) {
       const clone=document.body?document.body.cloneNode(true):null;
       clone?.querySelectorAll('script,style,#__space_err').forEach(n=>n.remove());
       const t=(clone?.textContent||'').trim();
-      if(rootKids===0||t.length<2) showErr('Space 未渲染（root 子节点 '+rootKids+'，可见正文 '+t.length+' 字，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；')+'。':'')+(lastReq?'最后数据请求：'+lastReq+'。':'无数据请求发出。')+'请截图此框。');
+      if(rootKids===0||t.length<2) showErr('Space 未渲染（root 子节点 '+rootKids+'，可见正文 '+t.length+' 字，tunnel '+(tunnelSeen?'已接':'未接')+'，标题「'+document.title+'」）。'+(window.__spaceAssetFails?.length?'子资源失败：'+window.__spaceAssetFails.join('；')+'。':'')+(lastReq?'最后数据请求：'+lastReq+'。':'无数据请求发出。')+'请截图此框。');
     }catch{} },6000);
   })();</`+`script>`;
 }
@@ -315,7 +326,10 @@ window.addEventListener('message', async (e:MessageEvent) => {
   if (d && d.type === 'bundle:ready') {
     if (modal?.kind !== 'space_view') return;
     const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
-    if (!frame?.contentWindow || e.source !== frame.contentWindow) return;
+    // Sandboxed srcdoc source identity differs in WebView2 (same reason
+    // the link handler accepts while a space_view modal is open); a
+    // strict e.source check silently dropped every bundle:ready.
+    if (!frame?.contentWindow) return;
     const slug = modal.slug, accId = (modal as any).accountId;
     const channel = new MessageChannel();
     channel.port1.onmessage = async (pe:MessageEvent) => {
@@ -349,7 +363,7 @@ window.addEventListener('message', async (e:MessageEvent) => {
   }
   if (!d || d.__spaceProxy !== true) return;
   const frame = document.querySelector<HTMLIFrameElement>('.space-frame');
-  if (!frame || e.source !== frame.contentWindow) return;
+  if (!frame?.contentWindow) return;
   const reply = (status:number,text:string) =>
     frame.contentWindow?.postMessage({__spaceProxyReply:true,id:d.id,status,text},'*');
   try {
@@ -427,16 +441,23 @@ async function drainNotify() {
   }
   setTimeout(drainNotify,2000);
 }
-// New-mail watch: gateway mailbox poll once a minute per warm account,
+// New-mail watch: gateway mailbox poll every 10 minutes per warm account
 // sequential. Silent baseline first; a thread key never seen before
 // raises the card badge + Windows notice.
+// Mailbox cache: panel opens on last known threads instantly, refresh
+// in background; no empty-shell flash, no 4s gateway wait.
+const mailCacheKey=(id:string)=>'mailbox.v1:'+id;
+function readMailCache(id:string){ try{ const r=JSON.parse(localStorage.getItem(mailCacheKey(id))||'null');
+  return r&&Array.isArray(r.threads)?r:null; }catch{ return null; } }
+function writeMailCache(id:string,box:{address:string;threads:unknown[]}){ try{
+  localStorage.setItem(mailCacheKey(id),JSON.stringify({address:box.address,threads:box.threads.slice(0,50)})); }catch{} }
 const mailBaseline = new Map<string,Set<string>>();
 async function checkMail() {
   const state = snapshot;
   if (state) for (const a of state.accounts) {
     if (!state.warmAccountIds.includes(a.id) || a.authState==='logged_out') continue;
     try {
-      const box = await fetchMailbox(a);
+      const box = await fetchMailbox(a); writeMailCache(a.id,box);
       const keys = new Set(box.threads.map(t=>t.subject+'|'+t.date+'|'+t.count));
       const prev = mailBaseline.get(a.id);
       mailBaseline.set(a.id,keys);
@@ -446,9 +467,9 @@ async function checkMail() {
         unread.set(a.id,(unread.get(a.id)||0)+fresh.length); paintUnread(a.id);
         notify(`Muse 邮箱 · ${a.alias} 新邮件：${fresh[0].subject}`);
       }
-    } catch { /* mailbox not set up or VM asleep; retry next minute */ }
+    } catch { /* mailbox not set up or VM asleep; retry next cycle */ }
   }
-  setTimeout(checkMail,60000);
+  setTimeout(checkMail,600000);
 }
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
@@ -2974,7 +2995,7 @@ function renderModal(): string {
               : m.detail?detail
               : !m.loading && !m.error && !rows?'<p class="hint-text">收件箱是空的。</p>':rows}
           </div>
-          <div class="modal-foot">${m.detail||m.detailLoading||m.detailError?'<button class="btn" data-mail-back="1">返回列表</button>':'<span class="hint-text">线程内嵌显示</span>'}<button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
+          <div class="modal-foot">${m.detail||m.detailLoading||m.detailError?'<button class="btn" data-mail-back="1">返回列表</button>':''}<button class="btn primary" id="btn-cancel-modal">${bi("关闭","Close")}</button></div>
         </div>
       </div>`;
   }
@@ -3714,15 +3735,17 @@ function bindEvents(): void {
     el.onclick = () => {
       const id = el.dataset.museMail!;
       const acc = snapshot?.accounts.find(a=>a.id===id);
-      const view = {kind:'mail_view' as const,accountId:id,alias:acc?.alias||'Muse',loading:true};
+      const cached = readMailCache(id);
+      const view = {kind:'mail_view' as const,accountId:id,alias:acc?.alias||'Muse',
+        loading:!cached,address:cached?.address,threads:cached?.threads};
       void (async () => {
         await openModal(view);
         try {
           if (!acc) throw new Error('账号不存在');
-          const box = await fetchMailbox(acc);
-          if (modal === view) { Object.assign(view,{loading:false,address:box.address,threads:box.threads}); render(); }
+          const box = await fetchMailbox(acc); writeMailCache(id,box);
+          if (modal === view) { Object.assign(view,{loading:false,error:undefined,address:box.address,threads:box.threads}); render(); }
         } catch (e) {
-          if (modal === view) { Object.assign(view,{loading:false,error:e instanceof Error?e.message:String(e)}); render(); }
+          if (modal === view && !cached) { Object.assign(view,{loading:false,error:e instanceof Error?e.message:String(e)}); render(); }
         }
       })();
     };
