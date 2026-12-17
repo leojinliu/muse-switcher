@@ -582,3 +582,85 @@ test('Shell discovers and styles Space iframe inside open shadow roots',()=>{
   onMessage?.({data:{__spaceOpenLink:true,url:'https://x.com/shadow/1'},source:shadowFrame.contentWindow});
   assert.deepEqual(opened,['https://x.com/shadow/1']);
 });
+
+test('Shell switches data-space-content to largest visible non-preferred Space frame when marked frame becomes invisible',()=>{
+  const makeFrame=(opts:{src:string;w:number;h:number;display?:string;preferred?:boolean;srcdoc?:boolean})=>{
+    const attrs=new Set<string>(opts.srcdoc?['srcdoc']:[]);
+    const inlineStyle:Record<string,string>={};
+    return {
+      src:opts.src,
+      isConnected:true,
+      clientWidth:opts.w,
+      clientHeight:opts.h,
+      loading:'lazy',
+      contentWindow:{},
+      _display:opts.display||'block',
+      _w:opts.w,
+      _h:opts.h,
+      style:{
+        _props:inlineStyle,
+        setProperty:(k:string,v:string)=>{inlineStyle[k]=v;},
+      },
+      matches:(s:string)=>s==='iframe' || (!!opts.preferred && s.includes('/spaces/cvm/')),
+      hasAttribute:(k:string)=>attrs.has(k),
+      setAttribute:(k:string)=>{attrs.add(k);},
+      removeAttribute:(k:string)=>{attrs.delete(k);},
+      getAttribute:(k:string)=>k==='loading'?'lazy':null,
+      getBoundingClientRect:function(){return {width:this._w,height:this._h};},
+    };
+  };
+
+  const initialFrame=makeFrame({src:'https://muse.ai/spaces/cvm/roon/',w:960,h:700,preferred:true});
+  let frames=[initialFrame];
+  const intervals:Function[]=[];
+  const doc={
+    baseURI:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',
+    documentElement:{append:(el:{isConnected:boolean})=>{el.isConnected=true;}},
+    createElement:()=>({textContent:'',isConnected:false,setAttribute:()=>{}}),
+    querySelector:(s:string)=>s==='iframe[data-space-content]' ? frames.find(f=>f.hasAttribute('data-space-content'))||null : null,
+    querySelectorAll:(s:string)=>s==='iframe' ? frames : [],
+  };
+  const win:Record<string,any>={open:()=>{},addEventListener:()=>{}};
+  class FakeObserver { observe(){} }
+  runInNewContext(script,{
+    location:{href:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',hostname:'muse.ai',pathname:'/library/artifacts/roon-zheng-zai-bo'},
+    document:doc,top:win,parent:win,window:win,URL,setTimeout,
+    setInterval:(fn:Function)=>{intervals.push(fn);return intervals.length;},
+    MutationObserver:FakeObserver,
+    getComputedStyle:(f:{_display:string})=>({display:f._display,visibility:'visible',opacity:'1'}),
+  });
+
+  assert.equal(initialFrame.hasAttribute('data-space-content'),true);
+  assert.equal(typeof win.__museSpaceRemount,'function');
+
+  // Simulate Roon data refresh: original marked frame stays connected but becomes invisible,
+  // while non-preferred visible Space frames (plus a large third-party iframe and hidden preload) exist.
+  initialFrame._display='none';
+  initialFrame._w=0;
+  initialFrame._h=0;
+  const thirdPartyVisible=makeFrame({src:'https://example.com/embed',w:1200,h:900});
+  const hiddenPreload=makeFrame({src:'about:blank',w:0,h:0,display:'none'});
+  const smallSrcdoc=makeFrame({src:'about:srcdoc',w:320,h:240,srcdoc:true});
+  const largeBlobSpace=makeFrame({src:'blob:https://muse.ai/1111-2222',w:960,h:700});
+  frames=[initialFrame,thirdPartyVisible,hiddenPreload,smallSrcdoc,largeBlobSpace];
+
+  // Periodic interval mount(true) must recover and pick largest visible Space frame.
+  intervals[0]();
+  assert.equal(initialFrame.hasAttribute('data-space-content'),false);
+  assert.equal(thirdPartyVisible.hasAttribute('data-space-content'),false);
+  assert.equal(hiddenPreload.hasAttribute('data-space-content'),false);
+  assert.equal(smallSrcdoc.hasAttribute('data-space-content'),false);
+  assert.equal(largeBlobSpace.hasAttribute('data-space-content'),true);
+  assert.equal(largeBlobSpace.loading,'eager');
+  assert.equal(largeBlobSpace.style._props.position,'fixed');
+  assert.equal(largeBlobSpace.style._props['z-index'],'2147483646');
+  assert.equal(largeBlobSpace.style._props.background,'#0d0d0d');
+
+  // Explicit remount trigger (used by watchdog recovery) also switches when marked frame goes invisible.
+  largeBlobSpace._display='none';
+  largeBlobSpace._w=0;
+  largeBlobSpace._h=0;
+  win.__museSpaceRemount();
+  assert.equal(largeBlobSpace.hasAttribute('data-space-content'),false);
+  assert.equal(smallSrcdoc.hasAttribute('data-space-content'),true);
+});

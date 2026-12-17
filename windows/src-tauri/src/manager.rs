@@ -121,6 +121,7 @@ struct SpaceViewState {
   h: f64,
   zoom: f64,
   revealed: bool,
+  seq: u64,
 }
 
 struct InnerState {
@@ -145,6 +146,7 @@ struct InnerState {
   // Dynamic Space native child view.
   warm_space: Option<WarmSpace>,
   space_view: Option<SpaceViewState>,
+  space_view_seq: u64,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   syncing_account_ids: HashSet<String>,
@@ -288,6 +290,7 @@ impl AppManager {
         notify_views: HashMap::new(),
         warm_space: None,
         space_view: None,
+        space_view_seq: 0,
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         syncing_account_ids: HashSet::new(),
@@ -554,6 +557,193 @@ impl AppManager {
     if Self::save_space_storage(dir, slug, ts, &data).is_ok() {
       *last_rev = snap_rev;
     }
+  }
+
+  const SPACE_PROBE_JS: &'static str = r#"(()=>{
+    const text=(document.body?.innerText||'').trim();
+    const missing=/(?:^|\n)\s*(?:404\s*[-:–]?\s*)?(?:page not found|页面不存在|找不到页面|404)\s*(?:$|\n)/i;
+    const vw=window.innerWidth||0,vh=window.innerHeight||0;
+    const docZ=document.documentElement?(parseFloat(getComputedStyle(document.documentElement).zoom)||1):1;
+    const frames=[];const roots=[document];let shadow=0;let frameReady=false;
+    for(let i=0;i<roots.length;i++){const r=roots[i];
+      for(const el of r.querySelectorAll('*'))if(el.shadowRoot){shadow++;roots.push(el.shadowRoot);}
+      for(const f of r.querySelectorAll('iframe')){
+        const b=f.getBoundingClientRect();
+        const marked=f.hasAttribute('data-space-content');
+        if(marked&&vw>100&&vh>100){
+          const cs=getComputedStyle(f);
+          const bw=Math.max(b.width,b.width*docZ),bh=Math.max(b.height,b.height*docZ);
+          if(cs.display!=='none'&&cs.visibility!=='hidden'&&parseFloat(cs.opacity)>0
+            &&b.width>180&&b.height>120&&bw>=vw*0.85&&bh>=vh*0.85){frameReady=true;}
+        }
+        frames.push({kind:f.hasAttribute('srcdoc')?'srcdoc':/\/spaces\/(cvm|v2)\//.test(f.src||'')?'cvm':/^blob:/.test(f.src||'')?'blob':/^about:/.test(f.src||'')?'about':f.src?'other':'none',
+        marked,w:Math.round(b.width),h:Math.round(b.height),x:Math.round(b.x),y:Math.round(b.y)});
+      }
+    }
+    const railMarkers='a[href="/"],a[href="/library"],a[href="/spaces"],a[href="/mail"],a[href^="/c/"],[data-hatch-avatar-host],[data-avatar-parity-side],[data-testid="profile-avatar" i]';
+    let railVisible=false;
+    for(const r of roots){
+      for(const el of r.querySelectorAll('aside,nav,[role="navigation"],[data-slot="sidebar"],[data-sidebar="sidebar"],[data-space-muse-rail],div,section')){
+        if(el===document.documentElement||el===document.body)continue;
+        const b=el.getBoundingClientRect();
+        if(b.left>12||b.width<32||b.width>112||b.height<Math.max(240,vh*0.55))continue;
+        const cs=getComputedStyle(el);
+        if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity)===0)continue;
+        if(el.matches('iframe,main,[role="main"]')||el.closest('main,[role="main"]')||el.querySelector('iframe,main,[role="main"]'))continue;
+        const isRail=el.hasAttribute('data-space-muse-rail')
+          ||el.matches('aside,nav,[role="navigation"],[data-slot="sidebar"],[data-sidebar="sidebar"]')
+          ||!!el.querySelector(railMarkers)
+          ||(el.querySelectorAll('a,button,[role="button"]').length>=3&&(el.innerText||'').trim().length<=80);
+        if(isRail){railVisible=true;break;}
+      }
+      if(railVisible)break;
+    }
+    const bg=document.body?(getComputedStyle(document.body).backgroundColor||''):'';
+    const bgFilled=!!bg&&bg!=='transparent'&&bg!=='rgba(0, 0, 0, 0)'&&bg!=='rgb(255, 255, 255)';
+    return {href:location.origin+location.pathname,
+      status:performance.getEntriesByType('navigation')[0]?.responseStatus||0,
+      missing:missing.test(text)||/^page not found\b/i.test(document.title),
+      blank:text.length<2&&!frames.length&&!document.querySelector('iframe,canvas,video'),
+      frameReady,railHidden:!railVisible,bgFilled,
+      frames:frames.slice(0,8),shadow,textLen:text.length};
+  })()"#;
+
+  fn spawn_space_watchdog(
+    mgr: Arc<Self>,
+    app: AppHandle,
+    label: String,
+    slug: String,
+    view_seq: u64,
+    from_warm_hit: bool,
+    log: Option<Arc<ScanLog>>,
+  ) {
+    tauri::async_runtime::spawn(async move {
+      let started = std::time::Instant::now();
+      let mut consecutive_unready: u8 = 0;
+      let mut warm_hit_ready_seen = false;
+      let mut warm_hit_logged_10s = false;
+      let mut recovery_attempts: u8 = 0;
+
+      loop {
+        if started.elapsed() >= Duration::from_secs(95) {
+          return;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        let Some(wv) = app.get_webview(&label) else { return };
+        let (active, modal_open, revealed) = {
+          let st = mgr.inner.lock().await;
+          match &st.space_view {
+            Some(sv) if sv.label == label && sv.seq == view_seq => (true, st.modal_open, sv.revealed),
+            _ => (false, false, false),
+          }
+        };
+        if !active {
+          return;
+        }
+        if !modal_open || !revealed {
+          consecutive_unready = 0;
+          continue;
+        }
+
+        let probe = tokio::time::timeout(
+          Duration::from_millis(1500),
+          Self::eval_json(&wv, Self::SPACE_PROBE_JS),
+        ).await.ok().flatten().unwrap_or(Value::Null);
+
+        let (still_active, still_modal_open, still_revealed) = {
+          let st = mgr.inner.lock().await;
+          match &st.space_view {
+            Some(sv) if sv.label == label && sv.seq == view_seq => (true, st.modal_open, sv.revealed),
+            _ => (false, false, false),
+          }
+        };
+        if !still_active {
+          return;
+        }
+        if !still_modal_open || !still_revealed {
+          consecutive_unready = 0;
+          continue;
+        }
+
+        let elapsed = started.elapsed();
+        let frame_ready = probe["frameReady"].as_bool().unwrap_or(false);
+        let rail_hidden = probe["railHidden"].as_bool().unwrap_or(false);
+        let text_len = probe["textLen"].as_u64().unwrap_or(0);
+
+        if frame_ready {
+          consecutive_unready = 0;
+          warm_hit_ready_seen = true;
+        } else {
+          consecutive_unready = consecutive_unready.saturating_add(1);
+        }
+
+        if let Some(log) = &log {
+          log.event("spaceView", "watchdog", json!({
+            "slug": slug,
+            "warmHit": from_warm_hit,
+            "elapsedMs": elapsed.as_millis() as u64,
+            "frameReady": frame_ready,
+            "railHidden": rail_hidden,
+            "textLen": text_len,
+            "consecutiveUnready": consecutive_unready,
+            "frames": probe["frames"],
+            "shadow": probe["shadow"]
+          }));
+        }
+
+        if from_warm_hit && !warm_hit_ready_seen && !warm_hit_logged_10s && elapsed >= Duration::from_secs(9) {
+          warm_hit_logged_10s = true;
+          if let Some(log) = &log {
+            log.event("spaceView", "warmHitUnready", json!({
+              "slug": slug,
+              "elapsedMs": elapsed.as_millis() as u64,
+              "frameReady": frame_ready,
+              "railHidden": rail_hidden,
+              "textLen": text_len,
+              "frames": probe["frames"]
+            }));
+          }
+        }
+
+        if consecutive_unready >= 2 {
+          consecutive_unready = 0;
+          if recovery_attempts < 6 {
+            recovery_attempts += 1;
+            let zoom_to_apply = {
+              let mut st = mgr.inner.lock().await;
+              let z = if st.modal_open {
+                st.space_view.as_ref()
+                  .filter(|sv| sv.label == label && sv.seq == view_seq && sv.revealed)
+                  .map(|sv| sv.zoom)
+              } else {
+                None
+              };
+              if z.is_some() {
+                Self::apply_layout_locked(&app, &mut st);
+              }
+              z
+            };
+            if let Some(z) = zoom_to_apply {
+              let _ = wv.eval(&format!("document.documentElement.style.zoom = '{z:.2}';"));
+              let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
+              let _ = wv.eval("window.__museSpaceRemount && window.__museSpaceRemount();");
+              if let Some(log) = &log {
+                log.event("spaceView", "watchdogRecover", json!({
+                  "slug": slug,
+                  "warmHit": from_warm_hit,
+                  "attempt": recovery_attempts,
+                  "elapsedMs": elapsed.as_millis() as u64,
+                  "frameReady": frame_ready,
+                  "railHidden": rail_hidden,
+                  "textLen": text_len
+                }));
+              }
+            }
+          }
+        }
+      }
+    });
   }
 
   pub async fn flush_active_space_storage(&self, app: &AppHandle) {
@@ -2292,7 +2482,7 @@ impl AppManager {
           let acc = st.store.accounts.iter().find(|a| a.id == id)
             .ok_or("账号不存在")?.clone();
           let old = st.space_view.take();
-          (acc, st.user_data_dir.join("profiles").join(&id), old, ScanLog::open(&st.user_data_dir, &id).ok())
+          (acc, st.user_data_dir.join("profiles").join(&id), old, ScanLog::open(&st.user_data_dir, &id).ok().map(Arc::new))
         };
         // Keep the login origin and profile together. Never use an arbitrary
         // configured host, or redirect an authentication page to another route.
@@ -2310,6 +2500,9 @@ impl AppManager {
               if entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
                 && st.modal_open && old_view.is_none()
                 && wv.url().is_ok_and(|url| url.as_str().trim_end_matches('/') == entry.resolved) {
+                st.space_view_seq = st.space_view_seq.wrapping_add(1);
+                let view_seq = st.space_view_seq;
+                let watch_label = entry.label.clone();
                 st.space_view = Some(SpaceViewState {
                   label: entry.label.clone(),
                   dir: entry.dir.clone(),
@@ -2317,12 +2510,14 @@ impl AppManager {
                   x, y, w, h,
                   zoom,
                   revealed: true,
+                  seq: view_seq,
                 });
                 st.warm_space = Some(WarmSpace { parked: None, ..entry });
                 Self::apply_layout_locked(app, &mut st);
                 let _ = wv.eval(&format!("document.documentElement.style.zoom = '{zoom:.2}';"));
                 let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
                 if let Some(log) = &log { log.event("spaceView", "warmHit", json!({"slug":slug,"zoom":zoom})); }
+                Self::spawn_space_watchdog(Arc::clone(self), app.clone(), watch_label, slug, view_seq, true, log);
                 return Ok(Value::Bool(true));
               }
               Some((wv, entry.dir, entry.key.1))
@@ -2383,8 +2578,10 @@ impl AppManager {
         app.get_window("main").ok_or("主窗口不存在")?.add_child(
           builder, LogicalPosition::new(-10000.0, -10000.0), LogicalSize::new(w, h),
         ).map_err(|e| format!("创建 Space 视图失败：{e}"))?;
-        {
+        let view_seq = {
           let mut st = self.inner.lock().await;
+          st.space_view_seq = st.space_view_seq.wrapping_add(1);
+          let seq = st.space_view_seq;
           st.space_view = Some(SpaceViewState {
             label: label.clone(),
             dir: dir.clone(),
@@ -2392,9 +2589,11 @@ impl AppManager {
             x, y, w, h,
             zoom,
             revealed: false,
+            seq,
           });
           Self::apply_layout_locked(app, &mut st);
-        }
+          seq
+        };
         // Periodically persist sandboxed Space localStorage changes to DPAPI file.
         {
           let app_sync = app.clone();
@@ -2419,55 +2618,6 @@ impl AppManager {
         let dir_probe = dir;
         let slug_probe = slug;
         tauri::async_runtime::spawn(async move {
-          const PROBE_JS: &str = r#"(()=>{
-            const text=(document.body?.innerText||'').trim();
-            const missing=/(?:^|\n)\s*(?:404\s*[-:–]?\s*)?(?:page not found|页面不存在|找不到页面|404)\s*(?:$|\n)/i;
-            const vw=window.innerWidth||0,vh=window.innerHeight||0;
-            const docZ=document.documentElement?(parseFloat(getComputedStyle(document.documentElement).zoom)||1):1;
-            const frames=[];const roots=[document];let shadow=0;let frameReady=false;
-            for(let i=0;i<roots.length;i++){const r=roots[i];
-              for(const el of r.querySelectorAll('*'))if(el.shadowRoot){shadow++;roots.push(el.shadowRoot);}
-              for(const f of r.querySelectorAll('iframe')){
-                const b=f.getBoundingClientRect();
-                const marked=f.hasAttribute('data-space-content');
-                if(marked&&vw>100&&vh>100){
-                  const cs=getComputedStyle(f);
-                  const bw=Math.max(b.width,b.width*docZ),bh=Math.max(b.height,b.height*docZ);
-                  if(cs.display!=='none'&&cs.visibility!=='hidden'&&parseFloat(cs.opacity)>0
-                    &&b.width>180&&b.height>120&&bw>=vw*0.85&&bh>=vh*0.85){frameReady=true;}
-                }
-                frames.push({kind:f.hasAttribute('srcdoc')?'srcdoc':/\/spaces\/(cvm|v2)\//.test(f.src||'')?'cvm':/^blob:/.test(f.src||'')?'blob':/^about:/.test(f.src||'')?'about':f.src?'other':'none',
-                marked,w:Math.round(b.width),h:Math.round(b.height),x:Math.round(b.x),y:Math.round(b.y)});
-              }
-            }
-            const railMarkers='a[href="/"],a[href="/library"],a[href="/spaces"],a[href="/mail"],a[href^="/c/"],[data-hatch-avatar-host],[data-avatar-parity-side],[data-testid="profile-avatar" i]';
-            let railVisible=false;
-            for(const r of roots){
-              for(const el of r.querySelectorAll('aside,nav,[role="navigation"],[data-slot="sidebar"],[data-sidebar="sidebar"],[data-space-muse-rail],div,section')){
-                if(el===document.documentElement||el===document.body)continue;
-                const b=el.getBoundingClientRect();
-                if(b.left>12||b.width<32||b.width>112||b.height<Math.max(240,vh*0.55))continue;
-                const cs=getComputedStyle(el);
-                if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity)===0)continue;
-                if(el.matches('iframe,main,[role="main"]')||el.closest('main,[role="main"]')||el.querySelector('iframe,main,[role="main"]'))continue;
-                const isRail=el.hasAttribute('data-space-muse-rail')
-                  ||el.matches('aside,nav,[role="navigation"],[data-slot="sidebar"],[data-sidebar="sidebar"]')
-                  ||!!el.querySelector(railMarkers)
-                  ||(el.querySelectorAll('a,button,[role="button"]').length>=3&&(el.innerText||'').trim().length<=80);
-                if(isRail){railVisible=true;break;}
-              }
-              if(railVisible)break;
-            }
-            const bg=document.body?(getComputedStyle(document.body).backgroundColor||''):'';
-            const bgFilled=!!bg&&bg!=='transparent'&&bg!=='rgba(0, 0, 0, 0)'&&bg!=='rgb(255, 255, 255)';
-            return {href:location.origin+location.pathname,
-              status:performance.getEntriesByType('navigation')[0]?.responseStatus||0,
-              missing:missing.test(text)||/^page not found\b/i.test(document.title),
-              blank:text.length<2&&!frames.length&&!document.querySelector('iframe,canvas,video'),
-              frameReady,railHidden:!railVisible,bgFilled,
-              frames:frames.slice(0,8),shadow,textLen:text.length};
-          })()"#;
-
           let mut revealed = false;
           let mut route_started = std::time::Instant::now();
           let mut last_log_at: Option<std::time::Instant> = None;
@@ -2479,11 +2629,11 @@ impl AppManager {
             let Some(wv) = app_probe.get_webview(&label) else { return };
             let probe = tokio::time::timeout(
               Duration::from_millis(1500),
-              Self::eval_json(&wv, PROBE_JS),
+              Self::eval_json(&wv, Self::SPACE_PROBE_JS),
             ).await.ok().flatten().unwrap_or(Value::Null);
             {
               let st = mgr_probe.inner.lock().await;
-              if !st.space_view.as_ref().is_some_and(|sv| sv.label == label) { return; }
+              if !st.space_view.as_ref().is_some_and(|sv| sv.label == label && sv.seq == view_seq) { return; }
             }
             let elapsed = route_started.elapsed();
             let href = probe["href"].as_str().unwrap_or("").trim_end_matches('/');
@@ -2522,7 +2672,7 @@ impl AppManager {
             if !revealed && (ready_to_reveal || reveal_timeout) {
               let zoom_to_apply = {
                 let mut st = mgr_probe.inner.lock().await;
-                let z = if let Some(sv) = st.space_view.as_mut().filter(|sv| sv.label == label) {
+                let z = if let Some(sv) = st.space_view.as_mut().filter(|sv| sv.label == label && sv.seq == view_seq) {
                   sv.revealed = true;
                   Some(sv.zoom)
                 } else {
@@ -2545,11 +2695,20 @@ impl AppManager {
                   "frameReady": frame_ready, "railHidden": rail_hidden, "bgFilled": bg_filled
                 }));
               }
+              Self::spawn_space_watchdog(
+                Arc::clone(&mgr_probe),
+                app_probe.clone(),
+                label.clone(),
+                slug_probe.clone(),
+                view_seq,
+                false,
+                log.clone(),
+              );
             }
 
             if revealed && problem.is_empty() && (ready_to_reveal || elapsed >= Duration::from_secs(10)) {
               let mut st = mgr_probe.inner.lock().await;
-              if st.space_view.as_ref().is_some_and(|sv| sv.label == label) {
+              if st.space_view.as_ref().is_some_and(|sv| sv.label == label && sv.seq == view_seq) {
                 st.warm_space = Some(WarmSpace { label, dir: dir_probe, key: cache_key, resolved: target, parked: None });
               }
               return;
@@ -2577,7 +2736,7 @@ impl AppManager {
             }
             if problem.is_empty() {
               let mut st = mgr_probe.inner.lock().await;
-              if st.space_view.as_ref().is_some_and(|sv| sv.label == label) {
+              if st.space_view.as_ref().is_some_and(|sv| sv.label == label && sv.seq == view_seq) {
                 st.warm_space = Some(WarmSpace { label, dir: dir_probe, key: cache_key, resolved: target, parked: None });
               }
               return;

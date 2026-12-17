@@ -205,6 +205,11 @@
       if (!connected.length) return null;
       return connected.sort((a, b) => (Number(isPreferred(b)) - Number(isPreferred(a))) || (frameArea(b) - frameArea(a)))[0] || null;
     };
+    const markFrame = f => {
+      f.setAttribute('data-space-content', '');
+      applyFrameStyle(f);
+      if (f.getAttribute?.('loading') === 'lazy') f.loading = 'eager';
+    };
     const mount = (fromInterval = false) => {
       if (!style.isConnected && document.documentElement) document.documentElement.append(style);
       const roots = collectRoots();
@@ -216,12 +221,17 @@
       markRail(roots);
       const allFrames = queryAll('iframe', roots);
       if (current && current.isConnected) {
-        const betterPreferred = allFrames.find(f => f !== current && visible(f) && isPreferred(f));
-        if (betterPreferred && (!isPreferred(current) || !visible(current))) {
+        const visOther = allFrames.filter(f => f !== current && visible(f));
+        const betterPreferred = visOther.filter(isPreferred).sort((a, b) => frameArea(b) - frameArea(a))[0];
+        const betterSpace = !visible(current)
+          ? visOther.filter(isSpaceFrame).sort((a, b) => frameArea(b) - frameArea(a))[0]
+          : null;
+        const replacement = (betterPreferred && (!isPreferred(current) || !visible(current)))
+          ? betterPreferred
+          : betterSpace;
+        if (replacement) {
           current.removeAttribute('data-space-content');
-          betterPreferred.setAttribute('data-space-content', '');
-          applyFrameStyle(betterPreferred);
-          if (betterPreferred.getAttribute?.('loading') === 'lazy') betterPreferred.loading = 'eager';
+          markFrame(replacement);
         } else {
           applyFrameStyle(current);
         }
@@ -229,12 +239,9 @@
       }
       if (current) current.removeAttribute('data-space-content');
       const frame = pick(allFrames);
-      if (frame) {
-        frame.setAttribute('data-space-content', '');
-        applyFrameStyle(frame);
-        if (frame.getAttribute?.('loading') === 'lazy') frame.loading = 'eager';
-      }
+      if (frame) markFrame(frame);
     };
+    window.__museSpaceRemount = () => mount();
     // Ignore board content churn; only inspect added frame trees or rail mounts.
     onMutations = records => {
       if (!style.isConnected || records.some(r => [...r.addedNodes].some(n =>
