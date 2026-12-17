@@ -10,6 +10,30 @@ fn cache() -> &'static Mutex<HashMap<String, (Instant, Arc<Vec<u8>>)>> {
   CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+// Keep exact matches first. Short Chinese queries may span intervening
+// cities, dates or punctuation. Bound the distance to avoid unrelated hits.
+fn match_position(text: &str, query: &str) -> Option<usize> {
+  if let Some(pos) = text.find(query) { return Some(pos); }
+  let mut letters = query.chars().filter(|c| !c.is_whitespace());
+  let first = letters.next()?;
+  if !(3..=24).contains(&letters.clone().count()) || !query.contains(|c| ('一'..='鿿').contains(&c)) {
+    return None;
+  }
+  for (pos, _) in text.match_indices(first) {
+    let mut span = text[pos+first.len_utf8()..].chars().take(40);
+    if letters.clone().all(|c| span.by_ref().any(|ch| ch == c)) { return Some(pos); }
+  }
+  None
+}
+
+#[test]
+fn chinese_search() {
+  assert_eq!(match_position("去徐州的往返机票", "徐州机票"), Some(3));
+  assert_eq!(match_position("徐州到上海", "徐州机票"), None);
+  assert_eq!(match_position("机票去徐州", "徐州机票"), None);
+  assert_eq!(match_position("x机票", "机票"), Some(1));
+}
+
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
   let y = if m <= 2 { y - 1 } else { y };
   let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -126,8 +150,8 @@ pub fn search(request: Value) -> Result<Value, String> {
     let speaker = field("说话人");
     let body = field("正文");
     let lower = body.to_lowercase();
-    let pos = lower.find(&query);
-    if pos.is_none() && !chat.to_lowercase().contains(&query) && !speaker.to_lowercase().contains(&query) { continue; }
+    let pos = match_position(&lower, &query);
+    if pos.is_none() && match_position(&chat.to_lowercase(), &query).is_none() && !speaker.to_lowercase().contains(&query) { continue; }
     total += 1;
     let ordinal = counts.entry(chat.clone()).or_insert(0u64);
     *ordinal += 1;

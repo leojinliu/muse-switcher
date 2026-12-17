@@ -316,7 +316,8 @@
       const path=route||'/library/artifacts/'+(slug||id);
       result.spaces.push({id,title,emoji:text(row.emoji),slug,path});
     } else if(/^(scheduled_tasks?|tasks?|cron|schedule|schedules)$/i.test(kind)) {
-      const schedule=text(row.schedule)||text(row.cron)||text(row.recurrence)||text(row.cadence)||text(row.mode);
+      const schedule=[row.schedule_key,row.scheduleKey,row.schedule?.key,row.schedule,row.cron,row.recurrence,row.cadence]
+        .map(text).find(v=>v && !/^task$/i.test(v))||'';
       const next=row.next_run_at??row.nextRunAt??row.next_run_at_utc;
       const next_run_at=Number.isFinite(next)?next:text(next);
       const id=row.task_id||row.id;

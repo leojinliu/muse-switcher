@@ -22,6 +22,7 @@ export function taskFields(title:string, schedule:string, nextRun:string) {
     const text = schedule.trim();
     nextRun = standalone.test(text) ? text : suffix.exec(text)?.[2] || '';
   }
+  if (/^task$/i.test(schedule.trim())) schedule = '';
   return {title,schedule,nextRun};
 }
 

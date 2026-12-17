@@ -2568,3 +2568,25 @@ code {
 .board-diag { font-size: 11px; color: var(--text-muted); margin: 2px 0; }
 .board-diag summary { cursor: pointer; }
 .board-diag p { overflow-wrap: anywhere; white-space: normal; }
+
+/* Keep the composer in the stage, not below a content-sized message list. */
+#bridge-chat, #bridge-chat .group-wrap, #bridge-chat .chat-feed { min-height:0; }
+#bridge-chat .group-wrap { flex:1; height:auto; }
+#bridge-chat .chat-feed { flex:1 1 0; overflow:auto; }
+.chat-feed .msg-card { flex:none; overflow-wrap:anywhere; }
+.msg-head { flex-wrap:wrap; overflow-wrap:anywhere; }
+.msg-head [data-member] { flex:none; }
+.bridge-compose { flex:none; max-height:45%; overflow:auto; padding:8px; gap:6px; }
+.bridge-compose textarea.input { flex:1 1 160px !important; width:auto; min-width:0; resize:vertical; }
+.bridge-compose small { overflow-wrap:anywhere; }
+.skills-path, .skills-path code { min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere; user-select:text; }
+.skills-path { flex-basis:100%; }
+.split-controls:has(:checked) label b { color:var(--online); }
+.account-center { min-width:0; max-width:100%; overflow-x:auto; }
+.sidebar-body.account-list, .bridge-compose, .account-center { scrollbar-width:thin !important; }
+.sidebar-body.account-list::-webkit-scrollbar, .bridge-compose::-webkit-scrollbar, .account-center::-webkit-scrollbar {
+  display:block !important; width:8px !important; height:6px !important;
+}
+.sidebar-body.account-list::-webkit-scrollbar-thumb, .bridge-compose::-webkit-scrollbar-thumb, .account-center::-webkit-scrollbar-thumb {
+  background:var(--text-sub); border-radius:6px;
+}

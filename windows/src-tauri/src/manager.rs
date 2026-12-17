@@ -95,6 +95,7 @@ struct WarmEntry {
   ready: bool,
   is_foreground: bool,
   avatar_verified: bool,
+  pending_usage: Option<i32>,
   last_used_ms: i64,
 }
 
@@ -1320,7 +1321,11 @@ impl AppManager {
       if (!/(^|\.)muse\.ai$/i.test(location.hostname)) return;
       // A child WebView and each shadow tree have separate style scopes.
       // Adopt before hydration; avoid layout reads on every SPA mutation.
-      const css = ':root,body,*{scrollbar-width:none!important}:root::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
+      const css = `:root,body,*{scrollbar-width:thin!important}
+        @media(max-width:720px){
+          nav,aside,[role=navigation]{max-height:100dvh;overflow-y:auto;scrollbar-gutter:stable}
+          main [data-hatch-avatar-host],main [data-avatar-parity-side]{position:static!important;max-width:100%}
+        }`;
       const seen = new WeakSet();
       let sheet;
       try {
@@ -1453,6 +1458,7 @@ impl AppManager {
           ready: false,
           is_foreground: foreground,
           avatar_verified: false,
+          pending_usage: None,
           last_used_ms: now_ms(),
         },
       );
@@ -1803,14 +1809,30 @@ impl AppManager {
       }
       if let Some(qd_val) = obj.get("quotaDetail").filter(|v| !v.is_null()) {
         if let Ok(qd) = serde_json::from_value::<QuotaDetail>(qd_val.clone()) {
-          if st.store.accounts[idx].quota_detail.as_ref() != Some(&qd) {
+          // A transient partial response must not erase a valid reading. Require
+          // confirmation for large jumps (including a genuine period reset).
+          let old = st.store.accounts[idx].quota_detail.as_ref().and_then(|q| q.plan_used_percent);
+          let sample = qd.plan_used_percent;
+          let stable = if let Some(entry) = st.warm_pool.get_mut(account_id).filter(|e| e.webview_label == label) {
+            let pending = entry.pending_usage.take();
+            match (old, sample) {
+              (Some(_), None) => false,
+              (_, Some(n)) if !(0..=100).contains(&n) => false,
+              (Some(prev), Some(n)) if prev.abs_diff(n) >= 8 && !pending.is_some_and(|v| v.abs_diff(n) <= 2) => {
+                entry.pending_usage = Some(n);
+                false
+              }
+              _ => true,
+            }
+          } else { false };
+          if stable && st.store.accounts[idx].quota_detail.as_ref() != Some(&qd) {
             st.store.accounts[idx].quota_text = obj
               .get("quotaText")
               .and_then(|v| v.as_str())
               .map(String::from)
               .or_else(|| Some(qd.plan_value.clone()));
             st.store.accounts[idx].quota_percent =
-              obj.get("quotaPct").and_then(|v| v.as_i64()).map(|n| n as i32);
+              sample.map(|n| 100 - n).or_else(|| obj.get("quotaPct").and_then(|v| v.as_i64()).filter(|n| (0..=100).contains(n)).map(|n| n as i32));
             st.store.accounts[idx].quota_detail = Some(qd);
             st.store.accounts[idx].last_synced_at_ms = Some(now_ms());
             changed = true;
@@ -1869,12 +1891,12 @@ impl AppManager {
     }
     // 恢复上次的分屏：第二账号视图也要建出来，布局才会左右各半。
     self.ensure_split_second_view(app).await;
-    // 5s live probe loop (foreground + lightweight background needs_auth check)
+    // 15s live probe loop (foreground + lightweight background needs_auth check)
     let mgr_probe = Arc::clone(self);
     let app_probe = app.clone();
     tauri::async_runtime::spawn(async move {
       loop {
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_secs(15)).await;
         let (fg_ids, bg_ids) = {
           let st = mgr_probe.inner.lock().await;
           // 分屏副屏账号与主账号一样是前台，按前台探活。
@@ -2056,8 +2078,8 @@ impl AppManager {
           || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
           return Err("Space 页面路径无效".into());
         }
-        let target = format!("https://muse.ai{path}");
-        let url = Url::parse(&target).map_err(|_| "Space 地址无效")?;
+        let space_id = arg0["spaceId"].as_str().filter(|v| !v.is_empty() && v.len() <= 128
+          && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
         let num = |k: &str| arg0[k].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
         let (x, y, w, h) = (num("x"), num("y"), num("w").max(200.0), num("h").max(200.0));
         let (acc, dir, old_label, log) = {
@@ -2067,6 +2089,19 @@ impl AppManager {
           let old = st.space_view.take().map(|(label, ..)| label);
           (acc, st.user_data_dir.join("profiles").join(&id), old, ScanLog::open(&st.user_data_dir, &id).ok())
         };
+        // Keep the login origin and profile together. Never use an arbitrary
+        // configured host, or redirect an authentication page to another route.
+        let origin = acc.url.as_deref().and_then(|u| Url::parse(u.trim()).ok())
+          .filter(|u| u.scheme() == "https" && u.port().is_none()
+            && matches!(u.host_str(), Some("muse.ai" | "www.muse.ai" | "app.muse.ai")))
+          .map(|u| u.origin().ascii_serialization()).unwrap_or_else(|| "https://muse.ai".into());
+        let mut target = format!("{origin}{path}");
+        let url = Url::parse(&target).map_err(|_| "Space 地址无效")?;
+        let mut alternatives = Vec::new();
+        for route in [format!("{origin}/library/artifacts/{}", space_id.unwrap_or(&slug)), format!("{origin}/spaces/{slug}")] {
+          if route != target { alternatives.push(route); }
+        }
+        let mut alternatives = alternatives.into_iter();
         if let Some(old) = old_label {
           if let Some(wv) = app.get_webview(&old) { let _ = wv.close(); }
         }
@@ -2103,7 +2138,7 @@ impl AppManager {
         let mgr_probe = Arc::clone(self);
         let app_probe = app.clone();
         tauri::async_runtime::spawn(async move {
-          for delay in [2, 6, 8] {
+          for delay in [2, 4, 4, 8] {
             tokio::time::sleep(Duration::from_secs(delay)).await;
             let Some(wv) = app_probe.get_webview(&label) else { return };
             let probe = Self::eval_json(&wv, r#"(()=>{
@@ -2132,7 +2167,14 @@ impl AppManager {
               let actual = if href == target { href } else { "other/unknown" };
               log.event("spaceView", "probe", json!({"target":target,"actual":actual,"status":status,"error":problem}));
             }
-            if problem.is_empty() && delay >= 6 { return; }
+            if problem.is_empty() && delay >= 4 { return; }
+            if delay < 8 && (href == origin || (href == target && (missing || status == 404))) {
+              if let Some(next) = alternatives.next() {
+                if let Ok(next_url) = Url::parse(&next) {
+                  if wv.navigate(next_url).is_ok() { target = next; continue; }
+                }
+              }
+            }
             if delay < 8 && !missing && status < 400 { continue; }
             let http = if status > 0 { format!("HTTP {status}") } else { "HTTP 状态未知".to_owned() };
             let redirect = if href.is_empty() || href == target { String::new() }

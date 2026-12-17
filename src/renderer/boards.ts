@@ -4,10 +4,10 @@ import { mergeHistory } from '../shared/history';
 import { historyRequest, indexStore } from './history-store';
 import type { MuseAccountRecord, ScheduledTaskItem } from '../shared/types';
 
-export type BoardItem = ScheduledTaskItem & { detail?:string; path?:string; slug?:string; icon?:string; nextRun?:string; nextStamp?:number };
+export type BoardItem = ScheduledTaskItem & { detail?:string; spaceId?:string; path?:string; slug?:string; icon?:string; nextRun?:string; nextStamp?:number };
 
 function taskTime(r:Record<string,any>, zone?:string) {
-  const raw = r.schedule ?? r.cron ?? r.recurrence ?? '';
+  const raw = r.schedule_key ?? r.schedule ?? r.cron ?? r.recurrence ?? '';
   const schedule = typeof raw==='string' ? raw : JSON.stringify(raw);
   const split = schedule.split(/\s*(?:[·|,–—-]\s*)?(?:\bnext(?:\s+(?:run|execution|scheduled))?\b|下次(?:运行|执行|时间)?|下一次(?:运行|执行)?)\s*[:：]?\s*/i,2);
   const next = r.next_run_at || r.nextRunAt || r.scheduled_at || split[1] || '';
@@ -91,6 +91,7 @@ export async function scanBoard(a:MuseAccountRecord, spaces:boolean, partial:(me
         if (!spaces && seen.has(key)) continue;
         seen.add(key);
         items.push({id:key, accountId:a.id,accountAlias:a.alias,path,
+          ...(spaces && rows===protocol ? {spaceId:id} : {}),
           slug:spaces ? (spaceSlug({slug:String(r.slug||''),path}) || undefined) : undefined,nextStamp,
           ...(spaces ? {title:title||key,schedule,nextRun} : taskFields(title||key,schedule,nextRun)),
           detail:spaces ? undefined : String(r.detail || (r.description !== title && r.description) || ""),

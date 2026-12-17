@@ -4,15 +4,20 @@ import type { Entry } from '../shared/history';
 // Runs in the manager, never on the remote Muse origin. A single transaction
 // replaces one profile's index after merging a loaded snapshot.
 export async function indexStore(key:string, entries?:Entry[]):Promise<Entry[]|undefined> {
+  return profileStore<Entry[]>('muse-history',key,entries);
+}
+
+export async function profileStore<T>(name:string,key:string, entries?:T):Promise<T|undefined> {
   return new Promise((resolve,reject) => {
-    const open = indexedDB.open('muse-history', 1);
+    const open = indexedDB.open(name, 1);
     open.onupgradeneeded = () => open.result.createObjectStore('profiles');
     open.onerror = () => reject(open.error);
+    open.onblocked = () => reject(new Error("storage blocked"));
     open.onsuccess = () => {
       const db = open.result;
-      const tx = db.transaction('profiles', entries ? 'readwrite' : 'readonly');
+      const tx = db.transaction('profiles', entries !== undefined ? 'readwrite' : 'readonly');
       const store = tx.objectStore('profiles');
-      const request = entries ? store.put(entries,key) : store.get(key);
+      const request = entries !== undefined ? store.put(entries,key) : store.get(key);
       tx.oncomplete = () => resolve(entries ?? request.result);
       tx.onabort = () => reject(tx.error);
       db.close();

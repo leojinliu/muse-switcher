@@ -84,3 +84,13 @@ test('dynamic Space UI route is separate from the gateway slug and rejects forei
   assert.equal(result.spaces[0].path,'/library/artifacts/uuid-2');
   assert.equal(result.spaces[1].path,'/library/artifacts/demo');
 });
+
+test('task mode is not a schedule; prefer server schedule keys', async()=>{
+  const {probe,result}=helpers();
+  await probe(async(path:string)=>path==='/tasks'?{schedules:[
+    {id:'a1',title:'Daily',mode:'task',schedule_key:'daily@07:30:00'},
+    {id:'a2',title:'Other',mode:'task',schedule:'task',cron:'0 8 * * 1'},
+    {id:'a3',title:'Unknown',mode:'task'},
+  ]}:{result:{sessions:[]}});
+  assert.deepEqual(Array.from(result.tasks,(r:any)=>r.schedule),['daily@07:30:00','0 8 * * 1','']);
+});

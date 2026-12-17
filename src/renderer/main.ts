@@ -1,3 +1,4 @@
+import { profileStore } from './history-store';
 import { orderedAccounts, taskLabel } from '../shared/board-fields';
 import { createSearch } from "./universal-search";
 import { createFourWay } from "./four-way";
@@ -301,12 +302,19 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
 // Space cache: last inlined export per account+slug, shown instantly on
 // reopen while a fresh copy loads in the background for next time.
 const spaceCacheKey = (accId:string, slug:string) => `spaceHtml.v6:${accId}:${slug}`;
-function readSpaceCache(accId:string, slug:string):string {
-  try { return localStorage.getItem(spaceCacheKey(accId,slug)) || ''; } catch { return ''; }
+async function readSpaceCache(key:string) {
+  try {
+    const html = await profileStore<string>('muse-exports',key);
+    if (typeof html==='string' && html) return html;
+  } catch { /* legacy fallback */ }
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
 }
-function writeSpaceCache(accId:string, slug:string, html:string) {
-  try { if (html.length <= 4*1024*1024) localStorage.setItem(spaceCacheKey(accId,slug), html); }
-  catch { /* quota: cache is best-effort */ }
+async function writeSpaceCache(key:string, html:string) {
+  if (html.includes('window.__spaceAssetFails=')) return;
+  try {
+    await profileStore('muse-exports',key,html);
+    localStorage.removeItem(key);
+  } catch { /* Quota errors must not interrupt a live Space. */ }
 }
 // Dynamic (server-backed) Spaces never rendered in the srcdoc sandbox
 // (v1.8.43-45 white screen, zero data requests). They open in a native
@@ -343,7 +351,7 @@ async function openNativeSpace(view:any) {
   if (!r) throw new Error(`https://muse.ai${view.path}：Space 面板未就绪`);
   lastNativeBounds = [r.x,r.y,r.width,r.height].map(n=>Math.round(n)).join(',');
   try {
-    await invoke('openSpaceView',{id:view.accountId,slug:view.slug,path:view.path,
+    await invoke('openSpaceView',{id:view.accountId,slug:view.slug,path:view.path,spaceId:view.spaceId,
       x:r.x,y:r.y,w:r.width,h:r.height});
   } catch (e) {
     throw new Error(`https://muse.ai${view.path}：${e instanceof Error ? e.message : String(e)}`);
@@ -450,17 +458,18 @@ async function checkUnread() {
       if (!state.warmAccountIds.includes(a.id) || a.authState==='logged_out') continue;
       try {
         const sessions = await fetchNotifySessions(a);
+        if (!sessions.length) continue;
         const prev = notifyBaseline.get(a.id);
         const next = new Map(sessions.map(s=>[s.id,s.updated]));
         notifyBaseline.set(a.id,next);
         if (!prev) continue; // baseline, never notify for old messages
         const serverUnread = sessions.reduce((sum,s)=>sum+(s.unread||0),0);
         const bumped = sessions.filter(s=>s.updated>0 && s.updated>(prev.get(s.id)??0));
-        if (a.id===state.activeAccountId) { unread.set(a.id,0); paintUnread(a.id); continue; }
-        if (serverUnread>0) {
-          if (serverUnread>(unread.get(a.id)||0)) notify(`Muse · ${a.alias} 有 ${serverUnread} 条未读`);
+        if (a.id===snapshot?.activeAccountId) { unread.set(a.id,0); paintUnread(a.id); continue; }
+        if (serverUnread>(unread.get(a.id)||0) && bumped.length) {
+          notify(`Muse · ${a.alias} 有 ${serverUnread} 条未读`);
           unread.set(a.id,serverUnread); paintUnread(a.id);
-        } else if (bumped.length) {
+        } else if (!serverUnread && bumped.length && Date.now()-(lastNotifyAt.get(a.id)||0)>95000) {
           const n=(unread.get(a.id)||0)+bumped.length;
           unread.set(a.id,n); paintUnread(a.id);
           notify(`Muse · ${a.alias} 新消息${bumped[0].title?'：'+bumped[0].title:''}`);
@@ -468,7 +477,7 @@ async function checkUnread() {
       } catch { /* VM asleep or protocol mismatch; retry next cycle. */ }
     }
   }
-  setTimeout(checkUnread,30000);
+  setTimeout(checkUnread,90000);
 }
 // Realtime drain: local IPC only, events pushed by each account's
 // chat.subscribe stream. Badge/notice immediately; checkUnread poll
@@ -481,16 +490,16 @@ async function drainNotify() {
     try {
       const r:any = await invoke('museHistory',{id:a.id,action:'notifySubscribe'});
       const events = Array.isArray(r?.events) ? r.events : [];
-      if (!events.length || a.id===state.activeAccountId) continue;
+      if (!events.length || a.id===snapshot?.activeAccountId) continue;
       unread.set(a.id,(unread.get(a.id)||0)+events.length); paintUnread(a.id);
       const now = Date.now();
       if (now-(lastNotifyAt.get(a.id)||0) > 10000) {
         lastNotifyAt.set(a.id,now);
         notify(`Muse · ${a.alias} 新消息${events[events.length-1].title?'：'+events[events.length-1].title:''}`);
       }
-    } catch { /* stream down; 30s poll covers it */ }
+    } catch { /* stream down; 90s poll covers it */ }
   }
-  setTimeout(drainNotify,2000);
+  setTimeout(drainNotify,8000);
 }
 // New-mail watch: gateway mailbox poll every 10 minutes per warm account
 // sequential. Silent baseline first; a thread key never seen before
@@ -514,7 +523,7 @@ async function checkMail() {
       mailBaseline.set(a.id,keys);
       if (!prev) continue;
       const fresh = box.threads.filter(t=>!prev.has(t.subject+'|'+t.date+'|'+t.count));
-      if (fresh.length && a.id!==state.activeAccountId) {
+      if (fresh.length && a.id!==snapshot?.activeAccountId) {
         unread.set(a.id,(unread.get(a.id)||0)+fresh.length); paintUnread(a.id);
         notify(`Muse 邮箱 · ${a.alias} 新邮件：${fresh[0].subject}`);
       }
@@ -1131,6 +1140,19 @@ function renderTopBar(): string {
 
 // ------------------------------------------------------------------ Sidebar
 
+// Defer snapshot redraws between press and click (replacing the card loses click).
+let pressingCard = false;
+let pendingCardRender = false;
+function releaseCard() {
+  pressingCard = false;
+  if (pendingCardRender) {
+    pendingCardRender = false;
+    setTimeout(render,0);
+  }
+}
+window.addEventListener('pointerup',releaseCard,true);
+window.addEventListener('pointercancel',releaseCard,true);
+window.addEventListener('blur',releaseCard);
 let draggedAccountId: string | null = null;
 
 function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
@@ -1162,7 +1184,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         : isSplitSecond
           ? splitPaneCount === 3
             ? t("splitMiddleBadge", languagePref)
-            : t("splitSecondBadge", languagePref)
+            : t("splitRightBadge", languagePref)
           : "";
   const splitBadge = splitBadgeText
     ? `<span class="badge split-second-badge">${ICO.splitView} ${splitBadgeText}</span>`
@@ -1262,9 +1284,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         : "";
 
     return `
-      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
+      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}" title="${esc(compactTitle)}">
         <div class="acc-head">
-          <div class="acc-avatar-wrap">${badge}
+          <div class="acc-avatar-wrap" draggable="true" style="cursor:grab">${badge}
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
               ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
             </div>
@@ -1300,9 +1322,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   }
 
   return `
-    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
+    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""} ${isSplitSecond || isSplitThird ? "split-second" : ""}" data-select-account="${esc(acc.id)}">
       <div class="acc-head">
-        <div class="acc-avatar-wrap">${badge}
+        <div class="acc-avatar-wrap" draggable="true" style="cursor:grab">${badge}
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${avatarStyleFor(acc)}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
@@ -1363,17 +1385,17 @@ function renderSplitViewPanel(): string {
     snapshot.splitThirdAccountId && thirdCandidates.some((a) => a.id === snapshot!.splitThirdAccountId)
       ? snapshot.splitThirdAccountId
       : thirdCandidates[0]?.id || "";
-  const optsFor = (list: typeof candidates, selectedId: string) =>
+  const optsFor = (list: typeof candidates, selectedId: string, pane:string) =>
     list
       .map(
         (a) =>
-          `<option value="${esc(a.id)}" ${a.id === selectedId ? "selected" : ""}>${esc(a.alias)}</option>`
+          `<option value="${esc(a.id)}" ${a.id === selectedId ? "selected" : ""}>${pane} · ${esc(a.alias)}</option>`
       )
       .join("");
   const canThree = candidates.length >= 2;
   return `
     <div class="split-controls" title="${candidates.length ? t("splitHint", languagePref) : t("splitNeedTwo", languagePref)}">
-      <label for="split-view-toggle">${ICO.splitView}<span>${t("splitView", languagePref)}</span></label>
+      <label for="split-view-toggle">${ICO.splitView}<span>${t("splitView", languagePref)}</span><b>${enabled?bi("开","On"):bi("关","Off")}</b></label>
       <input type="checkbox" class="switch" id="split-view-toggle" aria-label="${t("splitView", languagePref)}" ${enabled ? "checked" : ""} ${candidates.length ? "" : "disabled"} />
       ${
         candidates.length === 0
@@ -1382,10 +1404,10 @@ function renderSplitViewPanel(): string {
                <button class="seg-btn ${paneCount === 2 ? "active" : ""}" data-split-panes="2">2</button>
                <button class="seg-btn ${paneCount === 3 ? "active" : ""}" data-split-panes="3" ${canThree ? "" : "disabled"}>3</button>
              </div>
-             <select class="select" id="split-second-select" title="${esc(candidates.find((a) => a.id === secondId)?.alias || "")}" aria-label="${t("splitSecondAccount", languagePref)}">${optsFor(candidates, secondId)}</select>
+             <select class="select" id="split-second-select" title="${esc(candidates.find((a) => a.id === secondId)?.alias || "")}" aria-label="${t("splitSecondAccount", languagePref)}">${optsFor(candidates, secondId, paneCount===3?bi("中","M"):bi("右","R"))}</select>
              ${
                paneCount === 3
-                 ? `<select class="select" id="split-third-select" title="${esc(candidates.find((a) => a.id === thirdId)?.alias || "")}" aria-label="${t("splitThirdAccount", languagePref)}">${optsFor(thirdCandidates, thirdId)}</select>`
+                 ? `<select class="select" id="split-third-select" title="${esc(candidates.find((a) => a.id === thirdId)?.alias || "")}" aria-label="${t("splitThirdAccount", languagePref)}">${optsFor(thirdCandidates, thirdId, bi("右","R"))}</select>`
                  : ""
              }`
       }
@@ -1656,7 +1678,7 @@ function renderAccountsStage(): string {
         <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${avatarStyleFor(acc)}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
-        <span class="subbar-title" title="${esc(acc.alias)}">${esc(acc.alias)}</span>
+        <span class="subbar-title" title="${esc(acc.alias)}">${snapshot.splitViewEnabled?bi("左 · ","L · "):""}${esc(acc.alias)}</span>
         </div>
         ${renderSplitViewPanel()}
         </div>
@@ -1978,7 +2000,7 @@ function renderSkillsPluginsStage(): string {
               <span style="font-weight:600;font-size:12.5px">内置预设：</span>
               ${presetChips}
               <div class="spacer"></div>
-              <span class="hint-text">目录：<code>${esc(snapshot.settings.skillsWatchDir || snapshot.skillsDir)}</code></span>
+              <span class="hint-text skills-path">目录：<code>${esc(snapshot.settings.skillsWatchDir || snapshot.skillsDir)}</code></span>
             </div>
           </div>
           <div class="section-grid">${cards || `<div class="hint-text">没有匹配的技能。</div>`}</div>
@@ -2420,7 +2442,7 @@ function renderSettingsStage(): string {
           <div class="panel-card">
             <div class="panel-card-title">本地数据目录</div>
             ${isWinPlatform() ? '<button class="btn" id="btn-export-debug">导出调试日志</button> <span class="hint-text">复制 debug.log 路径（首次抓取后生成）</span>' : ''}
-            <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
+            <div class="hint-text skills-path">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
           </div>
         </div>
       </div>
@@ -3085,7 +3107,7 @@ function renderModal(): string {
                 </div>
                 <div class="panel-card-desc">${spaces?esc(it.path || ''):esc([it.schedule,it.status].filter(Boolean).join(' · '))}</div>
               </div>
-              <button class="btn xs" data-path="${esc(it.path||'')}" ${spaces?`data-space-slug="${esc(spaceSlug(it))}" data-space-title="${esc(it.title)}"`:''} data-task-open-acc="${esc(it.accountId)}">${spaces && it.path?"Open":t("tasksOpenAccount", languagePref)}</button>
+              <button class="btn xs" data-path="${esc(it.path||'')}" ${spaces?`data-space-slug="${esc(spaceSlug(it))}" data-space-id="${esc(it.spaceId||'')}" data-space-title="${esc(it.title)}"`:''} data-task-open-acc="${esc(it.accountId)}">${spaces && it.path?"Open":t("tasksOpenAccount", languagePref)}</button>
             </div>
           </div>
         `
@@ -3489,7 +3511,7 @@ function bindEvents(): void {
         // (server-backed) ones open in a native child WebView on the
         // Space UI route. Never navigate the account chat view itself.
         const view:any = {kind:'space_view' as const,title:el.dataset.spaceTitle||'Space',accountId:accId,
-          path:el.dataset.path||'',slug,loading:true};
+          path:el.dataset.path||'',spaceId:el.dataset.spaceId,slug,loading:true};
         void (async () => {
           const acc = snapshot?.accounts.find(a=>a.id===accId);
           if (isKnownDynamicSpace(accId,slug)) {
@@ -3498,26 +3520,27 @@ function bindEvents(): void {
             catch (e) { if (modal === view) { Object.assign(view,{native:false,error:e instanceof Error?e.message:String(e)}); render(); } }
             return;
           }
-          const cached = readSpaceCache(accId,slug);
+          const key = spaceCacheKey(accId,slug);
+          const owner = modal;
+          const cached = await readSpaceCache(key);
+          if (owner !== modal) return;
           if (cached) Object.assign(view,{html:cached,loading:false});
           await openModal(view);
           try {
             if (!acc) throw new Error('账号不存在');
             const fetched = await fetchSpaceHtml(acc,slug);
-            if (modal !== view) return;
             if (fetched.dynamic) {
+              if (modal !== view) return;
               markDynamicSpace(accId,slug);
               await openNativeSpace(view);
               return;
             }
             const html = await inlineSpaceAssets(acc,slug,fetched.html);
-            writeSpaceCache(accId,slug,html);
-            if (modal === view && html !== cached) {
+            void writeSpaceCache(key,html);
+            // Never replace a live iframe: edits and scroll position belong to the user.
+            if (modal === view && !cached) {
               Object.assign(view,{html,loading:false});
-              // render() early-returns while a Space frame is live, so swap
-              // srcdoc in place; otherwise a stale cached shell would stay.
-              const frame=document.querySelector<HTMLIFrameElement>('.space-frame');
-              if (frame && cached) frame.srcdoc=spaceDocument(slug,html); else render();
+              render();
             }
           } catch (e) {
             if (modal === view && (!cached || view.native)) { Object.assign(view,{native:false,error:e instanceof Error?e.message:String(e),loading:false}); render(); }
@@ -3736,6 +3759,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-select-account]").forEach((el) => {
     const accId = el.dataset.selectAccount!;
+    el.onpointerdown = e => { if (e.button===0) pressingCard=true; };
     el.onclick = () => {
       if (unread.get(accId)) { unread.set(accId,0); paintUnread(accId); }
       void runAction(() => api.selectAccount(accId));
@@ -5015,6 +5039,7 @@ async function init(): Promise<void> {
     const editingBridge = fourWay.editing() && snapshot?.activeSection === next.activeSection;
     snapshot = next;
     if (editingBridge) return;
+    if (pressingCard && !appLocked) { pendingCardRender=true; return; }
     render();
     maybeAutoPromptUpdate(next);
   });
