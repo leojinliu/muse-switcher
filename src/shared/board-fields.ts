@@ -90,7 +90,7 @@ export function dedupeSpaces<T extends SpaceRow>(rows:T[]):T[] {
     // An explicit slug (protocol) beats a path-derived one; otherwise the
     // later (fresher) row's path wins.
     const keepSlug = row.slug ? slug : old.slug ? oldSlug : slug || oldSlug;
-    const path = keepSlug ? '/library/artifacts/'+keepSlug : row.path || old.path;
+    const path = (row.slug ? row.path : old.path) || (keepSlug ? '/library/artifacts/'+keepSlug : row.path || old.path);
     out[i]={...old,...row,
       title:old.title || row.title,
       slug:keepSlug || undefined, path,

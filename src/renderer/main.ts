@@ -310,7 +310,7 @@ function writeSpaceCache(accId:string, slug:string, html:string) {
 }
 // Dynamic (server-backed) Spaces never rendered in the srcdoc sandbox
 // (v1.8.43-45 white screen, zero data requests). They open in a native
-// child WebView sharing the account profile, loading the cvm route with
+// child WebView sharing the account profile, loading the Space UI route with
 // the account login; the account chat view itself is never navigated.
 const spaceDynamicKey = (accId:string, slug:string) => `spaceDynamic.v1:${accId}:${slug}`;
 const isKnownDynamicSpace = (accId:string, slug:string) => {
@@ -339,10 +339,15 @@ async function openNativeSpace(view:any) {
   await new Promise(r=>requestAnimationFrame(()=>r(null)));
   const slot = document.querySelector<HTMLElement>('.space-native-slot');
   const r = slot?.getBoundingClientRect();
-  if (!r) throw new Error('Space 面板未就绪');
+  if (modal !== view) return;
+  if (!r) throw new Error(`https://muse.ai${view.path}：Space 面板未就绪`);
   lastNativeBounds = [r.x,r.y,r.width,r.height].map(n=>Math.round(n)).join(',');
-  await invoke('openSpaceView',{id:view.accountId,slug:view.slug,
-    x:r.x,y:r.y,w:r.width,h:r.height});
+  try {
+    await invoke('openSpaceView',{id:view.accountId,slug:view.slug,path:view.path,
+      x:r.x,y:r.y,w:r.width,h:r.height});
+  } catch (e) {
+    throw new Error(`https://muse.ai${view.path}：${e instanceof Error ? e.message : String(e)}`);
+  }
   if (modal !== view) { void invoke('closeSpaceView').catch(()=>{}); return; }
   if (spaceZoom !== 1) void invoke('spaceViewZoom', spaceZoom).catch(()=>{});
 }
@@ -3482,7 +3487,7 @@ function bindEvents(): void {
       if (slug !== undefined) {
         // Static Spaces render in-app via export.html; dynamic
         // (server-backed) ones open in a native child WebView on the
-        // cvm route. Never navigate the account chat view itself.
+        // Space UI route. Never navigate the account chat view itself.
         const view:any = {kind:'space_view' as const,title:el.dataset.spaceTitle||'Space',accountId:accId,
           path:el.dataset.path||'',slug,loading:true};
         void (async () => {
@@ -3515,7 +3520,7 @@ function bindEvents(): void {
               if (frame && cached) frame.srcdoc=spaceDocument(slug,html); else render();
             }
           } catch (e) {
-            if (modal === view && !cached) { Object.assign(view,{native:false,error:e instanceof Error?e.message:String(e),loading:false}); render(); }
+            if (modal === view && (!cached || view.native)) { Object.assign(view,{native:false,error:e instanceof Error?e.message:String(e),loading:false}); render(); }
           }
         })();
         return;

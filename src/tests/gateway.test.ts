@@ -47,6 +47,7 @@ test('session/history projections and manifest allowlist, no synthetic task from
     throw Error(path);
   });
   assert.equal(result.tasks.length,2);
+  assert.equal(result.spaces[0].id,'uuid-1');
   assert.equal(result.spaces[0].path,'/library/artifacts/bridge-x');
   assert.equal(result.spaces[1].title,'Work');
   assert.equal(result.history[0].body,'hello');
@@ -71,4 +72,15 @@ test('export.html raw body chunks reassemble as HTML, HTTP error keeps stage',as
   const get2=client({send:()=>{},read:()=>errFrames.shift()});
   assert.equal(await get2('/spaces/nope/export.html',null,{raw:true}),null);
   assert.match(result.stage,/export\.html HTTP 404/);
+});
+
+test('dynamic Space UI route is separate from the gateway slug and rejects foreign links',async()=>{
+  const {probe,result}=helpers();
+  await probe(async(path:string)=>path==='/spaces/v2'?{spaces:[
+    {slug:'roon-zheng-zai-bo',space_id:'uuid-2',name:'Roon',url:'https://muse.ai/library/artifacts/uuid-2'},
+    {slug:'demo',name:'Demo',path:'/spaces/cvm/demo/',url:'https://other.example/space/demo',route:'/spaces/other'},
+  ]}:{result:{sessions:[]}});
+  assert.equal(result.spaces[0].slug,'roon-zheng-zai-bo');
+  assert.equal(result.spaces[0].path,'/library/artifacts/uuid-2');
+  assert.equal(result.spaces[1].path,'/library/artifacts/demo');
 });

@@ -2039,7 +2039,7 @@ impl AppManager {
 
       "openSpaceView" => {
         // Dynamic Space in a dedicated child WebView sharing the account
-        // profile (same proven pattern as scan views): loads the cvm
+        // profile (same proven pattern as scan views): loads the Space UI
         // route with the account login, bundle tunnel served by the
         // official page itself. The account chat view is never navigated.
         let id = arg0["id"].as_str().ok_or("缺少账号")?.to_owned();
@@ -2048,20 +2048,31 @@ impl AppManager {
           || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
           return Err("Space slug 无效".into());
         }
+        // /spaces/cvm/... is a gateway resource, not a browser route.
+        let path = arg0["path"].as_str().unwrap_or_default().trim_end_matches('/');
+        let key = ["/library/artifacts/", "/spaces/", "/space/"].iter()
+          .find_map(|prefix| path.strip_prefix(*prefix)).unwrap_or_default();
+        if key.is_empty() || key.len() > 128
+          || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+          return Err("Space 页面路径无效".into());
+        }
+        let target = format!("https://muse.ai{path}");
+        let url = Url::parse(&target).map_err(|_| "Space 地址无效")?;
         let num = |k: &str| arg0[k].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
         let (x, y, w, h) = (num("x"), num("y"), num("w").max(200.0), num("h").max(200.0));
-        let (acc, dir, old_label) = {
+        let (acc, dir, old_label, log) = {
           let mut st = self.inner.lock().await;
           let acc = st.store.accounts.iter().find(|a| a.id == id)
             .ok_or("账号不存在")?.clone();
           let old = st.space_view.take().map(|(label, ..)| label);
-          (acc, st.user_data_dir.join("profiles").join(&id), old)
+          (acc, st.user_data_dir.join("profiles").join(&id), old, ScanLog::open(&st.user_data_dir, &id).ok())
         };
         if let Some(old) = old_label {
           if let Some(wv) = app.get_webview(&old) { let _ = wv.close(); }
         }
-        let url = Url::parse(&format!("https://muse.ai/spaces/cvm/{slug}/"))
-          .map_err(|_| "Space 地址无效")?;
+        if let Some(log) = &log {
+          log.event("spaceView", "navigate", json!({"slug":slug,"target":target}));
+        }
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let label = format!("space-{}", uuid::Uuid::new_v4());
         let mut builder = tauri::webview::WebviewBuilder::new(
@@ -2092,31 +2103,47 @@ impl AppManager {
         let mgr_probe = Arc::clone(self);
         let app_probe = app.clone();
         tauri::async_runtime::spawn(async move {
-          tokio::time::sleep(Duration::from_secs(8)).await;
-          let still = {
+          for delay in [2, 6, 8] {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            let Some(wv) = app_probe.get_webview(&label) else { return };
+            let probe = Self::eval_json(&wv, r#"(()=>{
+              const text=(document.body?.innerText||'').trim();
+              const missing=/(?:^|\n)\s*(?:404\s*[-:–]?\s*)?(?:page not found|页面不存在|找不到页面|404)\s*(?:$|\n)/i;
+              return {href:location.origin+location.pathname,
+                status:performance.getEntriesByType('navigation')[0]?.responseStatus||0,
+                missing:missing.test(text)||/^page not found\b/i.test(document.title),
+                blank:text.length<2&&!document.querySelector('iframe,canvas,video')};
+            })()"#).await.unwrap_or(Value::Null);
             let st = mgr_probe.inner.lock().await;
-            st.space_view.as_ref().map(|(l, ..)| l.clone()) == Some(label.clone())
-          };
-          if !still { return; }
-          let Some(wv) = app_probe.get_webview(&label) else { return };
-          let probe = Self::eval_json(&wv,
-            "(()=>({href:location.href,title:document.title,text:(document.body?.innerText||'').trim().length}))()",
-          ).await;
-          let Some(probe) = probe else { return };
-          let href = probe["href"].as_str().unwrap_or_default();
-          let text_len = probe["text"].as_u64().unwrap_or(0);
-          let problem = if !href.contains(&format!("/spaces/cvm/{slug}")) {
-            Some(format!("Space 被重定向到 {href}（cvm 路由未直达）"))
-          } else if text_len < 2 {
-            Some(format!("Space 页面已打开但无内容（标题「{}」，{href}）",
-              probe["title"].as_str().unwrap_or_default()))
-          } else { None };
-          if let Some(msg) = problem {
+            if !st.space_view.as_ref().is_some_and(|(l, ..)| l == &label) { return; }
+            drop(st);
+            let href = probe["href"].as_str().unwrap_or("").trim_end_matches('/');
+            let status = probe["status"].as_u64().unwrap_or(0);
+            let missing = probe["missing"].as_bool().unwrap_or(false);
+            let blank = probe["blank"].as_bool().unwrap_or(true);
+            let problem = if missing { "Page not found" }
+              else if status >= 400 { "页面请求失败" }
+              else if href.is_empty() { "无法读取页面状态" }
+              else if href != target { "页面被重定向" }
+              else if blank { "页面无内容" }
+              else { "" };
+            if let Some(log) = &log {
+              // Never persist arbitrary redirect paths or authentication parameters.
+              let actual = if href == target { href } else { "other/unknown" };
+              log.event("spaceView", "probe", json!({"target":target,"actual":actual,"status":status,"error":problem}));
+            }
+            if problem.is_empty() && delay >= 6 { return; }
+            if delay < 8 && !missing && status < 400 { continue; }
+            let http = if status > 0 { format!("HTTP {status}") } else { "HTTP 状态未知".to_owned() };
+            let redirect = if href.is_empty() || href == target { String::new() }
+              else { format!(" → {href}") };
+            let msg = format!("{target}{redirect}：{problem}（{http}）");
             if let Some(mgr_wv) = app_probe.get_webview("manager") {
               let js = format!("window.__museSpaceViewStatus && window.__museSpaceViewStatus({});",
                 json!(msg));
               let _ = mgr_wv.eval(&js);
             }
+            return;
           }
         });
         Ok(Value::Bool(true))

@@ -303,8 +303,18 @@
     if(!title) return;
     if(/^spaces?$/i.test(kind)) {
       const slug=valid(row.slug)?row.slug:'';
-      const id=slug||row.space_id||row.id;
-      if(valid(id)) result.spaces.push({id,title,emoji:text(row.emoji),slug,path:slug?'/library/artifacts/'+slug:''});
+      const spaceId=[row.space_id,row.id].find(valid)||'';
+      const id=spaceId||slug;
+      if(!id) return;
+      // Only accept a Muse UI route naming this row. CVM is a gateway endpoint.
+      const route=[row.path,row.route,row.url,row.href,row.space_url].map(text)
+        .map(v=>v.replace(/^https:\/\/muse\.ai\//,'/'))
+        .find(v=>{
+          const key=/^\/(?:library\/artifacts|spaces?)\/([\w-]{1,128})\/?$/.exec(v)?.[1];
+          return key && (key===slug || key===spaceId);
+        });
+      const path=route||'/library/artifacts/'+(slug||id);
+      result.spaces.push({id,title,emoji:text(row.emoji),slug,path});
     } else if(/^(scheduled_tasks?|tasks?|cron|schedule|schedules)$/i.test(kind)) {
       const schedule=text(row.schedule)||text(row.cron)||text(row.recurrence)||text(row.cadence)||text(row.mode);
       const next=row.next_run_at??row.nextRunAt??row.next_run_at_utc;
