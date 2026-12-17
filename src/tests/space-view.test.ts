@@ -423,3 +423,162 @@ test('Native localStorage in Space iframe hydrates seeded keys and mirrors mutat
   assert.equal(posted.some(m=>m.__spaceStorage && m.op==='set' && m.k==='bridge_key' && m.v==='updated-key'),true);
   assert.equal(posted.some(m=>m.__spaceStorage && m.k==='ephemeral'),false);
 });
+
+test('Shell keeps data-space-content across transient invisibility and falls back to hidden Space frame',()=>{
+  const styles:Array<{textContent:string;isConnected:boolean}>=[];
+  const makeFrame=(opts:{src:string;w:number;h:number;display?:string;preferred?:boolean;srcdoc?:boolean})=>{
+    const attrs=new Set<string>(opts.srcdoc?['srcdoc']:[]);
+    const inlineStyle:Record<string,string>={};
+    return {
+      src:opts.src,
+      isConnected:true,
+      clientWidth:opts.w,
+      clientHeight:opts.h,
+      loading:'lazy',
+      contentWindow:{},
+      _display:opts.display||'block',
+      _w:opts.w,
+      _h:opts.h,
+      style:{
+        _props:inlineStyle,
+        setProperty:(k:string,v:string)=>{inlineStyle[k]=v;},
+      },
+      matches:(s:string)=>s==='iframe' || (!!opts.preferred && s.includes('/spaces/cvm/')),
+      hasAttribute:(k:string)=>attrs.has(k),
+      setAttribute:(k:string)=>{attrs.add(k);},
+      removeAttribute:(k:string)=>{attrs.delete(k);},
+      getAttribute:(k:string)=>k==='loading'?'lazy':null,
+      getBoundingClientRect:function(){return {width:this._w,height:this._h};},
+    };
+  };
+
+  // 1) Hidden space frame fallback when no visible candidate exists.
+  const hiddenThirdParty=makeFrame({src:'https://example.com/embed',w:500,h:500,display:'none'});
+  const hiddenSmallSpace=makeFrame({src:'about:blank',w:10,h:10,display:'none',srcdoc:true});
+  const hiddenLargeSpace=makeFrame({src:'https://muse.ai/spaces/cvm/roon/',w:0,h:0,display:'none',preferred:true});
+  let frames=[hiddenThirdParty,hiddenSmallSpace,hiddenLargeSpace];
+  const intervals:Function[]=[];
+  const doc={
+    baseURI:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',
+    documentElement:{append:(el:{textContent:string;isConnected:boolean})=>{el.isConnected=true;styles.push(el);}},
+    createElement:()=>({textContent:'',isConnected:false,setAttribute:()=>{}}),
+    querySelector:(s:string)=>s==='iframe[data-space-content]' ? frames.find(f=>f.hasAttribute('data-space-content'))||null : null,
+    querySelectorAll:(s:string)=>s==='iframe' ? frames : [],
+  };
+  const win:Record<string,unknown>={open:()=>{},addEventListener:()=>{}};
+  class FakeObserver { observe(){} }
+  runInNewContext(script,{
+    location:{href:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',hostname:'muse.ai',pathname:'/library/artifacts/roon-zheng-zai-bo'},
+    document:doc,top:win,parent:win,window:win,URL,setTimeout,
+    setInterval:(fn:Function)=>{intervals.push(fn);return intervals.length;},
+    MutationObserver:FakeObserver,
+    getComputedStyle:(f:{_display:string})=>({display:f._display,visibility:'visible',opacity:'1'}),
+  });
+  assert.equal(hiddenThirdParty.hasAttribute('data-space-content'),false);
+  assert.equal(hiddenLargeSpace.hasAttribute('data-space-content'),true);
+  assert.equal(hiddenLargeSpace.style._props.position,'fixed');
+  assert.equal(hiddenLargeSpace.style._props.background,'#0d0d0d');
+  assert.match(styles[0].textContent,/background:#0d0d0d!important/);
+
+  // 2) Transient invisibility must NOT unmark current frame on periodic remount.
+  hiddenLargeSpace._display='block';
+  hiddenLargeSpace._w=960;
+  hiddenLargeSpace._h=700;
+  intervals[0]();
+  assert.equal(hiddenLargeSpace.hasAttribute('data-space-content'),true);
+  hiddenLargeSpace._display='none';
+  hiddenLargeSpace._w=0;
+  hiddenLargeSpace._h=0;
+  intervals[0]();
+  assert.equal(hiddenLargeSpace.hasAttribute('data-space-content'),true);
+
+  // 3) Only switch when a different visible preferred frame appears.
+  const replacement=makeFrame({src:'https://muse.ai/spaces/cvm/roon-v2/',w:960,h:700,preferred:true});
+  frames=[hiddenLargeSpace,replacement];
+  intervals[0]();
+  assert.equal(hiddenLargeSpace.hasAttribute('data-space-content'),false);
+  assert.equal(replacement.hasAttribute('data-space-content'),true);
+});
+
+test('Shell discovers and styles Space iframe inside open shadow roots',()=>{
+  const docStyles:Array<{textContent:string;isConnected:boolean}>=[];
+  const shadowStyles:Array<{textContent:string;isConnected:boolean;_attrs:Set<string>}>=[];
+  const frameAttrs=new Set<string>();
+  const inlineStyle:Record<string,string>={};
+  const hostAttrs=new Set<string>();
+
+  const shadowRoot:any={
+    host:null as any,
+    append:(el:any)=>{el.isConnected=true;shadowStyles.push(el);},
+    querySelector:(s:string)=>{
+      if (s==='iframe[data-space-content]') return frameAttrs.has('data-space-content') ? shadowFrame : null;
+      if (s==='style[data-space-shadow-style]') return shadowStyles.find(x=>x._attrs.has('data-space-shadow-style'))||null;
+      return null;
+    },
+    querySelectorAll:(s:string)=>s==='iframe' ? [shadowFrame] : [],
+  };
+  const shadowHost={
+    shadowRoot,
+    setAttribute:(k:string)=>{hostAttrs.add(k);},
+    hasAttribute:(k:string)=>hostAttrs.has(k),
+    getRootNode:()=>doc,
+  };
+  shadowRoot.host=shadowHost;
+  const shadowFrame={
+    src:'https://muse.ai/spaces/cvm/roon/',
+    isConnected:true,
+    clientWidth:960,
+    clientHeight:700,
+    loading:'lazy',
+    contentWindow:{},
+    style:{setProperty:(k:string,v:string)=>{inlineStyle[k]=v;}},
+    getRootNode:()=>shadowRoot,
+    matches:(s:string)=>s==='iframe' || s.includes('/spaces/cvm/'),
+    hasAttribute:(k:string)=>frameAttrs.has(k),
+    setAttribute:(k:string)=>{frameAttrs.add(k);},
+    removeAttribute:(k:string)=>{frameAttrs.delete(k);},
+    getAttribute:(k:string)=>k==='loading'?'lazy':null,
+    getBoundingClientRect:()=>({width:960,height:700}),
+  };
+
+  const doc:any={
+    baseURI:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',
+    documentElement:{append:(el:any)=>{el.isConnected=true;docStyles.push(el);}},
+    createElement:()=>{
+      const attrs=new Set<string>();
+      return {textContent:'',isConnected:false,_attrs:attrs,setAttribute:(k:string)=>{attrs.add(k);}};
+    },
+    querySelector:()=>null,
+    querySelectorAll:(s:string)=>s==='*' ? [shadowHost] : [],
+  };
+  const opened:string[]=[];
+  let onMessage:Function|undefined;
+  const win:Record<string,unknown>={
+    open:(u:string)=>opened.push(u),
+    addEventListener:(name:string,fn:Function)=>{if (name==='message') onMessage=fn;},
+  };
+  const observed:any[]=[];
+  class FakeObserver { observe(target:any){observed.push(target);} }
+  runInNewContext(script,{
+    location:{href:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',hostname:'muse.ai',pathname:'/library/artifacts/roon-zheng-zai-bo'},
+    document:doc,top:win,parent:win,window:win,URL,setTimeout,
+    MutationObserver:FakeObserver,
+    getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),
+  });
+
+  assert.equal(shadowFrame.hasAttribute('data-space-content'),true);
+  assert.equal(shadowFrame.loading,'eager');
+  assert.equal(inlineStyle.position,'fixed');
+  assert.equal(inlineStyle.inset,'0');
+  assert.equal(inlineStyle.width,'100%');
+  assert.equal(inlineStyle.height,'100%');
+  assert.equal(inlineStyle['z-index'],'2147483646');
+  assert.equal(inlineStyle.background,'#0d0d0d');
+  assert.equal(shadowStyles.length,1);
+  assert.match(shadowStyles[0].textContent,/iframe\[data-space-content\]/);
+  assert.equal(hostAttrs.has('data-space-shadow-host'),true);
+  assert.ok(observed.includes(shadowRoot));
+  // External link relay works for shadow-root iframe too.
+  onMessage?.({data:{__spaceOpenLink:true,url:'https://x.com/shadow/1'},source:shadowFrame.contentWindow});
+  assert.deepEqual(opened,['https://x.com/shadow/1']);
+});

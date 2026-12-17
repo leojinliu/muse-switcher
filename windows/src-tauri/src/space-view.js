@@ -30,8 +30,20 @@
     // Keep the original frame and its MessagePort alive. Hide only the Muse
     // rail (never any wrapper containing an iframe or main), and stretch a
     // verified visible Space iframe over the viewport without hiding siblings.
+    const frameCss = `
+      iframe[data-space-content] {
+        position:fixed!important; inset:0!important; width:100%!important; height:100%!important;
+        max-width:none!important; max-height:none!important; margin:0!important; padding:0!important;
+        border:none!important; z-index:2147483646!important;
+        display:block!important; visibility:visible!important; opacity:1!important;
+        background:#0d0d0d!important;
+      }
+    `;
     const style = document.createElement('style');
     style.textContent = `
+      html, body, [data-slot="sidebar-inset"], [data-slot="sidebar-gap"] {
+        background:#0d0d0d!important;
+      }
       [data-slot="sidebar"]:not(:has(iframe,main,[role="main"])),
       [data-slot="sidebar-gap"]:not(:has(iframe,main,[role="main"])),
       [data-slot="sidebar-container"]:not(:has(iframe,main,[role="main"])),
@@ -50,26 +62,65 @@
       [role="complementary"]:not(:has(iframe,main,[role="main"])):not(main *):not([role="main"] *),
       [data-space-muse-rail]:not(:has(iframe,main,[role="main"])) { display:none!important }
       [data-slot="sidebar-inset"] { margin-inline-start:0!important; margin-left:0!important }
-      html:has(iframe[data-space-content]), body:has(iframe[data-space-content]) {
+      html:has(iframe[data-space-content],[data-space-shadow-host]),
+      body:has(iframe[data-space-content],[data-space-shadow-host]) {
         overflow:hidden!important;
       }
-      body:has(iframe[data-space-content]), body *:has(iframe[data-space-content]) {
+      body:has(iframe[data-space-content],[data-space-shadow-host]),
+      body *:has(iframe[data-space-content],[data-space-shadow-host]),
+      [data-space-shadow-host] {
         transform:none!important; filter:none!important; backdrop-filter:none!important;
         perspective:none!important; contain:none!important; container-type:normal!important;
         isolation:auto!important; z-index:auto!important; will-change:auto!important;
       }
-      iframe[data-space-content] {
-        position:fixed!important; inset:0!important; width:100%!important; height:100%!important;
-        max-width:none!important; max-height:none!important; margin:0!important; padding:0!important;
-        border:none!important; z-index:2147483646!important;
-        display:block!important; visibility:visible!important; opacity:1!important;
-      }
+      ${frameCss}
     `;
     const railMarkers = 'a[href="/"],a[href="/library"],a[href="/spaces"],a[href="/mail"],a[href^="/c/"],'
       + '[data-hatch-avatar-host],[data-avatar-parity-side],[data-testid="profile-avatar" i],'
       + 'button[aria-label*="Search" i],button[aria-label*="Profile" i],button[aria-label*="Account" i],'
       + 'button[aria-label*="Music" i],button[aria-label*="Audio" i],button[aria-label*="Sound" i],'
       + 'button[aria-label*="搜索"],button[aria-label*="音乐"],button[aria-label*="个人资料"]';
+    const observedRoots = new WeakSet();
+    let onMutations = () => {};
+    const observeRoot = root => {
+      if (!root || observedRoots.has(root) || typeof MutationObserver !== 'function') return;
+      observedRoots.add(root);
+      try { new MutationObserver(onMutations).observe(root, { subtree: true, childList: true }); } catch {}
+    };
+    const collectRoots = () => {
+      const seen = new Set();
+      const out = [];
+      const visit = root => {
+        if (!root || seen.has(root)) return;
+        seen.add(root);
+        out.push(root);
+        observeRoot(root);
+        if (typeof root.querySelectorAll !== 'function') return;
+        for (const el of root.querySelectorAll('*')) {
+          if (el && el.shadowRoot) visit(el.shadowRoot);
+        }
+      };
+      visit(document);
+      return out;
+    };
+    const queryAll = (sel, roots = collectRoots()) => {
+      const seen = new Set();
+      const out = [];
+      for (const root of roots) {
+        if (typeof root.querySelectorAll !== 'function') continue;
+        for (const el of root.querySelectorAll(sel)) {
+          if (el && !seen.has(el)) { seen.add(el); out.push(el); }
+        }
+      }
+      return out;
+    };
+    const findMarked = (roots = collectRoots()) => {
+      for (const root of roots) {
+        const hit = root.querySelector?.('iframe[data-space-content]');
+        if (hit) return hit;
+      }
+      return null;
+    };
     const isNarrowLeftRail = el => {
       if (!el || el === document.documentElement || el === document.body) return false;
       if (el.matches?.('iframe') || el.matches?.('main') || el.matches?.('[role="main"]')) return false;
@@ -87,14 +138,17 @@
       const textLen = (el.innerText || '').trim().length;
       return buttons >= 3 && textLen <= 80;
     };
-    const markRail = () => {
-      if (typeof document.querySelectorAll !== 'function') return;
-      const candidates = [...document.querySelectorAll('body > div, #__next > div, #root > div, div, section')]
+    const markRail = roots => {
+      const candidates = queryAll('body > div, #__next > div, #root > div, div, section', roots)
         .filter(el => !el.hasAttribute?.('data-space-muse-rail') && isNarrowLeftRail(el));
       for (const el of candidates) {
         if (el.parentElement && candidates.includes(el.parentElement)) continue;
         el.setAttribute('data-space-muse-rail', '');
       }
+    };
+    const frameArea = f => {
+      const r = typeof f.getBoundingClientRect === 'function' ? f.getBoundingClientRect() : {width: f.clientWidth || 0, height: f.clientHeight || 0};
+      return Math.max(0, r.width || 0) * Math.max(0, r.height || 0);
     };
     const visible = f => {
       if (!f || !f.isConnected) return false;
@@ -103,43 +157,100 @@
       const r = typeof f.getBoundingClientRect === 'function' ? f.getBoundingClientRect() : {width: f.clientWidth || 0, height: f.clientHeight || 0};
       return r.width > 180 && r.height > 120;
     };
+    const isPreferred = f => !!f.matches?.('iframe[src*="/spaces/cvm/"],iframe[src*="/spaces/v2/"],iframe[title*="space" i]');
     const isSpaceFrame = f =>
       f.hasAttribute?.('srcdoc') || !f.src || /^(?:about:|blob:|https:\/\/(?:[\w-]+\.)*muse\.ai\/)/i.test(f.src);
-    const pick = () => {
-      const frames = [...document.querySelectorAll('iframe')].filter(visible);
-      const preferred = frames.find(f => f.matches?.('iframe[src*="/spaces/cvm/"],iframe[src*="/spaces/v2/"],iframe[title*="space" i]'));
-      if (preferred) return preferred;
-      return frames.filter(isSpaceFrame)
-        .sort((a,b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0] || null;
+    const applyFrameStyle = f => {
+      const s = f.style;
+      if (s && typeof s.setProperty === 'function') {
+        s.setProperty('position', 'fixed', 'important');
+        s.setProperty('inset', '0', 'important');
+        s.setProperty('width', '100%', 'important');
+        s.setProperty('height', '100%', 'important');
+        s.setProperty('max-width', 'none', 'important');
+        s.setProperty('max-height', 'none', 'important');
+        s.setProperty('margin', '0', 'important');
+        s.setProperty('padding', '0', 'important');
+        s.setProperty('border', 'none', 'important');
+        s.setProperty('z-index', '2147483646', 'important');
+        s.setProperty('display', 'block', 'important');
+        s.setProperty('visibility', 'visible', 'important');
+        s.setProperty('opacity', '1', 'important');
+        s.setProperty('background', '#0d0d0d', 'important');
+      }
+      let root = typeof f.getRootNode === 'function' ? f.getRootNode() : null;
+      while (root && root !== document) {
+        if (typeof root.querySelector === 'function' && !root.querySelector('style[data-space-shadow-style]') && typeof root.append === 'function') {
+          const ss = document.createElement('style');
+          ss.setAttribute?.('data-space-shadow-style', '');
+          ss.textContent = frameCss;
+          root.append(ss);
+        }
+        const host = root.host;
+        if (host && typeof host.setAttribute === 'function') host.setAttribute('data-space-shadow-host', '');
+        root = host && typeof host.getRootNode === 'function' ? host.getRootNode() : null;
+      }
     };
-    const mount = () => {
+    const pick = allFrames => {
+      const vis = allFrames.filter(visible);
+      const preferred = vis.find(isPreferred);
+      if (preferred) return preferred;
+      const visSpace = vis.filter(isSpaceFrame).sort((a, b) => frameArea(b) - frameArea(a))[0];
+      if (visSpace) return visSpace;
+      const connected = allFrames.filter(f => f && f.isConnected !== false && isSpaceFrame(f));
+      if (!connected.length) return null;
+      return connected.sort((a, b) => (Number(isPreferred(b)) - Number(isPreferred(a))) || (frameArea(b) - frameArea(a)))[0] || null;
+    };
+    const mount = (fromInterval = false) => {
       if (!style.isConnected && document.documentElement) document.documentElement.append(style);
-      markRail();
-      const current = document.querySelector('iframe[data-space-content]');
-      if (current && !visible(current)) current.removeAttribute('data-space-content');
-      const frame = pick();
-      if (frame && !frame.hasAttribute('data-space-content')) {
-        if (current && current !== frame) current.removeAttribute('data-space-content');
-        frame.setAttribute('data-space-content','');
-        if (frame.getAttribute?.('loading') === 'lazy') frame.loading='eager';
+      const roots = collectRoots();
+      const current = findMarked(roots);
+      if (fromInterval && current && current.isConnected && visible(current)) {
+        applyFrameStyle(current);
+        return;
+      }
+      markRail(roots);
+      const allFrames = queryAll('iframe', roots);
+      if (current && current.isConnected) {
+        const betterPreferred = allFrames.find(f => f !== current && visible(f) && isPreferred(f));
+        if (betterPreferred && (!isPreferred(current) || !visible(current))) {
+          current.removeAttribute('data-space-content');
+          betterPreferred.setAttribute('data-space-content', '');
+          applyFrameStyle(betterPreferred);
+          if (betterPreferred.getAttribute?.('loading') === 'lazy') betterPreferred.loading = 'eager';
+        } else {
+          applyFrameStyle(current);
+        }
+        return;
+      }
+      if (current) current.removeAttribute('data-space-content');
+      const frame = pick(allFrames);
+      if (frame) {
+        frame.setAttribute('data-space-content', '');
+        applyFrameStyle(frame);
+        if (frame.getAttribute?.('loading') === 'lazy') frame.loading = 'eager';
       }
     };
     // Ignore board content churn; only inspect added frame trees or rail mounts.
-    new MutationObserver(records=>{
-      if (!style.isConnected || records.some(r=>[...r.addedNodes].some(n=>n.matches?.('iframe') || n.querySelector?.('iframe') || isNarrowLeftRail(n)))) {
+    onMutations = records => {
+      if (!style.isConnected || records.some(r => [...r.addedNodes].some(n =>
+        n.matches?.('iframe') || n.querySelector?.('iframe') || n.shadowRoot || isNarrowLeftRail(n)
+      ))) {
         mount();
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(mount);
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => mount());
       }
-    }).observe(document,{subtree:true,childList:true});
+    };
+    observeRoot(document);
     let retries = 0;
     const schedule = () => {
-      if (document.querySelector('iframe[data-space-content]') || retries >= 6) return;
+      if (findMarked() || retries >= 6) return;
       retries++;
-      setTimeout(() => { mount(); if (!document.querySelector('iframe[data-space-content]')) schedule(); }, 400);
+      setTimeout(() => { mount(); if (!findMarked()) schedule(); }, 400);
     };
     mount();
     schedule();
-    window.addEventListener('load',e=>{ if (e.target===document || e.target?.matches?.('iframe')) mount(); },true);
+    if (typeof setInterval === 'function') setInterval(() => mount(true), 1000);
+    window.addEventListener('load', e => { if (e.target === document || e.target?.matches?.('iframe')) mount(); }, true);
 
     // Persistent per-Space storage host for sandboxed/ephemeral Space iframes.
     // Mirrors mutations into top-level https://muse.ai localStorage immediately
@@ -226,7 +337,7 @@
         return;
       }
       if (!e.data?.__spaceOpenLink) return;
-      if (![...document.querySelectorAll('iframe')].some(f=>f.contentWindow===e.source)) return;
+      if (!queryAll('iframe').some(f=>f.contentWindow===e.source)) return;
       const url = external(e.data.url);
       if (url) window.open(url,'_blank','noopener'); // handled by on_new_window
     });

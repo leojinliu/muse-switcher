@@ -1332,9 +1332,10 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           ? `<span class="compact-warm-pill working">工作中</span>`
           : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : "";
+    const displayAccountTag = (tag: string) => (tag === "External" ? "External Agents" : tag);
     const tagPills =
       acc.tags && acc.tags.length > 0
-        ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}</div>`
+        ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(displayAccountTag(t))}</span>`).join("")}</div>`
         : "";
 
     return `
@@ -1398,7 +1399,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       ${pageErr ? `<div class="msg-err">${esc(pageErr.message)}</div>` : ""}
       ${quotaHtml}
 
-      ${(acc.tags||[]).length ? `<div class="acc-tag-row">${acc.tags!.map(t=>`<span class="acc-tag-pill">${esc(t)}</span>`).join('')}</div>` : ''}
+      ${(acc.tags||[]).length ? `<div class="acc-tag-row">${acc.tags!.map(t=>`<span class="acc-tag-pill">${esc(t === "External" ? "External Agents" : t)}</span>`).join('')}</div>` : ''}
 
       <div class="acc-ops" data-stop-prop="1">
         <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 标签 / 代理 / Cookie">${ICO.sliders} 配置</button>
@@ -1514,7 +1515,7 @@ function renderSidebar(): string {
       allTags.length > 0
         ? `<div class="tag-filter-row">
             <button class="tag-chip ${selectedAccountTag === "" ? "active" : ""}" data-filter-tag="">全部</button>
-            ${allTags.map((t) => `<button class="tag-chip ${selectedAccountTag === t ? "active" : ""}" data-filter-tag="${esc(t)}">${esc(t)}</button>`).join("")}
+            ${allTags.map((t) => `<button class="tag-chip ${selectedAccountTag === t ? "active" : ""}" data-filter-tag="${esc(t)}">${esc(t === "External" ? "External Agents" : t)}</button>`).join("")}
           </div>`
         : "";
 
@@ -2659,7 +2660,7 @@ function renderModal(): string {
     return `<div class="modal-backdrop" id="modal-backdrop"><div class="modal-box" style="width:min(380px,94vw)">
       <div class="modal-head">${t("addAccount", languagePref)}<button class="icon-op" id="btn-close-modal">${ICO.close}</button></div>
       <div class="modal-body"><button class="btn" id="add-muse">Muse account</button>
-        <button class="btn" id="add-agent">外援 account</button></div></div></div>`;
+        <button class="btn" id="add-agent">External account</button></div></div></div>`;
   }
 
   if (modal.kind === "account") {
