@@ -211,3 +211,215 @@ test('spaceShim filters noise/unknown errors, keeps critical script & blank-rend
   assert.match(elements.get('__space_err_msg').textContent,/Space 未渲染/);
   assert.equal(timers.length,countBefore);
 });
+
+test('Shell hides narrow left icon rail precisely while guarding iframe/main containers and stacking contexts',()=>{
+  const styles:Array<{textContent:string;isConnected:boolean}>=[];
+  const makeEl=(opts:{
+    tag?:string; left:number; width:number; height:number;
+    hasIframe?:boolean; hasMain?:boolean; inMain?:boolean;
+    hasMarker?:boolean; controls?:number; buttons?:number; text?:string;
+  })=>{
+    const attrs=new Set<string>();
+    return {
+      isConnected:true,
+      innerText:opts.text||'',
+      parentElement:null as any,
+      matches:(s:string)=>opts.tag ? s===opts.tag : false,
+      closest:(s:string)=>!!opts.inMain && s.includes('main') ? {} : null,
+      hasAttribute:(k:string)=>attrs.has(k),
+      setAttribute:(k:string)=>{attrs.add(k);},
+      removeAttribute:(k:string)=>{attrs.delete(k);},
+      getBoundingClientRect:()=>({left:opts.left,width:opts.width,height:opts.height}),
+      querySelector:(s:string)=>{
+        if (s.includes('iframe') && opts.hasIframe) return {};
+        if (s.includes('main') && opts.hasMain) return {};
+        if (s.includes('data-hatch-avatar-host') && opts.hasMarker) return {};
+        return null;
+      },
+      querySelectorAll:(s:string)=>{
+        if (s.includes('svg')) return new Array(opts.controls??0).fill({});
+        if (s.includes('button')) return new Array(opts.buttons??0).fill({});
+        return [];
+      },
+    };
+  };
+  const iconRail=makeEl({left:0,width:56,height:760,hasMarker:true,controls:4,buttons:4});
+  const iframeWrapper=makeEl({left:0,width:56,height:760,hasIframe:true,hasMarker:true,controls:4,buttons:4});
+  const mainWrapper=makeEl({left:0,width:56,height:760,hasMain:true,hasMarker:true,controls:4,buttons:4});
+  const insideMain=makeEl({left:0,width:56,height:760,inMain:true,hasMarker:true,controls:4,buttons:4});
+  const widePanel=makeEl({left:0,width:920,height:760,hasMarker:true,controls:6,buttons:6});
+  const visibleSpace={
+    src:'https://muse.ai/spaces/cvm/roon/',
+    isConnected:true, clientWidth:960, clientHeight:700, loading:'eager', contentWindow:{},
+    _attrs:new Set<string>(),
+    matches:(s:string)=>s==='iframe' || s.includes('/spaces/cvm/'),
+    hasAttribute(k:string){return this._attrs.has(k);},
+    setAttribute(k:string){this._attrs.add(k);},
+    removeAttribute(k:string){this._attrs.delete(k);},
+    getAttribute:()=>null,
+    getBoundingClientRect:()=>({left:56,width:960,height:700}),
+  };
+  const divs=[iconRail,iframeWrapper,mainWrapper,insideMain,widePanel];
+  const document={
+    baseURI:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',
+    documentElement:{append:(el:{textContent:string;isConnected:boolean})=>{el.isConnected=true;styles.push(el);}},
+    body:{},
+    createElement:()=>({textContent:'',isConnected:false}),
+    querySelector:(s:string)=>s==='iframe[data-space-content]' && visibleSpace.hasAttribute('data-space-content') ? visibleSpace : null,
+    querySelectorAll:(s:string)=>s==='iframe' ? [visibleSpace] : divs,
+  };
+  const window:Record<string,unknown>={
+    innerHeight:800,
+    open:()=>{},
+    addEventListener:()=>{},
+  };
+  const location={href:'https://muse.ai/library/artifacts/roon-zheng-zai-bo',hostname:'muse.ai',pathname:'/library/artifacts/roon-zheng-zai-bo'};
+  class FakeObserver { observe(){} }
+  runInNewContext(script,{
+    location,document,top:window,parent:window,window,URL,setTimeout,
+    MutationObserver:FakeObserver,
+    getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),
+  });
+  const css=styles[0].textContent;
+  // Guarded narrow icon rail selectors & stacking-context escape present; no wildcard or sibling hiding.
+  assert.match(css,/header:not\(:has\(iframe,main,\[role="main"\]\)\)/);
+  assert.match(css,/\[data-space-muse-rail\]:not\(:has\(iframe,main,\[role="main"\]\)\)/);
+  assert.match(css,/z-index:auto!important/);
+  assert.match(css,/isolation:auto!important/);
+  assert.match(css,/container-type:normal!important/);
+  assert.doesNotMatch(css,/data-testid\*="sidebar"/i);
+  assert.doesNotMatch(css,/>\s*:not\([^)]*data-space-content[^)]*\)\s*\{\s*display\s*:\s*none/i);
+  // Only the narrow left icon rail is marked; containers holding iframe/main or inside main are never marked.
+  assert.equal(iconRail.hasAttribute('data-space-muse-rail'),true);
+  assert.equal(iframeWrapper.hasAttribute('data-space-muse-rail'),false);
+  assert.equal(mainWrapper.hasAttribute('data-space-muse-rail'),false);
+  assert.equal(insideMain.hasAttribute('data-space-muse-rail'),false);
+  assert.equal(widePanel.hasAttribute('data-space-muse-rail'),false);
+  assert.equal(visibleSpace.hasAttribute('data-space-content'),true);
+});
+
+test('Dynamic Space localStorage persists across opaque sandbox reopen/restart and isolates third-party iframes',()=>{
+  // 1) Run top-level Muse shell with empty initial seed.
+  const shellLSData:Record<string,string>={};
+  const shellLS={
+    getItem:(k:string)=>Object.prototype.hasOwnProperty.call(shellLSData,k)?shellLSData[k]:null,
+    setItem:(k:string,v:string)=>{shellLSData[k]=String(v);},
+    removeItem:(k:string)=>{delete shellLSData[k];},
+  };
+  let shellOnMessage:Function|undefined;
+  const shellWin:Record<string,any>={
+    localStorage:shellLS,
+    __MUSE_SPACE_SEED__:()=>({slug:'bridge-cmd',ts:0,storage:{}}),
+    open:()=>{},
+    addEventListener:(name:string,fn:Function)=>{if (name==='message') shellOnMessage=fn;},
+  };
+  const shellDoc={
+    baseURI:'https://muse.ai/library/artifacts/bridge-cmd',
+    documentElement:{append:(el:any)=>{el.isConnected=true;}},
+    body:{},
+    createElement:()=>({textContent:'',isConnected:false}),
+    querySelector:()=>({isConnected:true,clientWidth:800,clientHeight:600,hasAttribute:()=>true,removeAttribute:()=>{}}),
+    querySelectorAll:()=>[],
+  };
+  class FakeObserver { observe(){} }
+  runInNewContext(script,{
+    location:{href:'https://muse.ai/library/artifacts/bridge-cmd',hostname:'muse.ai',pathname:'/library/artifacts/bridge-cmd'},
+    document:shellDoc,top:shellWin,parent:shellWin,window:shellWin,URL,setTimeout,MutationObserver:FakeObserver,
+  });
+  assert.equal('__MUSE_SPACE_SEED__' in shellWin,false);
+  assert.equal(shellWin.__museSpaceStorage.rev,0);
+
+  // 2) Run opaque-origin sandboxed Space iframe where native localStorage throws SecurityError.
+  const makeChildCtx=(href:string,seedObj:any)=>{
+    const posted:any[]=[];
+    let childOnMessage:Function|undefined;
+    const childWin:Record<string,any>={
+      __MUSE_SPACE_SEED__:()=>seedObj,
+      open:()=>{},
+      addEventListener:(name:string,fn:Function)=>{if (name==='message') childOnMessage=fn;},
+    };
+    Object.defineProperty(childWin,'localStorage',{
+      configurable:true,
+      get(){throw new Error('SecurityError: sandboxed');},
+    });
+    Object.defineProperty(childWin,'sessionStorage',{
+      configurable:true,
+      get(){throw new Error('SecurityError: sandboxed');},
+    });
+    const host={
+      postMessage:(msg:any)=>{
+        posted.push(msg);
+        shellOnMessage?.({data:msg,source:{postMessage:(reply:any)=>childOnMessage?.({data:reply})}});
+      },
+    };
+    runInNewContext(script,{
+      location:{href,hostname:href.startsWith('http')?new URL(href).hostname:'',hash:''},
+      document:{baseURI:'https://muse.ai/spaces/cvm/bridge-cmd/'},
+      top:host,parent:host,window:childWin,URL,setTimeout,
+    });
+    return {childWin,posted};
+  };
+
+  const first=makeChildCtx('about:srcdoc',{slug:'bridge-cmd',ts:0,storage:{}});
+  assert.equal('__MUSE_SPACE_SEED__' in first.childWin,false);
+  first.childWin.localStorage.setItem('bridge_key','secret-entered-by-user');
+  first.childWin.localStorage.bridge_url='https://bridge.example';
+  assert.equal(first.childWin.localStorage.getItem('bridge_key'),'secret-entered-by-user');
+  assert.equal(first.childWin.localStorage.bridge_url,'https://bridge.example');
+  assert.ok(shellWin.__museSpaceStorage.rev>=2);
+  assert.equal(shellWin.__museSpaceStorage.data.bridge_key,'secret-entered-by-user');
+  assert.equal(shellWin.__museSpaceStorage.data.bridge_url,'https://bridge.example');
+  // Top-level https://muse.ai localStorage also received immediate crash-safe backup.
+  assert.ok(shellLSData['__muse_space_ls_v1:bridge-cmd']);
+
+  // 3) Simulate close + full app restart: manager.rs reloads persisted snapshot and seeds new iframe.
+  const persisted={slug:'bridge-cmd',ts:shellWin.__museSpaceStorage.ts,storage:{...shellWin.__museSpaceStorage.data}};
+  const reopened=makeChildCtx('about:srcdoc',persisted);
+  assert.equal(reopened.childWin.localStorage.getItem('bridge_key'),'secret-entered-by-user');
+  assert.equal(reopened.childWin.localStorage.bridge_url,'https://bridge.example');
+
+  // 4) Removal persists across reopen too.
+  reopened.childWin.localStorage.removeItem('bridge_url');
+  assert.equal(shellWin.__museSpaceStorage.data.bridge_url,undefined);
+  const afterRemove=makeChildCtx('about:srcdoc',{slug:'bridge-cmd',ts:shellWin.__museSpaceStorage.ts,storage:{...shellWin.__museSpaceStorage.data}});
+  assert.equal(afterRemove.childWin.localStorage.getItem('bridge_key'),'secret-entered-by-user');
+  assert.equal(afterRemove.childWin.localStorage.getItem('bridge_url'),null);
+
+  // 5) Third-party iframe inside Space never receives seeded keys and deletes the seed function.
+  const thirdParty=makeChildCtx('https://example.com/embed/video',persisted);
+  assert.equal('__MUSE_SPACE_SEED__' in thirdParty.childWin,false);
+  assert.throws(()=>thirdParty.childWin.localStorage,/SecurityError/);
+});
+
+test('Native localStorage in Space iframe hydrates seeded keys and mirrors mutations to host',()=>{
+  class FakeStorage {
+    _m=new Map<string,string>();
+    get length(){return this._m.size;}
+    key(i:number){return [...this._m.keys()][i]??null;}
+    getItem(k:string){return this._m.has(k)?this._m.get(k)!:null;}
+    setItem(k:string,v:string){this._m.set(String(k),String(v));}
+    removeItem(k:string){this._m.delete(String(k));}
+    clear(){this._m.clear();}
+  }
+  const ls=new FakeStorage();
+  const ss=new FakeStorage();
+  const posted:any[]=[];
+  const childWin:Record<string,any>={
+    localStorage:ls,
+    sessionStorage:ss,
+    __MUSE_SPACE_SEED__:()=>({slug:'bridge-cmd',ts:100,storage:{bridge_key:'persisted-key'}}),
+    open:()=>{},
+    addEventListener:()=>{},
+  };
+  const host={postMessage:(msg:any)=>posted.push(msg)};
+  runInNewContext(script,{
+    location:{href:'https://muse.ai/spaces/cvm/bridge-cmd/',hostname:'muse.ai',hash:''},
+    document:{baseURI:'https://muse.ai/spaces/cvm/bridge-cmd/'},
+    top:host,parent:host,window:childWin,URL,setTimeout,
+  });
+  assert.equal(ls.getItem('bridge_key'),'persisted-key');
+  ls.setItem('bridge_key','updated-key');
+  ss.setItem('ephemeral','1'); // sessionStorage must NOT be relayed
+  assert.equal(posted.some(m=>m.__spaceStorage && m.op==='set' && m.k==='bridge_key' && m.v==='updated-key'),true);
+  assert.equal(posted.some(m=>m.__spaceStorage && m.k==='ephemeral'),false);
+});
