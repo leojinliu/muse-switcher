@@ -10,6 +10,17 @@ type Hit = {chat:string;speaker:string;ts:number|null;text:string};
 type Page = {hits:Hit[]; partial?:boolean; total:number; skipped:number};
 type Group = {source:string; offset:number; page?:Page; unavailable?:boolean};
 
+/** Strip `【...†L...】` citation markers while keeping ordinary `【...】` text intact. */
+function cleanCitations(text:string):string {
+  const stripped = text.replace(/【[^】]*†\s*L\d+(?:\s*-\s*L?\d+)?\s*】/g, '');
+  if (stripped === text) return text;
+  return stripped
+    .replace(/ {2,}/g, ' ')
+    .replace(/ +([,.;:!?，。！？；：、])/g, '$1')
+    .replace(/ +\n/g, '\n')
+    .trim();
+}
+
 export function createSearch(esc:(s:string)=>string, render:()=>void) {
   let draft = '', query = '';
   let groups:Group[] = [];
@@ -54,7 +65,7 @@ export function createSearch(esc:(s:string)=>string, render:()=>void) {
         const account = nameOf(group.source);
         const speaker = hit.speaker.trim();
         const meta = [account, speaker && speaker.toLowerCase()!==account.toLowerCase() ? speaker : '', friendlyTime(hit.ts)].filter(Boolean).join(' · ');
-        return `<div class="nas-hit"><p>${esc(meta)}</p>${esc(hit.text)}</div>`;
+        return `<div class="nas-hit"><p>${esc(meta)}</p>${esc(cleanCitations(hit.text))}</div>`;
       }).join('')}
       ${previous.length ? '<button class="btn xs" data-step="-50">上一页</button>' : ''}
       ${!pending && rows.length && remaining>rows.length ? '<button class="btn xs" data-step="50">下一页</button>' : ''}</section></div>`;
