@@ -102,3 +102,21 @@ export function dedupeSpaces<T extends SpaceRow>(rows:T[]):T[] {
   }
   return out;
 }
+
+const SCHEDULE_RULES: ReadonlyArray<[RegExp, (...m: string[]) => string]> = [
+  [/^interval@(\d+[a-z]+)$/i, (_, v) => `Every ${v}`],
+  [/^daily@(\d{1,2}:\d{2})(?::\d{2})?$/i, (_, hm) => `Daily ${hm}`],
+  [/^weekly@([a-z]+)[-\s]+(\d{1,2}:\d{2})(?::\d{2})?$/i, (_, day, hm) => `Weekly ${day} ${hm}`],
+  [/^runonce@(\d{4}-\d{2}-\d{2})[T\s](\d{1,2}:\d{2})(?::\d{2})?$/i, (_, date, hm) => `Once ${date} ${hm}`],
+  [/^monthly@(\d{1,2})[-\s]+(\d{1,2}:\d{2})(?::\d{2})?$/i, (_, day, hm) => `Monthly ${day} ${hm}`],
+];
+
+/** Format raw schedule tokens (e.g. `interval@2h`, `daily@00:00:00`) for display. */
+export function formatSchedule(raw: string): string {
+  const s = raw.trim();
+  for (const [re, format] of SCHEDULE_RULES) {
+    const m = re.exec(s);
+    if (m) return format(...m);
+  }
+  return raw;
+}
