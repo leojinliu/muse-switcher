@@ -32,7 +32,12 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
     face.replaceChildren(img);
   }
   let profile: Config | null = null;
-  let active = false;
+  // Remember the last Group Chat view; first run defaults to local groups
+  // instead of landing on the bridge every time.
+  const VIEW_KEY = 'groupChatView.v1';
+  const storedView = () => { try { return localStorage.getItem(VIEW_KEY); } catch { return null; } };
+  const rememberView = (v:string) => { try { localStorage.setItem(VIEW_KEY,v); } catch {} };
+  let active = false; // configure() restores the remembered view once profile loads
   let cursor = 0;
   const settings = document.createElement("div");
   settings.className = "panel-card";
@@ -91,7 +96,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
     const file=e.clipboardData?.files[0];
     if(file?.type.startsWith('image/')) {e.preventDefault();void upload(file);}
   };
-  back.onclick = () => { active = false; render(); };
+  back.onclick = () => { active = false; rememberView('local'); render(); };
 
   let live=false;
   async function refresh(c: Config) {
@@ -158,7 +163,7 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
     live=false;
     attach.disabled=!profile;
     feed.replaceChildren();
-    active = false;
+    active = Boolean(profile) && storedView() === 'bridge';
     draft.value = error.textContent = key.value = "";
     send.disabled = draft.disabled = disable.disabled = !profile;
     notice.textContent = "未连接";
@@ -206,11 +211,11 @@ export function createFourWay(render: () => void, notify:(title:string)=>void, a
       catch { notice.textContent = "读取桥配置失败"; }
     },
     get active() { return active; },
-    close() { active = false; },
+    close() { active = false; rememberView('local'); },
     get entry() { return profile ? `<button id="bridge-open" class="btn ${active ? "primary" : ""}" style="width:100%">四方桥 · 群组与私信</button>` : ""; },
     mount() {
       const open = document.getElementById("bridge-open");
-      if (open) open.onclick = () => { active = true; render(); };
+      if (open) open.onclick = () => { active = true; rememberView('bridge'); render(); };
       const slot = document.getElementById("bridge-chat");
       if (slot) {
         for(const face of feed.querySelectorAll<HTMLElement>('b[data-member]')) paint(face,face.dataset.member!);
