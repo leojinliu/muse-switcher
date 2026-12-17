@@ -2571,14 +2571,17 @@ code {
 
 /* Keep the composer in the stage, not below a content-sized message list. */
 #bridge-chat, #bridge-chat .group-wrap, #bridge-chat .chat-feed { min-height:0; }
-#bridge-chat .group-wrap { flex:1; height:auto; }
+#bridge-chat .group-wrap { display:grid; grid-template-rows:auto minmax(0,1fr) auto; height:100%; }
 #bridge-chat .chat-feed { flex:1 1 0; overflow:auto; }
 .chat-feed .msg-card { flex:none; overflow-wrap:anywhere; }
 .msg-head { flex-wrap:wrap; overflow-wrap:anywhere; }
 .msg-head [data-member] { flex:none; }
-.bridge-compose { flex:none; max-height:45%; overflow:auto; padding:8px; gap:6px; }
+.bridge-compose { flex:none; max-height:35dvh; overflow:auto; padding:8px; gap:6px; }
 .bridge-compose textarea.input { flex:1 1 160px !important; width:auto; min-width:0; resize:vertical; }
-.bridge-compose small { overflow-wrap:anywhere; }
+.bridge-compose small { overflow-wrap:anywhere; min-width:0; }
+.bridge-compose textarea.input { min-height:48px; max-height:16dvh; }
+#bridge-chat .subbar span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#bridge-chat .subbar button { flex:none; }
 .skills-path, .skills-path code { min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere; user-select:text; }
 .skills-path { flex-basis:100%; }
 .split-controls:has(:checked) label b { color:var(--online); }
@@ -2589,4 +2592,15 @@ code {
 }
 .sidebar-body.account-list::-webkit-scrollbar-thumb, .bridge-compose::-webkit-scrollbar-thumb, .account-center::-webkit-scrollbar-thumb {
   background:var(--text-sub); border-radius:6px;
+}
+
+.account-label[hidden], #more-accounts[hidden] { display:none; }
+.pane-left { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:110px; }
+.sidebar-body.account-list { min-height:0; flex:1 1 0; }
+.account-list > .acc-card, .sidebar-foot { flex:none; }
+#more-accounts:not([hidden]) + .kbd { display:none; }
+@media (max-height:700px) {
+  .account-list { gap:5px; }
+  .account-list .acc-card { padding-block:7px; }
+  .sidebar-foot { padding-block:4px; }
 }

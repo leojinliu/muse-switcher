@@ -121,10 +121,19 @@ pub fn run() {
       // Dark from the first frame: Leo reported a white flash on launch.
       // Window and WebViews get the app's dark background (#0d0d0d) and the
       // window stays hidden until the manager view has had a chance to paint.
+      // Work area is physical pixels, including neither taskbar nor reserved docks.
+      // Leave room for non-client chrome when requesting a logical client size.
+      let (width, height) = app.primary_monitor()?.map(|m| {
+        let area = m.work_area().size;
+        let scale = m.scale_factor();
+        ((area.width as f64 / scale - 32.0).clamp(760.0, 1360.0),
+         (area.height as f64 / scale - 64.0).clamp(400.0, 880.0))
+      }).unwrap_or((1360.0, 880.0));
       let main_window = tauri::window::WindowBuilder::new(app, "main")
         .title("Muse Space")
-        .inner_size(1360.0, 880.0)
-        .min_inner_size(980.0, 640.0)
+        .inner_size(width, height)
+        .center()
+        .min_inner_size(760.0, 400.0)
         .background_color(tauri::window::Color(13, 13, 13, 255))
         .visible(false)
         .build()?;
@@ -142,7 +151,7 @@ pub fn run() {
       let _manager_wv = main_window.add_child(
         manager_builder,
         LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(1360.0, 880.0),
+        LogicalSize::new(width, height),
       )?;
 
       manager::startup_log("webview.ready");

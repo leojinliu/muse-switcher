@@ -99,6 +99,14 @@ struct WarmEntry {
   last_used_ms: i64,
 }
 
+// One validated native Space, either visible or parked for a short reopen.
+struct WarmSpace {
+  label: String,
+  key: (String, String, String, Option<String>), // profile, slug, requested URL, proxy
+  resolved: String,
+  parked: Option<std::time::Instant>,
+}
+
 struct InnerState {
   user_data_dir: PathBuf,
   store_path: Option<PathBuf>,
@@ -119,6 +127,7 @@ struct InnerState {
   warm_pool: HashMap<String, WarmEntry>,
   notify_views: HashMap<String, String>,
   // Dynamic Space native child view: (label, x, y, w, h) in logical px.
+  warm_space: Option<WarmSpace>,
   space_view: Option<(String, f64, f64, f64, f64)>,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
@@ -261,6 +270,7 @@ impl AppManager {
         update_state: UpdateState::initial(app_version),
         warm_pool: HashMap::new(),
         notify_views: HashMap::new(),
+        warm_space: None,
         space_view: None,
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
@@ -388,6 +398,14 @@ impl AppManager {
     };
     Self::emit_snapshot_value(app, &snap);
     snap
+  }
+
+  fn discard_warm_space(app: &AppHandle, st: &mut InnerState, id: &str) {
+    if st.warm_space.as_ref().is_some_and(|e| e.key.0 == id) {
+      if let Some(wv) = st.warm_space.take().and_then(|e| app.get_webview(&e.label)) {
+        let _ = wv.close();
+      }
+    }
   }
 
   fn stage_bounds_for_window(app: &AppHandle, sidebar_collapsed: bool, mini_mode: bool) -> (f64, f64, f64, f64) {
@@ -1324,7 +1342,14 @@ impl AppManager {
       const css = `:root,body,*{scrollbar-width:thin!important}
         @media(max-width:720px){
           nav,aside,[role=navigation]{max-height:100dvh;overflow-y:auto;scrollbar-gutter:stable}
-          main [data-hatch-avatar-host],main [data-avatar-parity-side]{position:static!important;max-width:100%}
+        }
+        /* The avatar layer can be portalled outside main, even in a wide pane.
+           Hide only the floating decoration in a conversation, not message icons. */
+        :is(body:has([data-message-id],[data-message-author-role],[data-testid="message-bubble"],
+          [data-testid="message-list"],main .markdown),:host-context(body:has([data-message-id])))
+          :is([data-hatch-avatar-host],[data-avatar-parity-side],[data-hatch-media-owner="avatar-layer"],
+              [data-hatch-avatar-media-static]):not([data-message-id] *,[data-message-author-role] *) {
+          visibility:hidden!important;pointer-events:none!important
         }`;
       const seen = new WeakSet();
       let sheet;
@@ -2097,6 +2122,24 @@ impl AppManager {
           .map(|u| u.origin().ascii_serialization()).unwrap_or_else(|| "https://muse.ai".into());
         let mut target = format!("{origin}{path}");
         let url = Url::parse(&target).map_err(|_| "Space 地址无效")?;
+        let cache_key = (id.clone(), slug.clone(), target.clone(), acc.proxy_url.clone());
+        {
+          let mut st = self.inner.lock().await;
+          if let Some(entry) = st.warm_space.take() {
+            if let Some(wv) = app.get_webview(&entry.label) {
+              if entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
+                && st.modal_open && old_label.is_none()
+                && wv.url().is_ok_and(|url| url.as_str().trim_end_matches('/') == entry.resolved) {
+                st.space_view = Some((entry.label.clone(), x, y, w, h));
+                st.warm_space = Some(WarmSpace { parked: None, ..entry });
+                Self::apply_layout_locked(app, &mut st);
+                if let Some(log) = &log { log.event("spaceView", "warmHit", json!({"slug":slug})); }
+                return Ok(Value::Bool(true));
+              }
+              let _ = wv.close();
+            }
+          }
+        }
         let mut alternatives = Vec::new();
         for route in [format!("{origin}/library/artifacts/{}", space_id.unwrap_or(&slug)), format!("{origin}/spaces/{slug}")] {
           if route != target { alternatives.push(route); }
@@ -2167,7 +2210,13 @@ impl AppManager {
               let actual = if href == target { href } else { "other/unknown" };
               log.event("spaceView", "probe", json!({"target":target,"actual":actual,"status":status,"error":problem}));
             }
-            if problem.is_empty() && delay >= 4 { return; }
+            if problem.is_empty() && delay >= 4 {
+              let mut st = mgr_probe.inner.lock().await;
+              if st.space_view.as_ref().is_some_and(|(l, ..)| l == &label) {
+                st.warm_space = Some(WarmSpace { label, key: cache_key, resolved: target, parked: None });
+              }
+              return;
+            }
             if delay < 8 && (href == origin || (href == target && (missing || status == 404))) {
               if let Some(next) = alternatives.next() {
                 if let Ok(next_url) = Url::parse(&next) {
@@ -2209,11 +2258,28 @@ impl AppManager {
         Ok(Value::Bool(true))
       }
       "closeSpaceView" => {
-        let old = { self.inner.lock().await.space_view.take().map(|(label, ..)| label) };
-        if let Some(wv) = old.and_then(|l| app.get_webview(&l)) {
-          let _ = wv.close();
-        }
         let mut st = self.inner.lock().await;
+        if let Some((label, ..)) = st.space_view.take() {
+          if let Some(wv) = app.get_webview(&label) {
+            if arg0["park"].as_bool() == Some(true)
+              && st.warm_space.as_ref().is_some_and(|e| e.label == label) && wv.hide().is_ok() {
+              let at = std::time::Instant::now();
+              if let Some(e) = &mut st.warm_space { e.parked = Some(at); }
+              let mgr = Arc::clone(self);
+              tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                let mut st = mgr.inner.lock().await;
+                if st.warm_space.as_ref().is_some_and(|e| e.label == label && e.parked == Some(at)) {
+                  st.warm_space = None;
+                  let _ = wv.close();
+                }
+              });
+            } else {
+              st.warm_space = None;
+              let _ = wv.close();
+            }
+          }
+        }
         Self::apply_layout_locked(app, &mut st);
         Ok(Value::Bool(true))
       }
@@ -2278,7 +2344,7 @@ impl AppManager {
               let _ = win.set_always_on_top(true);
             } else {
               let _ = win.set_always_on_top(false);
-              let _ = win.set_min_size(Some(tauri::Size::Logical(LogicalSize::new(980.0, 640.0))));
+              let _ = win.set_min_size(Some(tauri::Size::Logical(LogicalSize::new(760.0, 400.0))));
               let (rw, rh) = st.pre_mini_size.unwrap_or((1360.0, 880.0));
               let _ = win.set_size(tauri::Size::Logical(LogicalSize::new(rw, rh)));
             }
@@ -2839,6 +2905,9 @@ impl AppManager {
             }
             imported_cookies = parsed;
           }
+          if needs_recreate || !imported_cookies.is_empty() {
+            Self::discard_warm_space(app, &mut st, &id);
+          }
           if needs_recreate {
             if let Some(rem) = st.warm_pool.remove(&id) {
               if let Some(wv) = app.get_webview(&rem.webview_label) {
@@ -2873,6 +2942,7 @@ impl AppManager {
         let id = arg0.as_str().ok_or("缺少账号 ID")?.to_string();
         let prof_dir = {
           let mut st = self.inner.lock().await;
+          Self::discard_warm_space(app, &mut st, &id);
           if let Some(rem) = st.warm_pool.remove(&id) {
             if let Some(wv) = app.get_webview(&rem.webview_label) {
               let _ = wv.close();
@@ -2943,6 +3013,7 @@ impl AppManager {
         let id = arg0.as_str().ok_or("缺少账号 ID")?.to_string();
         let prof_dir = {
           let mut st = self.inner.lock().await;
+          Self::discard_warm_space(app, &mut st, &id);
           if let Some(rem) = st.warm_pool.remove(&id) {
             if let Some(wv) = app.get_webview(&rem.webview_label) {
               let _ = wv.close();

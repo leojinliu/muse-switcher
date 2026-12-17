@@ -314,7 +314,9 @@ async function writeSpaceCache(key:string, html:string) {
   try {
     await profileStore('muse-exports',key,html);
     localStorage.removeItem(key);
-  } catch { /* Quota errors must not interrupt a live Space. */ }
+  } catch {
+    try { localStorage.setItem(key,html); } catch { /* storage unavailable */ }
+  }
 }
 // Dynamic (server-backed) Spaces never rendered in the srcdoc sandbox
 // (v1.8.43-45 white screen, zero data requests). They open in a native
@@ -898,11 +900,10 @@ function applyTheme(): void {
 }
 
 async function openModal(next: ModalState): Promise<void> {
-  // Leaving a native Space view (close/back/fallback/Esc) must tear the
-  // child WebView down so it never floats over the next screen.
+  // Hide before changing modal state; only validated native views can park.
   if (modal?.kind === 'space_view' && modal.native && next !== modal) {
     lastNativeBounds = '';
-    void invoke('closeSpaceView').catch(()=>{});
+    await invoke('closeSpaceView',{park:true}).catch(()=>{});
   }
   modalNeedsAnim = Boolean(next) && (!modal || modal.kind !== next?.kind);
   modal = next;
@@ -1393,17 +1394,19 @@ function renderSplitViewPanel(): string {
       )
       .join("");
   const canThree = candidates.length >= 2;
+  const left = snapshot.accounts.find(a=>a.id===snapshot!.activeAccountId)?.alias || '';
   return `
     <div class="split-controls" title="${candidates.length ? t("splitHint", languagePref) : t("splitNeedTwo", languagePref)}">
       <label for="split-view-toggle">${ICO.splitView}<span>${t("splitView", languagePref)}</span><b>${enabled?bi("开","On"):bi("关","Off")}</b></label>
       <input type="checkbox" class="switch" id="split-view-toggle" aria-label="${t("splitView", languagePref)}" ${enabled ? "checked" : ""} ${candidates.length ? "" : "disabled"} />
       ${
-        candidates.length === 0
+        !enabled || candidates.length === 0
           ? ""
           : `<div class="seg-group split-pane-seg" role="group" aria-label="${t("splitView", languagePref)}">
                <button class="seg-btn ${paneCount === 2 ? "active" : ""}" data-split-panes="2">2</button>
                <button class="seg-btn ${paneCount === 3 ? "active" : ""}" data-split-panes="3" ${canThree ? "" : "disabled"}>3</button>
              </div>
+             <span class="pane-left" title="${esc(left)}">${bi("左","L")} · ${esc(left)}</span>
              <select class="select" id="split-second-select" title="${esc(candidates.find((a) => a.id === secondId)?.alias || "")}" aria-label="${t("splitSecondAccount", languagePref)}">${optsFor(candidates, secondId, paneCount===3?bi("中","M"):bi("右","R"))}</select>
              ${
                paneCount === 3
@@ -1508,6 +1511,7 @@ function renderSidebar(): string {
         ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length + snapshot.externalAgents.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
+          <button class="btn xs" id="more-accounts" hidden>↓ 更多账号</button>
           <span class="kbd">${modKeyLabel()}1-9 切号</span>
         </div>
       </aside>
@@ -1674,11 +1678,11 @@ function renderAccountsStage(): string {
         <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
         </div>
         <div class="account-center">
-        <div class="account-label">
+        <div class="account-label" ${snapshot.splitViewEnabled ? "hidden" : ""}>
         <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${avatarStyleFor(acc)}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
-        <span class="subbar-title" title="${esc(acc.alias)}">${snapshot.splitViewEnabled?bi("左 · ","L · "):""}${esc(acc.alias)}</span>
+        <span class="subbar-title" title="${esc(acc.alias)}">${esc(acc.alias)}</span>
         </div>
         ${renderSplitViewPanel()}
         </div>
@@ -3343,6 +3347,13 @@ function render(): void {
   if (nextBoard) nextBoard.scrollTop = boardTop;
   const nextSidebar = document.querySelector(".sidebar-body");
   if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
+  const more = document.querySelector<HTMLButtonElement>('#more-accounts');
+  if (more && nextSidebar && !nextSidebar.querySelector('#search-results')) {
+    const update = () => { more.hidden = nextSidebar.scrollHeight <= nextSidebar.clientHeight + nextSidebar.scrollTop + 2; };
+    more.onclick = () => nextSidebar.scrollBy({top: nextSidebar.clientHeight * .8, behavior:'smooth'});
+    nextSidebar.addEventListener('scroll', update, {passive:true});
+    update();
+  }
   const nextStage = document.querySelector(".stage-body");
   if (nextStage && prevStageScroll > 0) nextStage.scrollTop = prevStageScroll;
   const feed = document.getElementById("chat-feed");
@@ -3452,6 +3463,7 @@ function bindEvents(): void {
   });
   document.querySelectorAll<HTMLElement>("[data-split-panes]").forEach((el) => {
     el.onclick = () => {
+      if (!snapshot?.splitViewEnabled) return;
       const paneCount = el.dataset.splitPanes === "3" ? 3 : 2;
       if ((snapshot?.splitPaneCount === 3 ? 3 : 2) === paneCount) return;
       void runAction(() =>
@@ -3530,8 +3542,8 @@ function bindEvents(): void {
             if (!acc) throw new Error('账号不存在');
             const fetched = await fetchSpaceHtml(acc,slug);
             if (fetched.dynamic) {
-              if (modal !== view) return;
               markDynamicSpace(accId,slug);
+              if (modal !== view || cached) return;
               await openNativeSpace(view);
               return;
             }

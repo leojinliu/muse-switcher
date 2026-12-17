@@ -10,6 +10,22 @@ fn cache() -> &'static Mutex<HashMap<String, (Instant, Arc<Vec<u8>>)>> {
   CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+// Four-character Chinese searches often combine two concepts (city + item).
+// Match both in either order, including chat title + body. A single concept
+// is only a labelled fallback when the source has no complete matches.
+fn term_pair(query: &str) -> Option<(&str, &str)> {
+  if query.len() != 12 || !query.chars().all(|c| ('一'..='鿿').contains(&c)) { return None; }
+  Some(query.split_at(6))
+}
+
+fn pair_position(body: &str, chat: &str, (a,b): (&str,&str)) -> Option<(bool,usize)> {
+  let left = body.find(a);
+  let right = body.find(b);
+  let pos = left.into_iter().chain(right).min()?;
+  let both = (left.is_some() || chat.contains(a)) && (right.is_some() || chat.contains(b));
+  Some((both,pos))
+}
+
 // Keep exact matches first. Short Chinese queries may span intervening
 // cities, dates or punctuation. Bound the distance to avoid unrelated hits.
 fn match_position(text: &str, query: &str) -> Option<usize> {
@@ -30,7 +46,12 @@ fn match_position(text: &str, query: &str) -> Option<usize> {
 fn chinese_search() {
   assert_eq!(match_position("去徐州的往返机票", "徐州机票"), Some(3));
   assert_eq!(match_position("徐州到上海", "徐州机票"), None);
-  assert_eq!(match_position("机票去徐州", "徐州机票"), None);
+  let pair = term_pair("徐州机票").unwrap();
+  assert_eq!(pair_position("机票去徐州", "", pair), Some((true,0)));
+  assert_eq!(pair_position("明天的机票", "去徐州", pair), Some((true,9)));
+  assert_eq!(pair_position("去徐州", "", pair), Some((false,3)));
+  assert_eq!(pair_position("徐汇机场", "", pair), None);
+  assert_eq!(term_pair("test12345678"), None);
   assert_eq!(match_position("x机票", "机票"), Some(1));
 }
 
@@ -130,6 +151,8 @@ pub fn search(request: Value) -> Result<Value, String> {
   let mut page = std::collections::BTreeMap::new();
   let limit = offset.saturating_add(50);
   let mut total = 0u64;
+  let pair = term_pair(&query);
+  let mut partial = false;
   let mut skipped = 0usize;
   for line in bytes.split(|b| *b == b'\n') {
     let bytes = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
@@ -148,10 +171,24 @@ pub fn search(request: Value) -> Result<Value, String> {
       if ts.is_none_or(|t| t < since) { continue; }
     }
     let speaker = field("说话人");
-    let body = field("正文");
+    let body = ["正文", "text", "content", "message"].into_iter()
+      .map(field).find(|s| !s.trim().is_empty()).unwrap_or_default();
     let lower = body.to_lowercase();
-    let pos = match_position(&lower, &query);
-    if pos.is_none() && match_position(&chat.to_lowercase(), &query).is_none() && !speaker.to_lowercase().contains(&query) { continue; }
+    let mut pos = match_position(&lower, &query);
+    let mut weak = false;
+    if pos.is_none() && match_position(&chat.to_lowercase(), &query).is_none() && !speaker.to_lowercase().contains(&query) {
+      let Some((both,start)) = pair.and_then(|terms| pair_position(&lower,&chat,terms)) else { continue; };
+      weak = !both;
+      pos = Some(start);
+    }
+    // Keep the same bounded pagination for both tiers without scanning twice.
+    if weak && !partial && total > 0 { continue; }
+    if !weak && partial {
+      counts.clear();
+      page.clear();
+      total = 0;
+    }
+    partial = weak;
     total += 1;
     let ordinal = counts.entry(chat.clone()).or_insert(0u64);
     *ordinal += 1;
@@ -167,7 +204,7 @@ pub fn search(request: Value) -> Result<Value, String> {
     if page.len() as u64 > limit { page.pop_last(); }
   }
   let hits: Vec<_> = page.into_values().skip(offset as usize).collect();
-  Ok(json!({"hits":hits,"total":total,"skipped":skipped}))
+  Ok(json!({"hits":hits,"partial":partial,"total":total,"skipped":skipped}))
 }
 
 #[cfg(test)]
