@@ -2,7 +2,7 @@ export type MemberKind = "muse" | "api" | "cli";
 export type AuthState = "unknown" | "authenticated" | "logged_out";
 export type ThemeMode = "system" | "light" | "dark";
 export type LanguageMode = "auto" | "zh-CN" | "en-US";
-export type AppSection = "accounts" | "groups" | "skills_plugins" | "sync" | "settings";
+export type AppSection = "accounts" | "groups" | "sync" | "settings";
 
 export interface ScheduledTaskItem {
   id: string;
@@ -11,21 +11,6 @@ export interface ScheduledTaskItem {
   title: string;
   schedule: string;
   status: string;
-}
-
-export interface SharedCapabilityItem {
-  id: string;
-  kind: "skill" | "mcp";
-  name: string;
-  description: string;
-  content?: string;
-  mcpUrl?: string;
-  mcpTransport?: string;
-  mcpCommand?: string;
-  sourceAccountId: string;
-  sourceAccountAlias: string;
-  syncedAccountIds: string[];
-  updatedAtMs: number;
 }
 
 export interface MemberKey {
@@ -65,12 +50,6 @@ export interface LocalCapabilityPackage {
   sourceDir: string;
   scannedAtMs: number;
 }
-
-export type CapabilitySyncEffectiveStatus =
-  | "unsynced"
-  | "sent_pending"
-  | "confirmed"
-  | "update_available";
 
 export interface CapabilityAccountSyncRecord {
   status: "unsynced" | "sent_pending" | "confirmed";
@@ -346,24 +325,6 @@ export interface ProxyTestResult {
   message: string;
 }
 
-export interface CookieSpec {
-  name: string;
-  value: string;
-  domain: string;
-  path: string;
-  secure: boolean;
-  httpOnly: boolean;
-  sameSite?: "lax" | "strict" | "none" | "unspecified";
-  expirationDate?: number;
-  hostOnly?: boolean;
-  session?: boolean;
-}
-
-export interface CookieExpirySummary {
-  expiresAtMs: number | null;
-  sessionOnly: boolean;
-}
-
 export interface SyncImportSummary {
   addedAccounts: number;
   updatedAccounts: number;
@@ -386,26 +347,6 @@ export interface WebDavPushResult {
   accountCount: number;
   cookieAccountCount: number;
   sizeBytes: number;
-}
-
-export interface MuseStoreFile {
-  version: number;
-  accounts: MuseAccountRecord[];
-  lastActiveAccountId: string | null;
-  splitViewEnabled?: boolean;
-  splitSecondAccountId?: string | null;
-  splitPaneCount?: number;
-  splitThirdAccountId?: string | null;
-  accountsSeeded?: boolean;
-  webPresetsSeeded?: boolean;
-  groupChats: GroupChatRecord[];
-  externalAgents: ExternalAgentRecord[];
-  skills: SkillRecord[];
-  plugins: PluginRecord[];
-  siteAdapterOverrides: SiteAdapterConfig[];
-  scannedCapabilities?: LocalCapabilityPackage[];
-  capabilitySyncRecords?: Record<string, Record<string, CapabilityAccountSyncRecord>>;
-  settings: AppSettings;
 }
 
 export interface ManagerSnapshot {

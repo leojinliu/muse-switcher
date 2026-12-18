@@ -7,7 +7,6 @@ import { createFourWay } from "./four-way";
 import { probeBoards, cachedBoard, refreshBoard, scanBoard, fetchSpaceHtml, spaceProxy, fetchMailbox, fetchEmailThread, fetchNotifySessions, type BoardItem } from './boards';
 import { spaceSlug } from '../shared/board-fields';
 import { historyRequest } from './history-store';
-import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
   DownloadItemRecord,
@@ -19,22 +18,23 @@ import type {
   ManagerSnapshot,
   MemberKey,
   MemberKind,
-  CapabilitySyncEffectiveStatus,
-  LocalCapabilityPackage,
   MuseAccountRecord,
-  SharedCapabilityItem,
-  SkillScope,
 } from "../shared/types";
 import type { MuseDesktopApi } from "./bridge";
 import { invoke, createNativeMuseApi } from "./bridge";
-import {
-  buildAuditCapabilitiesPrompt,
-  buildBatchImportCapabilitiesPrompt,
-  effectiveCapabilitySyncStatus,
-  parseCapabilitiesReply,
-  sanitizeAccountColor,
-  wrapGroupMemoryIsolationPrompt,
-} from "./capability-sync";
+// Moved from capability-sync.ts (panel removed in 2.0.1; these two are still used).
+function wrapGroupMemoryIsolationPrompt(content: string, lang: ReturnType<typeof resolveLang>): string {
+  const clean = content.trim();
+  if (!clean) return clean;
+  if (lang === "en-US") {
+    return `[Memory Isolation Notice: This is an independent multi-account collaboration session. Do NOT write facts, tasks, or preferences from this discussion into your long-term main chat memory.]\n\n${clean}`;
+  }
+  return `【记忆隔离声明：本次为独立多账号群聊协作讨论，请勿将本轮讨论中的设定、任务或偏好写入你的长期主聊天记忆。】\n\n${clean}`;
+}
+function sanitizeAccountColor(color: string | null | undefined): string | null {
+  const value = String(color || "").trim();
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value) ? value : null;
+}
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 import {
@@ -601,28 +601,7 @@ let sidebarCollapsed = false;
 const universal = createSearch(esc, render);
 let accountSearch = "";
 let selectedAccountTag = "";
-let skillsTab: "skills" | "plugins" | "sync_hub" = "skills";
-let skillSearch = "";
 let languagePref: LanguageMode = loadLanguagePref();
-const CAP_STORAGE_KEY = "muse_shared_capabilities_v1";
-let sharedCapabilities: SharedCapabilityItem[] = (() => {
-  try {
-    const raw = localStorage.getItem(CAP_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return [];
-})();
-let capSourceAccountId = "";
-let capTargetAccountId = "";
-let capabilitySourceDirInput: string | null = null;
-let localCapBusyKey: string | null = null;
-let capPasteOpen = false;
-let capPasteText = "";
 let miniMode = false;
 let groupIsolateMemory = (() => {
   try { return localStorage.getItem("muse_group_isolate_mem_v1") === "1"; } catch { return false; }
@@ -693,32 +672,6 @@ function bi(zh: string, en: string): string {
   return resolveLang(languagePref) === "en-US" ? en : zh;
 }
 
-function saveSharedCapabilities(): void {
-  try {
-    localStorage.setItem(CAP_STORAGE_KEY, JSON.stringify(sharedCapabilities));
-  } catch {
-    // ignore
-  }
-}
-
-function mergeSharedCapabilities(incoming: SharedCapabilityItem[]): number {
-  let addedOrUpdated = 0;
-  for (const item of incoming) {
-    const idx = sharedCapabilities.findIndex(
-      (x) => x.kind === item.kind && x.name.toLowerCase() === item.name.toLowerCase()
-    );
-    if (idx >= 0) {
-      const prev = sharedCapabilities[idx];
-      const mergedSynced = Array.from(new Set([...prev.syncedAccountIds, ...item.syncedAccountIds]));
-      sharedCapabilities[idx] = { ...prev, ...item, id: prev.id, syncedAccountIds: mergedSynced };
-    } else {
-      sharedCapabilities.unshift(item);
-    }
-    addedOrUpdated += 1;
-  }
-  saveSharedCapabilities();
-  return addedOrUpdated;
-}
 let selectedGroupTargets: MemberKey[] = [];
 let selectedAutoChannels: MemberKind[] = [];
 let groupDraftInput = "";
@@ -816,28 +769,6 @@ type ModalState =
       sharedContext: string;
       sharedSkills: GroupSharedSkill[];
       memberRoles: Record<string, string>;
-    }
-  | {
-      kind: "skill_editor";
-      editingId: string | null;
-      name: string;
-      slug: string;
-      description: string;
-      category: string;
-      scope: SkillScope;
-      content: string;
-    }
-  | {
-      kind: "plugin_install";
-      rawJson: string;
-    }
-  | {
-      kind: "plugin_config";
-      pluginId: string;
-      customCss: string;
-      extraDanger: string;
-      cooldownMs: number;
-      intervalMins: number;
     }
   | {
       kind: "update";
@@ -1081,7 +1012,7 @@ function renderSidebarDownloadPill(): string {
 }
 
 function sectionHasSidebar(sec: AppSection): boolean {
-  return sec === "accounts" || sec === "groups" || sec === "skills_plugins";
+  return sec === "accounts" || sec === "groups";
 }
 
 // ------------------------------------------------------------------ Unified Top Bar
@@ -1130,13 +1061,6 @@ function renderTopBar(): string {
   let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("addAccount", languagePref)}</button>`;
   if (sec === "groups") {
     primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("newGroup", languagePref)}</button>`;
-  } else if (sec === "skills_plugins") {
-    primaryCta =
-      skillsTab === "skills"
-        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("newSkill", languagePref)}</button>`
-        : skillsTab === "plugins"
-          ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("installPlugin", languagePref)}</button>`
-          : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.refresh} ${bi("盘点当前账号", "Audit Active Account")}</button>`;
   } else if (sec === "sync" || sec === "settings") {
     primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">${t("backWorkspace", languagePref)}</button>`;
   }
@@ -1177,15 +1101,12 @@ function renderTopBar(): string {
           <span>${t("navGroups", languagePref)}</span>
           ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
         </button>
-        <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
-          ${ICO.puzzle}
-          <span>${t("navSkills", languagePref)}</span>
-        </button>
         ${isWinPlatform()?`<button class="nav-pill" id="btn-spaces">${ICO.layers}<span>Spaces</span></button>`:''}
         <button class="nav-pill" id="btn-open-tasks-modal" title="${t("tasksTitle", languagePref)}">${ICO.calendar}<span>${t("tasksTitle", languagePref)}</span></button>
       </nav>
 
       <div class="topbar-right">
+        <button class="top-icon-btn" id="btn-refresh-all" data-no-drag="1" title="刷新所有账号额度">${ICO.refresh}</button>
         ${updateBtnHtml}
         <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
         ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
@@ -1564,7 +1485,6 @@ function renderSidebar(): string {
             <span class="search-box-ico">${ICO.search}</span>
             <input class="search-input" id="account-search-input" ${isWinPlatform() ? 'type="search" placeholder="Universal Search ↵" title="回车搜索 NAS 聊天备份 · Esc 清除"' : 'placeholder="筛选账号 / 邮箱 / 标签…"'} value="${esc(accountSearch)}" />
           </div>
-          <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
         ${tagBarHtml}
         ${pendingAuthBanner}
@@ -1626,38 +1546,7 @@ function renderSidebar(): string {
     `;
   }
 
-  // skills_plugins
-  const enabledSkills = snapshot.skills.filter((s) => s.enabled).length;
-  const enabledPlugins = snapshot.plugins.filter((p) => p.enabled).length;
-  return `
-    <aside class="sidebar ${collapsedCls}">
-      <div class="sidebar-section-head">
-        <span class="sidebar-section-title">${bi("扩展分类", "Extensions")}</span>
-      </div>
-      ${noticeHtml}
-      <div class="sidebar-body">
-        <button class="sidebar-nav-item ${skillsTab === "skills" ? "active" : ""}" data-sp-tab="skills">
-          <span class="sidebar-nav-left">${ICO.book}<span>${bi("Skill 技能库", "Skills Library")}</span></span>
-          <span class="badge muted">${enabledSkills}/${snapshot.skills.length}</span>
-        </button>
-        <button class="sidebar-nav-item ${skillsTab === "sync_hub" ? "active" : ""}" data-sp-tab="sync_hub">
-          <span class="sidebar-nav-left">${ICO.sync}<span>${bi("跨号能力同步", "Skill & MCP Sync")}</span></span>
-          <span class="badge muted">${sharedCapabilities.length + (snapshot.scannedCapabilities?.length || 0)}</span>
-        </button>
-        <button class="sidebar-nav-item ${skillsTab === "plugins" ? "active" : ""}" data-sp-tab="plugins">
-          <span class="sidebar-nav-left">${ICO.puzzle}<span>${bi("Muse 插件管理", "Plugins")}</span></span>
-          <span class="badge muted">${enabledPlugins}/${snapshot.plugins.length}</span>
-        </button>
-        <div class="divider-h"></div>
-        <span class="sidebar-section-title" style="padding:2px 4px">${bi("快捷操作", "Quick Actions")}</span>
-        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} ${bi("新建自定义 Skill", "New Custom Skill")}</button>
-        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} ${bi("导入 SKILL.md 文件", "Import SKILL.md")}</button>
-        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} ${bi("扫描本地 Skills 目录", "Scan Local Folder")}</button>
-        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} ${bi("从文件导入插件", "Import Plugin File")}</button>
-
-      </div>
-    </aside>
-  `;
+  return "";
 }
 
 // ------------------------------------------------------------------ Stages
@@ -1676,13 +1565,13 @@ function renderAccountsStage(): string {
               <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
               <div class="atelier-kicker">MUSE SWITCHER · MACOS NATIVE</div>
               <h2>在一个桌面里，<br/>并行驾驭多个 Muse</h2>
-              <p>告别浏览器反复扫码与 Cookie 串号。为每个 Meta Muse 账号分配独立 WebKit 容器、独立代理与额度探测，同时支持多号群聊与 SKILL.md 扩展。</p>
+              <p>告别浏览器反复扫码与 Cookie 串号。为每个 Meta Muse 账号分配独立 WebKit 容器、独立代理与额度探测，同时支持多号群聊。</p>
               <div class="atelier-actions">
                 <button class="btn primary" id="btn-empty-add">${ICO.plus} 登录或导入 Muse 账号</button>
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "2.0.0")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "2.0.1")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
               </div>
@@ -1707,7 +1596,7 @@ function renderAccountsStage(): string {
                   <div class="step-num">03</div>
                   <div>
                     <strong>技能与插件工作流</strong>
-                    <span>兼容标准 SKILL.md、页内 /slash 技能补全、工具权限自动审批与对话一键导出。</span>
+                    <span>工具权限自动审批与对话一键导出。</span>
                   </div>
                 </div>
               </div>
@@ -1896,355 +1785,6 @@ function renderGroupStage(): string {
   `;
 }
 
-function localCapStatusBadge(status: CapabilitySyncEffectiveStatus): string {
-  const map: Record<CapabilitySyncEffectiveStatus, { cls: string; label: string }> = {
-    unsynced: { cls: "muted", label: t("capStatusUnsynced", languagePref) },
-    sent_pending: { cls: "warn", label: t("capStatusSentPending", languagePref) },
-    confirmed: { cls: "ok", label: t("capStatusConfirmed", languagePref) },
-    update_available: { cls: "danger", label: t("capStatusUpdate", languagePref) },
-  };
-  const item = map[status];
-  return `<span class="badge ${item.cls}">${item.label}</span>`;
-}
-
-function renderLocalCapabilityCard(pkg: LocalCapabilityPackage): string {
-  if (!snapshot) return "";
-  const records = snapshot.capabilitySyncRecords?.[pkg.id] || {};
-  const excludedCount = pkg.excludedFiles?.length || 0;
-  const accountRows = snapshot.accounts
-    .map((acc) => {
-      const record = records[acc.id];
-      const status = effectiveCapabilitySyncStatus(pkg, record);
-      const busy = localCapBusyKey === `${pkg.id}:${acc.id}`;
-      const anyBusy = localCapBusyKey !== null;
-      return `
-        <div class="local-cap-account-row">
-          <span class="local-cap-account-name">${esc(acc.alias)}</span>
-          ${localCapStatusBadge(status)}
-          <span class="spacer"></span>
-          <button class="btn xs primary" data-local-cap-send="1" data-pkg-id="${esc(pkg.id)}" data-acc-id="${esc(acc.id)}" ${anyBusy ? "disabled" : ""}>
-            ${ICO.send} ${status === "unsynced" ? t("capSendToAccount", languagePref) : t("capResendToAccount", languagePref)}
-          </button>
-          <button class="btn xs" data-local-cap-confirm="1" data-pkg-id="${esc(pkg.id)}" data-acc-id="${esc(acc.id)}" ${anyBusy || record?.status !== "sent_pending" ? "disabled" : ""} title="${bi("在该 Muse 里确认装好后再标记", "Mark only after confirming inside that Muse")}">
-            ${t("capMarkConfirmed", languagePref)}
-          </button>
-          <button class="btn xs ghost" data-local-cap-reset="1" data-pkg-id="${esc(pkg.id)}" data-acc-id="${esc(acc.id)}" ${anyBusy || status === "unsynced" ? "disabled" : ""}>
-            ${busy ? "…" : t("capResetSync", languagePref)}
-          </button>
-        </div>`;
-    })
-    .join("");
-  return `
-    <div class="panel-card local-cap-card">
-      <div class="panel-card-head">
-        <div>
-          <div class="panel-card-title">
-            <span class="badge ${pkg.kind === "connector" ? "ok" : ""}">${pkg.kind === "connector" ? t("capKindConnector", languagePref) : t("capKindSkill", languagePref)}</span>
-            <span>${esc(pkg.name || pkg.folderName)}</span>
-            <span class="badge muted">${esc(pkg.folderName)}</span>
-            ${
-              excludedCount > 0
-                ? `<span class="badge warn" title="${esc((pkg.excludedFiles || []).join("\n"))}">${t("capExcludedSecrets", languagePref)} ${excludedCount}</span>`
-                : ""
-            }
-            ${pkg.scripts?.length ? `<span class="badge muted">${bi(`脚本 ${pkg.scripts.length}`, `${pkg.scripts.length} scripts`)}</span>` : ""}
-          </div>
-          <div class="panel-card-desc">${esc(pkg.description || bi("无说明", "No description"))}</div>
-        </div>
-      </div>
-      <div class="local-cap-account-list">
-        ${accountRows || `<div class="hint-text">${bi("暂无账号", "No accounts")}</div>`}
-      </div>
-    </div>
-  `;
-}
-
-function renderLocalCapabilityPanel(): string {
-  if (!snapshot) return "";
-  const dirValue = capabilitySourceDirInput ?? snapshot.settings.capabilitySourceDir ?? "";
-  const packages = snapshot.scannedCapabilities || [];
-  const scanning = localCapBusyKey === "scan";
-  return `
-    <div class="panel-card local-cap-panel" style="margin-bottom:14px;padding:14px 16px">
-      <div class="panel-card-title">${ICO.folder} ${t("localCapTitle", languagePref)}
-        <span class="badge muted">${packages.length}</span>
-      </div>
-      <div class="panel-card-desc">
-        ${bi(
-          "从本地目录扫描技能 / 连接器包并发送到各 Muse 账号。注入成功只是「已发送待确认」，需在该 Muse 里确认装好后手动标「已确认」；连接器密钥不进同步内容，需在该账号填一次安全表单。",
-          "Scan skill / connector packages from a local folder and send them to each Muse account. A successful injection only means 'sent, awaiting confirmation' — confirm inside that Muse, then mark it confirmed manually. Connector secrets are never included; fill the secure form once in that account."
-        )}
-      </div>
-      <div class="field-row" style="flex-wrap:wrap;gap:8px">
-        <input class="input mono" id="local-cap-dir" style="flex:1;min-width:260px;padding:6px 10px;font-size:12px" placeholder="${t("localCapSourcePlaceholder", languagePref)}" value="${esc(dirValue)}" />
-        <button class="btn sm primary" id="btn-local-cap-scan" ${localCapBusyKey !== null ? "disabled" : ""}>
-          ${ICO.search} ${scanning ? bi("扫描中…", "Scanning…") : t("localCapScan", languagePref)}
-        </button>
-      </div>
-      ${
-        packages.length === 0
-          ? `<div class="hint-text">${t("localCapEmpty", languagePref)}</div>`
-          : `<div class="section-grid local-cap-grid">${packages.map((pkg) => renderLocalCapabilityCard(pkg)).join("")}</div>`
-      }
-    </div>
-  `;
-}
-
-function renderSkillsPluginsStage(): string {
-  if (!snapshot) return `<main class="stage"></main>`;
-
-  if (skillsTab === "skills") {
-    const q = skillSearch.trim().toLowerCase();
-    const filtered = snapshot.skills.filter(
-      (s) =>
-        !q ||
-        s.name.toLowerCase().includes(q) ||
-        s.slug.toLowerCase().includes(q) ||
-        s.description.toLowerCase().includes(q) ||
-        s.category.toLowerCase().includes(q)
-    );
-
-    const presetChips = BUILTIN_SKILL_PRESETS.map((p, idx) => {
-      const exists = snapshot!.skills.some((s) => s.slug === p.slug);
-      return `<button class="btn xs" data-add-preset-skill="${idx}" ${exists ? "disabled" : ""}>${exists ? "✓" : "+"} ${esc(p.name)}</button>`;
-    }).join("");
-
-    const groupOpts = snapshot.groupChats
-      .map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`)
-      .join("");
-
-    const cards = filtered
-      .map(
-        (sk) => `
-          <div class="panel-card ${sk.enabled ? "" : "disabled-card"}">
-            <div class="panel-card-head">
-              <div>
-                <div class="panel-card-title">
-                  <span>${esc(sk.name)}</span>
-                  <span class="badge">/${esc(sk.slug)}</span>
-                  <span class="badge muted">${esc(sk.category)}</span>
-                  ${sk.pluginId ? `<span class="badge ok">插件附带</span>` : ""}
-                </div>
-                <div class="panel-card-desc">${esc(sk.description || "无说明")}</div>
-              </div>
-              <input type="checkbox" class="switch" data-toggle-skill="${esc(sk.id)}" ${sk.enabled ? "checked" : ""} />
-            </div>
-            <div class="skill-preview">${esc(sk.content)}</div>
-            <div class="card-actions">
-              <button class="btn xs primary" data-inject-skill="${esc(sk.id)}" title="填入当前 Muse 对话框">${ICO.send} 发给 Muse</button>
-              ${
-                snapshot!.groupChats.length > 0
-                  ? `<button class="btn xs" data-attach-skill-group="${esc(sk.id)}">${ICO.plus} 挂到群聊</button>`
-                  : ""
-              }
-              <div class="spacer"></div>
-              <button class="icon-op" data-export-skill="${esc(sk.id)}" title="导出 SKILL.md">${ICO.download}</button>
-              <button class="icon-op" data-edit-skill="${esc(sk.id)}" title="编辑">${ICO.edit}</button>
-              <button class="icon-op danger" data-delete-skill="${esc(sk.id)}" title="删除">${ICO.trash}</button>
-            </div>
-          </div>
-        `
-      )
-      .join("");
-
-    return `
-      <main class="stage">
-        <div class="subbar">
-          <span class="subbar-title">${ICO.book} Skill 技能库（兼容 SKILL.md）</span>
-          <div class="spacer"></div>
-          <input class="input" id="skill-search-input" style="width:220px;padding:5px 10px;font-size:12px" placeholder="搜索技能名 / slug / 分类…" value="${esc(skillSearch)}" />
-          ${
-            snapshot.groupChats.length > 0
-              ? `<select class="select" id="attach-target-group" style="width:155px;padding:5px 9px;font-size:12px">${groupOpts}</select>`
-              : ""
-          }
-        </div>
-        <div class="stage-body">
-          <div class="panel-card" style="margin-bottom:14px;padding:12px 14px">
-            <div class="field-row" style="flex-wrap:wrap">
-              <span style="font-weight:600;font-size:12.5px">内置预设：</span>
-              ${presetChips}
-              <div class="spacer"></div>
-              <span class="hint-text skills-path">目录：<code>${esc(snapshot.settings.skillsWatchDir || snapshot.skillsDir)}</code></span>
-            </div>
-          </div>
-          <div class="section-grid">${cards || `<div class="hint-text">没有匹配的技能。</div>`}</div>
-        </div>
-      </main>
-    `;
-  }
-
-  if (skillsTab === "sync_hub") {
-    const accounts = snapshot.accounts;
-    const defaultSource =
-      (capSourceAccountId && accounts.some((a) => a.id === capSourceAccountId)
-        ? capSourceAccountId
-        : snapshot.activeAccountId || accounts[0]?.id) || "";
-    const defaultTarget =
-      (capTargetAccountId && accounts.some((a) => a.id === capTargetAccountId)
-        ? capTargetAccountId
-        : accounts.find((a) => a.id !== defaultSource)?.id || accounts[0]?.id) || "";
-    const sourceOpts = accounts
-      .map((a) => `<option value="${esc(a.id)}" ${a.id === defaultSource ? "selected" : ""}>${esc(a.alias)}</option>`)
-      .join("");
-    const targetOpts = accounts
-      .map((a) => {
-        const unsynced = sharedCapabilities.filter((c) => !c.syncedAccountIds.includes(a.id)).length;
-        const suffix = sharedCapabilities.length > 0 ? ` (${bi(`待同步 ${unsynced}`, `${unsynced} pending`)})` : "";
-        return `<option value="${esc(a.id)}" ${a.id === defaultTarget ? "selected" : ""}>${esc(a.alias)}${suffix}</option>`;
-      })
-      .join("");
-
-    const unsyncedForTarget = sharedCapabilities.filter((c) => defaultTarget && !c.syncedAccountIds.includes(defaultTarget));
-
-    const capCards = sharedCapabilities
-      .map((c) => {
-        const isSyncedToTarget = Boolean(defaultTarget && c.syncedAccountIds.includes(defaultTarget));
-        const detailLine =
-          c.kind === "mcp"
-            ? [c.mcpTransport, c.mcpUrl, c.mcpCommand].filter(Boolean).join(" · ")
-            : (c.content || "").slice(0, 220);
-        return `
-          <div class="panel-card">
-            <div class="panel-card-head">
-              <div>
-                <div class="panel-card-title">
-                  <span class="badge ${c.kind === "mcp" ? "ok" : ""}">${c.kind === "mcp" ? "MCP" : "Skill"}</span>
-                  <span>${esc(c.name)}</span>
-                  <span class="badge muted">${bi("来源", "From")}: ${esc(c.sourceAccountAlias)}</span>
-                  ${isSyncedToTarget ? `<span class="badge ok">${t("capSyncedTag", languagePref)}</span>` : ""}
-                </div>
-                <div class="panel-card-desc">${esc(c.description || bi("无说明", "No description"))}</div>
-              </div>
-              <button class="icon-op danger" data-delete-cap="${esc(c.id)}" title="${t("capDelete", languagePref)}">${ICO.trash}</button>
-            </div>
-            ${detailLine ? `<div class="skill-preview">${esc(detailLine)}</div>` : ""}
-            <div class="card-actions">
-              <button class="btn xs primary" data-sync-one-cap="${esc(c.id)}" ${!defaultTarget ? "disabled" : ""}>${ICO.send} ${bi("同步到目标账号", "Sync to Target")}</button>
-              <div class="spacer"></div>
-              <span class="hint-text">${bi(`已同步 ${c.syncedAccountIds.length} 个号`, `Synced to ${c.syncedAccountIds.length}`)}</span>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    return `
-      <main class="stage">
-        <div class="subbar">
-          <span class="subbar-title">${ICO.sync} ${t("capHubTitle", languagePref)}</span>
-          <div class="spacer"></div>
-          ${
-            accounts.length > 0 && sharedCapabilities.length > 0
-              ? `<span class="hint-text">${t("capSyncSelected", languagePref)}</span>
-                 <select class="select" id="cap-target-select" style="width:185px;padding:5px 9px;font-size:12px">${targetOpts}</select>
-                 <button class="btn sm primary" id="btn-cap-batch-sync" ${unsyncedForTarget.length === 0 ? "disabled" : ""}>${ICO.zap} ${t("capBatchSync", languagePref)} (${unsyncedForTarget.length})</button>`
-              : ""
-          }
-        </div>
-        <div class="stage-body">
-          ${renderLocalCapabilityPanel()}
-          <div class="panel-card" style="margin-bottom:14px;padding:14px 16px">
-            <div class="panel-card-desc" style="margin-bottom:10px">${t("capHubDesc", languagePref)}</div>
-            <div class="field-row" style="flex-wrap:wrap;gap:8px">
-              ${
-                accounts.length > 0
-                  ? `<select class="select" id="cap-source-select" style="width:160px;padding:5px 9px;font-size:12px">${sourceOpts}</select>`
-                  : ""
-              }
-              <button class="btn sm primary" id="btn-cap-send-audit" ${accounts.length === 0 ? "disabled" : ""}>${ICO.send} ${t("capStepAudit", languagePref)}</button>
-              <button class="btn sm" id="btn-cap-read-reply" ${accounts.length === 0 ? "disabled" : ""}>${ICO.download} ${t("capStepRead", languagePref)}</button>
-              <button class="btn sm" id="btn-cap-toggle-paste">${ICO.fileText} ${t("capStepPaste", languagePref)}</button>
-            </div>
-            ${
-              capPasteOpen
-                ? `<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
-                    <textarea id="cap-paste-textarea" class="textarea mono" rows="5" placeholder="${bi("粘贴 Muse 返回的 JSON 代码块…", "Paste JSON code block returned by Muse…")}">${esc(capPasteText)}</textarea>
-                    <div class="field-row">
-                      <button class="btn sm primary" id="btn-cap-import-pasted">${ICO.plus} ${bi("解析并入库", "Parse & Import")}</button>
-                    </div>
-                  </div>`
-                : ""
-            }
-          </div>
-          <div class="section-grid">${capCards || `<div class="hint-text">${t("capEmpty", languagePref)}</div>`}</div>
-        </div>
-      </main>
-    `;
-  }
-
-  const pluginCards = snapshot.plugins
-    .map((pl) => {
-      const featureBadges = [
-        pl.builtin ? `<span class="badge">内置</span>` : `<span class="badge ok">自定义</span>`,
-        `<span class="badge muted">v${esc(pl.version)}</span>`,
-        pl.customCss ? `<span class="badge muted">CSS</span>` : "",
-        pl.slashCommands?.length ? `<span class="badge muted">${pl.slashCommands.length} Slash</span>` : "",
-        pl.webhooks?.length ? `<span class="badge muted">${pl.webhooks.length} Webhook</span>` : "",
-        pl.bundledSkills?.length ? `<span class="badge muted">${pl.bundledSkills.length} 技能</span>` : "",
-      ]
-        .filter(Boolean)
-        .join("");
-
-      const webhooksHtml =
-        pl.enabled && pl.webhooks?.length
-          ? `<div style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px dashed var(--border)">
-              ${pl.webhooks
-                .map(
-                  (wh) => `
-                <div class="field-row">
-                  <input class="input" data-wh-input="${esc(pl.id)}:${esc(wh.id)}" placeholder="输入参数传递给 ${esc(wh.name)}…" style="padding:5px 9px;font-size:12px" />
-                  <button class="btn xs primary" data-run-wh="${esc(pl.id)}:${esc(wh.id)}">${ICO.play} ${esc(wh.name)}</button>
-                </div>`
-                )
-                .join("")}
-            </div>`
-          : "";
-
-      return `
-        <div class="panel-card ${pl.enabled ? "" : "disabled-card"}">
-          <div class="panel-card-head">
-            <div>
-              <div class="panel-card-title">
-                <span>${esc(pl.name)}</span>
-                ${featureBadges}
-              </div>
-              <div class="panel-card-desc">${esc(pl.description)}</div>
-            </div>
-            <input type="checkbox" class="switch" data-toggle-plugin="${esc(pl.id)}" ${pl.enabled ? "checked" : ""} />
-          </div>
-          ${webhooksHtml}
-          <div class="card-actions">
-            ${
-              pl.id === "builtin-auto-approve" ||
-              pl.id === "builtin-custom-theme-css" ||
-              pl.id === "builtin-quota-keepalive" ||
-              !pl.builtin
-                ? `<button class="btn xs" data-config-plugin="${esc(pl.id)}">${ICO.sliders} 配置</button>`
-                : ""
-            }
-            <div class="spacer"></div>
-            <button class="icon-op" data-export-plugin="${esc(pl.id)}" title="导出插件 JSON">${ICO.download}</button>
-            ${!pl.builtin ? `<button class="icon-op danger" data-delete-plugin="${esc(pl.id)}" title="卸载插件">${ICO.trash}</button>` : ""}
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-
-  return `
-    <main class="stage">
-      <div class="subbar">
-        <span class="subbar-title">${ICO.puzzle} Muse 插件管理</span>
-        <div class="spacer"></div>
-      </div>
-      <div class="stage-body">
-        <div class="section-grid">${pluginCards}</div>
-      </div>
-    </main>
-  `;
-}
-
 function renderSyncStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const wd = snapshot.settings.webdav;
@@ -2261,7 +1801,7 @@ function renderSyncStage(): string {
           <div class="canvas-header">
             <div>
               <h1>加密备份与云同步</h1>
-              <p>所有账号 Cookie、代理配置、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密。</p>
+              <p>所有账号 Cookie、代理配置、群聊记录均采用本地 AES-256-GCM 端到端加密。</p>
             </div>
           </div>
           ${noticeHtml}
@@ -2507,7 +2047,7 @@ function renderSettingsStage(): string {
           <div class="panel-card">
             <div class="panel-card-title">本地数据目录</div>
             ${isWinPlatform() ? '<button class="btn" id="btn-export-debug">导出调试日志</button> <span class="hint-text">复制 debug.log 路径（首次抓取后生成）</span>' : ''}
-            <div class="hint-text skills-path">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
+            <div class="hint-text skills-path">数据目录：<code>${esc(snapshot.userDataDir)}</code></div>
           </div>
         </div>
       </div>
@@ -2912,19 +2452,10 @@ function renderModal(): string {
         `
         : gkModal.tab === "skills"
           ? `
-            <div class="field-row" style="flex-wrap:wrap">
-              <span style="font-size:12px;font-weight:600">从全局 Skill 库一键引入：</span>
-              ${snapshot.skills
-                .map((sk) => {
-                  const added = gkModal.sharedSkills.some((s) => s.name === sk.name);
-                  return `<button class="btn xs" data-gk-import-skill="${esc(sk.id)}" ${added ? "disabled" : ""}>${added ? "✓" : "+"} ${esc(sk.name)}</button>`;
-                })
-                .join("")}
-            </div>
             <div style="display:flex;flex-direction:column;gap:8px">
               ${
                 gkModal.sharedSkills.length === 0
-                  ? `<div class="hint-text">当前群聊暂未挂载技能，点击上方按钮从 Skill 库引入。</div>`
+                  ? `<div class="hint-text">当前群聊暂未挂载技能。</div>`
                   : gkModal.sharedSkills
                       .map(
                         (s, idx) => `
@@ -2978,128 +2509,6 @@ function renderModal(): string {
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">取消</button>
             <button class="btn primary" id="btn-submit-gk">保存配置</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  if (modal.kind === "skill_editor") {
-    return `
-      <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-head">
-            <span>${modal.editingId ? "编辑 Skill" : "新建自定义 Skill"}</span>
-            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
-          </div>
-          <div class="modal-body">
-            <div class="field-row">
-              <div class="field" style="flex:1">
-                <label>技能名称</label>
-                <input id="m-sk-name" class="input" placeholder="如：代码安全审查" value="${esc(modal.name)}" />
-              </div>
-              <div class="field" style="flex:1">
-                <label>Slash 触发词 (/slug)</label>
-                <input id="m-sk-slug" class="input" placeholder="如：sec-review" value="${esc(modal.slug)}" />
-              </div>
-            </div>
-            <div class="field-row">
-              <div class="field" style="flex:1">
-                <label>分类</label>
-                <input id="m-sk-cat" class="input" placeholder="工程 / 调研 / 写作" value="${esc(modal.category)}" />
-              </div>
-              <div class="field" style="flex:1">
-                <label>生效范围</label>
-                <select id="m-sk-scope" class="select">
-                  <option value="global" ${modal.scope === "global" ? "selected" : ""}>全局（Muse 对话 + 群聊）</option>
-                  <option value="muse_chat" ${modal.scope === "muse_chat" ? "selected" : ""}>仅 Muse 对话</option>
-                  <option value="group_chat" ${modal.scope === "group_chat" ? "selected" : ""}>仅群聊</option>
-                </select>
-              </div>
-            </div>
-            <div class="field">
-              <label>简短描述</label>
-              <input id="m-sk-desc" class="input" value="${esc(modal.description)}" placeholder="一句话说明这个技能做什么" />
-            </div>
-            <div class="field">
-              <label>技能指令正文（支持 {{input}} 占位符）</label>
-              <textarea id="m-sk-content" class="textarea" rows="6" placeholder="输入详细的提示词或工作流指令…">${esc(modal.content)}</textarea>
-            </div>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-skill">保存 Skill</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  if (modal.kind === "plugin_install") {
-    return `
-      <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-head">
-            <span>安装自定义 Muse 插件（JSON 清单）</span>
-            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
-          </div>
-          <div class="modal-body">
-            <div class="field-row">
-              <span class="hint-text" style="flex:1">支持声明 <code>customCss</code>、<code>slashCommands</code>、<code>webhooks</code> 与 <code>bundledSkills</code>。</span>
-              <button class="btn xs" id="btn-fill-sample-plugin">填入示例插件</button>
-            </div>
-            <textarea id="m-pl-json" class="textarea mono" rows="13" placeholder="粘贴插件清单 JSON…">${esc(modal.rawJson)}</textarea>
-          </div>
-          <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-plugin">验证并安装</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  if (modal.kind === "plugin_config") {
-    const pcModal = modal;
-    const pl = snapshot.plugins.find((p) => p.id === pcModal.pluginId);
-    return `
-      <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box">
-          <div class="modal-head">
-            <span>配置插件：${esc(pl?.name || pcModal.pluginId)}</span>
-            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
-          </div>
-          <div class="modal-body">
-            ${
-              pcModal.pluginId === "builtin-auto-approve"
-                ? `
-              <div class="field">
-                <label>点击冷却时间（毫秒）</label>
-                <input id="m-pc-cooldown" class="input" type="number" value="${pcModal.cooldownMs}" />
-              </div>
-              <div class="field">
-                <label>额外拦截高危关键词（逗号分隔，命中则绝不自动点击）</label>
-                <input id="m-pc-danger" class="input" value="${esc(pcModal.extraDanger)}" placeholder="例如：drop table, 生产环境, 格式化" />
-              </div>
-            `
-                : pcModal.pluginId === "builtin-quota-keepalive"
-                  ? `
-              <div class="field">
-                <label>后台巡检间隔（分钟，0 为仅手动）</label>
-                <input id="m-pc-interval" class="input" type="number" min="0" max="120" value="${pcModal.intervalMins}" />
-              </div>
-            `
-                  : `
-              <div class="field">
-                <label>注入到 Muse 页面的自定义 CSS</label>
-                <textarea id="m-pc-css" class="textarea mono" rows="8">${esc(pcModal.customCss)}</textarea>
-              </div>
-            `
-            }
-          </div>
-          <div class="modal-foot">
-            <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-plugin-cfg">保存配置</button>
           </div>
         </div>
       </div>
@@ -3386,11 +2795,15 @@ function render(): void {
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
 
+  // 2.0.1 removed the Skills panel; users last left on it land on accounts.
+  if (!["accounts", "groups", "sync", "settings"].includes(snapshot.activeSection)) {
+    snapshot.activeSection = "accounts";
+    void api.setSection("accounts").catch(() => {});
+  }
   let stageHtml = "";
   if (miniMode) stageHtml = `<main class="stage"></main>`;
   else if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
   else if (snapshot.activeSection === "groups") stageHtml = renderGroupStage();
-  else if (snapshot.activeSection === "skills_plugins") stageHtml = renderSkillsPluginsStage();
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
   else stageHtml = renderSettingsStage();
 
@@ -3461,19 +2874,6 @@ function openCreateGroupModal(): Promise<void> {
     editingId: null,
     name: "",
     members: snapshot?.accounts.slice(0, 2).map((a) => ({ kind: "muse", id: a.id })) || [],
-  });
-}
-
-function openNewSkillModal(): Promise<void> {
-  return openModal({
-    kind: "skill_editor",
-    editingId: null,
-    name: "",
-    slug: "",
-    description: "",
-    category: "自定义",
-    scope: "global",
-    content: "",
   });
 }
 
@@ -3784,11 +3184,6 @@ function bindEvents(): void {
     const sec = snapshot?.activeSection ?? "accounts";
     if (sec === "accounts") void openAddAccountModal();
     else if (sec === "groups") void openCreateGroupModal();
-    else if (sec === "skills_plugins") {
-      if (skillsTab === "skills") void openNewSkillModal();
-      else if (skillsTab === "sync_hub") document.getElementById("btn-cap-send-audit")?.click();
-      else void openModal({ kind: "plugin_install", rawJson: "" });
-    }
   });
 
   document.getElementById("btn-open-update-modal")?.addEventListener("click", () => {
@@ -4207,337 +3602,6 @@ function bindEvents(): void {
     };
   });
 
-  document.querySelectorAll<HTMLElement>("[data-sp-tab]").forEach((el) => {
-    el.onclick = () => {
-      skillsTab = el.dataset.spTab as "skills" | "plugins" | "sync_hub";
-      render();
-    };
-  });
-
-  document.getElementById("cap-source-select")?.addEventListener("change", (e) => {
-    capSourceAccountId = (e.target as HTMLSelectElement).value;
-    render();
-  });
-  document.getElementById("cap-target-select")?.addEventListener("change", (e) => {
-    capTargetAccountId = (e.target as HTMLSelectElement).value;
-    render();
-  });
-  document.getElementById("btn-cap-toggle-paste")?.addEventListener("click", () => {
-    capPasteOpen = !capPasteOpen;
-    render();
-  });
-  document.getElementById("cap-paste-textarea")?.addEventListener("input", (e) => {
-    capPasteText = (e.target as HTMLTextAreaElement).value;
-  });
-  document.getElementById("btn-cap-send-audit")?.addEventListener("click", () => {
-    const srcId =
-      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
-      snapshot?.activeAccountId ||
-      snapshot?.accounts[0]?.id;
-    if (!srcId) return;
-    capSourceAccountId = srcId;
-    const prompt = buildAuditCapabilitiesPrompt(resolveLang(languagePref));
-    void runAction(async () => {
-      await api.selectAccount(srcId);
-      const res = await api.injectTextToActiveMuse(prompt, true);
-      if (!res.ok) throw new Error(res.error || bi("发送盘点指令失败，请先打开该账号", "Failed to send audit prompt"));
-    }, bi("已发送能力盘点指令，等 Muse 回复后回到「跨号能力同步」点击「读取回复并入库」", "Audit prompt sent. Click 'Import Latest Reply' once Muse finishes."));
-  });
-  document.getElementById("btn-cap-read-reply")?.addEventListener("click", () => {
-    const srcId =
-      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
-      snapshot?.activeAccountId ||
-      snapshot?.accounts[0]?.id;
-    if (!srcId) return;
-    const srcAcc = snapshot?.accounts.find((a) => a.id === srcId);
-    void runAction(async () => {
-      if (snapshot?.activeAccountId !== srcId) {
-        await api.selectAccount(srcId);
-      }
-      const res = await api.readActiveMuseLatestReply();
-      if (!res.ok || !res.text) {
-        throw new Error(bi("未读取到回复内容，可展开「手动粘贴 JSON」导入", "Could not read latest reply. You can paste JSON manually."));
-      }
-      const items = parseCapabilitiesReply(res.text, srcId, srcAcc?.alias || "Muse");
-      if (items.length === 0) {
-        throw new Error(bi("回复中未解析到有效 JSON 能力列表，请确认 Muse 已回复完毕", "No valid Skill/MCP JSON array found in latest reply."));
-      }
-      const n = mergeSharedCapabilities(items);
-      showToast(bi(`已从「${srcAcc?.alias || "Muse"}」收录 ${n} 项能力`, `Imported ${n} capabilities from ${srcAcc?.alias || "Muse"}`));
-      render();
-    });
-  });
-  document.getElementById("btn-cap-import-pasted")?.addEventListener("click", () => {
-    const srcId =
-      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
-      snapshot?.activeAccountId ||
-      snapshot?.accounts[0]?.id ||
-      "manual";
-    const srcAcc = snapshot?.accounts.find((a) => a.id === srcId);
-    const items = parseCapabilitiesReply(capPasteText, srcId, srcAcc?.alias || "Muse");
-    if (items.length === 0) {
-      showToast(bi("未解析到有效 JSON 数组，请检查格式", "No valid JSON array found"), true);
-      return;
-    }
-    const n = mergeSharedCapabilities(items);
-    capPasteText = "";
-    capPasteOpen = false;
-    showToast(bi(`已收录 ${n} 项共享能力`, `Imported ${n} shared capabilities`));
-    render();
-  });
-  document.getElementById("btn-cap-batch-sync")?.addEventListener("click", () => {
-    const targetId =
-      (document.getElementById("cap-target-select") as HTMLSelectElement | null)?.value ||
-      capTargetAccountId;
-    if (!targetId) return;
-    const unsynced = sharedCapabilities.filter((c) => !c.syncedAccountIds.includes(targetId));
-    if (unsynced.length === 0) return;
-    const prompt = buildBatchImportCapabilitiesPrompt(unsynced, resolveLang(languagePref));
-    void runAction(async () => {
-      await api.selectAccount(targetId);
-      const res = await api.injectTextToActiveMuse(prompt, false);
-      if (!res.ok) throw new Error(res.error || bi("填入同步指令失败", "Failed to fill sync prompt"));
-      for (const item of unsynced) {
-        if (!item.syncedAccountIds.includes(targetId)) item.syncedAccountIds.push(targetId);
-      }
-      saveSharedCapabilities();
-    }, bi(`已将 ${unsynced.length} 项能力同步指令填入目标账号输入框，确认后发送即可`, `Filled ${unsynced.length} capabilities into target account composer`));
-  });
-  document.querySelectorAll<HTMLElement>("[data-sync-one-cap]").forEach((el) => {
-    el.onclick = () => {
-      const cap = sharedCapabilities.find((c) => c.id === el.dataset.syncOneCap);
-      const targetId =
-        (document.getElementById("cap-target-select") as HTMLSelectElement | null)?.value ||
-        capTargetAccountId ||
-        snapshot?.accounts.find((a) => a.id !== cap?.sourceAccountId)?.id;
-      if (!cap || !targetId) return;
-      const prompt = buildBatchImportCapabilitiesPrompt([cap], resolveLang(languagePref));
-      void runAction(async () => {
-        await api.selectAccount(targetId);
-        const res = await api.injectTextToActiveMuse(prompt, false);
-        if (!res.ok) throw new Error(res.error || bi("填入同步指令失败", "Failed to fill sync prompt"));
-        if (!cap.syncedAccountIds.includes(targetId)) cap.syncedAccountIds.push(targetId);
-        saveSharedCapabilities();
-      }, bi(`已将「${cap.name}」同步指令填入目标账号输入框`, `Filled '${cap.name}' sync prompt into target account`));
-    };
-  });
-  document.querySelectorAll<HTMLElement>("[data-delete-cap]").forEach((el) => {
-    el.onclick = () => {
-      sharedCapabilities = sharedCapabilities.filter((c) => c.id !== el.dataset.deleteCap);
-      saveSharedCapabilities();
-      render();
-    };
-  });
-
-  const runLocalCapAction = async (
-    key: string,
-    fn: () => Promise<ManagerSnapshot>,
-    successMsg?: string
-  ): Promise<ManagerSnapshot | null> => {
-    if (localCapBusyKey !== null) return null;
-    localCapBusyKey = key;
-    render();
-    try {
-      const res = await runAction(fn, successMsg);
-      return res;
-    } finally {
-      localCapBusyKey = null;
-      render();
-    }
-  };
-  document.getElementById("local-cap-dir")?.addEventListener("input", (e) => {
-    capabilitySourceDirInput = (e.target as HTMLInputElement).value;
-  });
-  document.getElementById("local-cap-dir")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      document.getElementById("btn-local-cap-scan")?.click();
-    }
-  });
-  document.getElementById("btn-local-cap-scan")?.addEventListener("click", () => {
-    const dir = (
-      (document.getElementById("local-cap-dir") as HTMLInputElement | null)?.value ??
-      capabilitySourceDirInput ??
-      snapshot?.settings.capabilitySourceDir ??
-      ""
-    ).trim();
-    if (!dir) {
-      showToast(bi("请先填写本地能力包源目录", "Enter a local capability source folder first"), true);
-      return;
-    }
-    capabilitySourceDirInput = dir;
-    void (async () => {
-      const res = await runLocalCapAction("scan", () => api.scanCapabilitySource({ dir }));
-      if (res) {
-        const count = res.scannedCapabilities?.length ?? 0;
-        showToast(
-          bi(`扫描完成：${count} 个本地能力包`, `Scan complete: ${count} local capability package(s)`)
-        );
-      }
-    })();
-  });
-  document.querySelectorAll<HTMLElement>("[data-local-cap-send]").forEach((el) => {
-    el.onclick = () => {
-      const packageId = el.dataset.pkgId!;
-      const accountId = el.dataset.accId!;
-      const pkg = snapshot?.scannedCapabilities?.find((x) => x.id === packageId);
-      const acc = snapshot?.accounts.find((x) => x.id === accountId);
-      void runLocalCapAction(
-        `${packageId}:${accountId}`,
-        () => api.sendCapabilityToAccount({ packageId, accountId }),
-        bi(
-          `已发送「${pkg?.name || packageId}」到「${acc?.alias || accountId}」，状态为已发送待确认，请在该 Muse 里确认装好后标记已确认`,
-          `Sent '${pkg?.name || packageId}' to '${acc?.alias || accountId}' — awaiting confirmation inside that Muse`
-        )
-      );
-    };
-  });
-  document.querySelectorAll<HTMLElement>("[data-local-cap-confirm]").forEach((el) => {
-    el.onclick = () => {
-      const packageId = el.dataset.pkgId!;
-      const accountId = el.dataset.accId!;
-      void runLocalCapAction(`${packageId}:${accountId}`, () =>
-        api.markCapabilitySync({ packageId, accountId, status: "confirmed" })
-      );
-    };
-  });
-  document.querySelectorAll<HTMLElement>("[data-local-cap-reset]").forEach((el) => {
-    el.onclick = () => {
-      const packageId = el.dataset.pkgId!;
-      const accountId = el.dataset.accId!;
-      void runLocalCapAction(`${packageId}:${accountId}`, () =>
-        api.markCapabilitySync({ packageId, accountId, status: "unsynced" })
-      );
-    };
-  });
-
-  document.getElementById("skill-search-input")?.addEventListener("input", (e) => {
-    skillSearch = (e.target as HTMLInputElement).value;
-    render();
-    const inp = document.getElementById("skill-search-input") as HTMLInputElement | null;
-    if (inp) {
-      inp.focus();
-      inp.setSelectionRange(skillSearch.length, skillSearch.length);
-    }
-  });
-
-  document.getElementById("btn-new-skill")?.addEventListener("click", () => void openNewSkillModal());
-  document.getElementById("btn-import-skill-md")?.addEventListener("click", () => {
-    void runAction(() => api.importSkillMarkdownFiles());
-  });
-  document.getElementById("btn-scan-skill-dir")?.addEventListener("click", () => {
-    void runAction(() => api.scanLocalSkillsFolder());
-  });
-
-  document.getElementById("btn-import-plugin-file")?.addEventListener("click", () => {
-    void runAction(() => api.importPluginJsonFile());
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-add-preset-skill]").forEach((el) => {
-    el.onclick = () => {
-      const preset = BUILTIN_SKILL_PRESETS[Number(el.dataset.addPresetSkill)];
-      if (!preset) return;
-      void runAction(() => api.upsertSkill(preset), `已添加预设技能「${preset.name}」`);
-    };
-  });
-
-  document.querySelectorAll<HTMLInputElement>("[data-toggle-skill]").forEach((el) => {
-    el.onchange = () => {
-      void runAction(() => api.toggleSkill(el.dataset.toggleSkill!, el.checked));
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-inject-skill]").forEach((el) => {
-    el.onclick = () => {
-      const sk = snapshot?.skills.find((s) => s.id === el.dataset.injectSkill);
-      if (!sk) return;
-      void runAction(async () => {
-        await api.setSection("accounts");
-        const res = await api.injectTextToActiveMuse(sk.content, false);
-        if (!res.ok) throw new Error(res.error || "请先选中并打开一个 Muse 账号");
-      }, `已将「${sk.name}」填入 Muse 输入框`);
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-attach-skill-group]").forEach((el) => {
-    el.onclick = () => {
-      const sel = document.getElementById("attach-target-group") as HTMLSelectElement | null;
-      const gid = sel?.value || snapshot?.groupChats[0]?.id;
-      if (!gid) return;
-      void runAction(() => api.attachSkillToGroup(el.dataset.attachSkillGroup!, gid));
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-export-skill]").forEach((el) => {
-    el.onclick = () => {
-      void runAction(() => api.exportSkillMarkdown(el.dataset.exportSkill!));
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-edit-skill]").forEach((el) => {
-    el.onclick = () => {
-      const sk = snapshot?.skills.find((s) => s.id === el.dataset.editSkill);
-      if (!sk) return;
-      void openModal({
-        kind: "skill_editor",
-        editingId: sk.id,
-        name: sk.name,
-        slug: sk.slug,
-        description: sk.description,
-        category: sk.category,
-        scope: sk.scope,
-        content: sk.content,
-      });
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-delete-skill]").forEach((el) => {
-    el.onclick = () => {
-      confirmAction("确定删除该 Skill？", () => api.deleteSkill(el.dataset.deleteSkill!));
-    };
-  });
-
-  document.querySelectorAll<HTMLInputElement>("[data-toggle-plugin]").forEach((el) => {
-    el.onchange = () => {
-      void runAction(() => api.togglePlugin(el.dataset.togglePlugin!, el.checked));
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-config-plugin]").forEach((el) => {
-    el.onclick = () => {
-      const pl = snapshot?.plugins.find((p) => p.id === el.dataset.configPlugin);
-      if (!pl) return;
-      void openModal({
-        kind: "plugin_config",
-        pluginId: pl.id,
-        customCss: pl.customCss || "",
-        extraDanger: String(pl.config?.extraDangerKeywords ?? ""),
-        cooldownMs: Number(pl.config?.cooldownMs ?? 4000),
-        intervalMins: Number(pl.config?.intervalMins ?? snapshot?.settings.silentSyncIntervalMins ?? 15),
-      });
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-export-plugin]").forEach((el) => {
-    el.onclick = () => {
-      void runAction(() => api.exportPluginJson(el.dataset.exportPlugin!));
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-delete-plugin]").forEach((el) => {
-    el.onclick = () => {
-      confirmAction("确定卸载该自定义插件及其附带技能？", () => api.deletePlugin(el.dataset.deletePlugin!));
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-run-wh]").forEach((el) => {
-    el.onclick = () => {
-      const [pid, wid] = el.dataset.runWh!.split(":");
-      const inp = document.querySelector<HTMLInputElement>(`[data-wh-input="${pid}:${wid}"]`);
-      void runAction(() => api.runPluginWebhook(pid, wid, inp?.value || ""));
-    };
-  });
-
   const syncPassInp = document.getElementById("sync-passphrase") as HTMLInputElement | null;
   if (syncPassInp) {
     syncPassInp.addEventListener("input", () => {
@@ -4881,21 +3945,6 @@ function bindEvents(): void {
         render();
       };
     });
-    document.querySelectorAll<HTMLElement>("[data-gk-import-skill]").forEach((el) => {
-      el.onclick = () => {
-        const sk = snapshot?.skills.find((s) => s.id === el.dataset.gkImportSkill);
-        if (!sk) return;
-        m.sharedSkills.push({
-          id: crypto.randomUUID(),
-          name: sk.name,
-          description: sk.description,
-          content: sk.content,
-          enabled: true,
-          globalSkillId: sk.id,
-        });
-        render();
-      };
-    });
     document.querySelectorAll<HTMLInputElement>("[data-gk-toggle-skill]").forEach((el) => {
       el.onchange = () => {
         const idx = Number(el.dataset.gkToggleSkill);
@@ -4927,62 +3976,8 @@ function bindEvents(): void {
       }, "已保存群聊知识与技能");
     });
   }
-
-  if (modal?.kind === "skill_editor") {
-    const m = modal;
-    document.getElementById("btn-submit-skill")?.addEventListener("click", () => {
-      void runAction(async () => {
-        await api.upsertSkill({
-          id: m.editingId || undefined,
-          name: (document.getElementById("m-sk-name") as HTMLInputElement).value,
-          slug: (document.getElementById("m-sk-slug") as HTMLInputElement).value,
-          category: (document.getElementById("m-sk-cat") as HTMLInputElement).value,
-          scope: (document.getElementById("m-sk-scope") as HTMLSelectElement).value as SkillScope,
-          description: (document.getElementById("m-sk-desc") as HTMLInputElement).value,
-          content: (document.getElementById("m-sk-content") as HTMLTextAreaElement).value,
-        });
-        await openModal(null);
-      }, "已保存 Skill");
-    });
-  }
-
-  if (modal?.kind === "plugin_install") {
-    const m = modal;
-    document.getElementById("btn-fill-sample-plugin")?.addEventListener("click", () => {
-      m.rawJson = SAMPLE_CUSTOM_PLUGIN_MANIFEST;
-      render();
-    });
-    document.getElementById("btn-submit-plugin")?.addEventListener("click", () => {
-      const raw = (document.getElementById("m-pl-json") as HTMLTextAreaElement).value;
-      void runAction(async () => {
-        await api.installCustomPlugin(raw);
-        await openModal(null);
-      });
-    });
-  }
-
-  if (modal?.kind === "plugin_config") {
-    const m = modal;
-    document.getElementById("btn-submit-plugin-cfg")?.addEventListener("click", () => {
-      void runAction(async () => {
-        if (m.pluginId === "builtin-auto-approve") {
-          const cooldownMs = Number((document.getElementById("m-pc-cooldown") as HTMLInputElement).value || 4000);
-          const extraDangerKeywords = (document.getElementById("m-pc-danger") as HTMLInputElement).value || "";
-          await api.updatePluginConfig(m.pluginId, { cooldownMs, extraDangerKeywords });
-        } else if (m.pluginId === "builtin-quota-keepalive") {
-          const intervalMins = Number((document.getElementById("m-pc-interval") as HTMLInputElement).value || 15);
-          await api.updatePluginConfig(m.pluginId, { intervalMins });
-        } else {
-          const css = (document.getElementById("m-pc-css") as HTMLTextAreaElement).value || "";
-          await api.updatePluginConfig(m.pluginId, {}, css);
-        }
-        await openModal(null);
-      });
-    });
-  }
 }
 
-// Global Native macOS Titlebar Drag, Double-Click Zoom & ⌘\ Sidebar Toggle
 function setupNativeWindowInteractions(): void {
   const isInteractiveTarget = (target: EventTarget | null): boolean => {
     const el = target instanceof HTMLElement ? target : null;

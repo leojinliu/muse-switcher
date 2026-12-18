@@ -10,7 +10,6 @@ import type {
   MemberKind,
   ProxyTestResult,
   ScheduledTaskItem,
-  SkillScope,
   SyncImportSummary,
   WebDavConfig,
   WebDavPushResult,
@@ -28,8 +27,6 @@ export interface MuseDesktopApi {
   setMiniMode: (enabled: boolean) => Promise<{ mini: boolean }>;
   setActiveMuseZoom: (deltaOrZero: number) => Promise<{ zoomPercent: number }>;
   scanScheduledTasks: () => Promise<ScheduledTaskItem[]>;
-  readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
-
   createAccount: (payload: {
     alias?: string;
     color?: string;
@@ -76,21 +73,11 @@ export interface MuseDesktopApi {
   copyActiveMuseUrl: () => Promise<{ url: string }>;
   switchToBestQuotaAccount: () => Promise<ManagerSnapshot>;
   continueConversationOnBestAccount: () => Promise<ManagerSnapshot>;
-  upsertQuickPrompt: (payload: { id?: string; label: string; content: string }) => Promise<ManagerSnapshot>;
-  deleteQuickPrompt: (id: string) => Promise<ManagerSnapshot>;
-  openMetaAccountCenter: (accountId: string) => Promise<ManagerSnapshot>;
-  openMuseSpaces: (accountId: string) => Promise<ManagerSnapshot>;
   openChromeProfile: (accountId: string) => Promise<{ ok: boolean; profile: string }>;
   openExternalUrl: (url: string) => Promise<void>;
   revealDownload: (path?: string) => Promise<boolean>;
   cancelDownload: (id: string) => Promise<ManagerSnapshot>;
   clearFinishedDownloads: () => Promise<ManagerSnapshot>;
-  injectTextToActiveMuse: (
-    text: string,
-    autoSubmit?: boolean
-  ) => Promise<{ ok: boolean; error?: string }>;
-  exportActiveConversation: () => Promise<{ savedPath?: string; messageCount: number }>;
-
   selectGroupChat: (groupId: string | null) => Promise<ManagerSnapshot>;
   createGroupChat: (name: string, members: MemberKey[]) => Promise<ManagerSnapshot>;
   updateGroupChat: (groupId: string, name: string, members: MemberKey[]) => Promise<ManagerSnapshot>;
@@ -132,47 +119,6 @@ export interface MuseDesktopApi {
   deleteExternalAgent: (id: string) => Promise<ManagerSnapshot>;
   openExternalWeb: (payload: { id: string }) => Promise<ManagerSnapshot>;
   closeExternalWeb: (payload: Record<string, never>) => Promise<ManagerSnapshot>;
-
-  upsertSkill: (payload: {
-    id?: string;
-    name: string;
-    slug?: string;
-    description?: string;
-    category?: string;
-    scope?: SkillScope;
-    content: string;
-    enabled?: boolean;
-  }) => Promise<ManagerSnapshot>;
-  toggleSkill: (id: string, enabled: boolean) => Promise<ManagerSnapshot>;
-  deleteSkill: (id: string) => Promise<ManagerSnapshot>;
-  importSkillMarkdownFiles: () => Promise<{ snapshot: ManagerSnapshot; imported: number }>;
-  scanLocalSkillsFolder: (
-    dirPath?: string
-  ) => Promise<{ snapshot: ManagerSnapshot; imported: number; dirPath: string | null }>;
-  exportSkillMarkdown: (id: string) => Promise<{ savedPath: string | null }>;
-  attachSkillToGroup: (skillId: string, groupId: string) => Promise<ManagerSnapshot>;
-  scanCapabilitySource: (payload: { dir: string }) => Promise<ManagerSnapshot>;
-  sendCapabilityToAccount: (payload: {
-    packageId: string;
-    accountId: string;
-  }) => Promise<ManagerSnapshot>;
-  markCapabilitySync: (payload: {
-    packageId: string;
-    accountId: string;
-    status: "confirmed" | "unsynced";
-  }) => Promise<ManagerSnapshot>;
-
-  togglePlugin: (pluginId: string, enabled: boolean) => Promise<ManagerSnapshot>;
-  updatePluginConfig: (
-    pluginId: string,
-    config: Record<string, unknown>,
-    customCss?: string
-  ) => Promise<ManagerSnapshot>;
-  installCustomPlugin: (rawJson: string) => Promise<ManagerSnapshot>;
-  importPluginJsonFile: () => Promise<{ snapshot: ManagerSnapshot; pluginName: string | null }>;
-  exportPluginJson: (pluginId: string) => Promise<{ savedPath: string | null }>;
-  deletePlugin: (pluginId: string) => Promise<ManagerSnapshot>;
-  runPluginWebhook: (pluginId: string, webhookId: string, input: string) => Promise<{ output: string }>;
 
   saveSiteAdapterOverrides: (rawJson: string) => Promise<ManagerSnapshot>;
   resetSiteAdapterOverrides: () => Promise<ManagerSnapshot>;
@@ -244,8 +190,6 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setMiniMode: (enabled) => invoke("setMiniMode", Boolean(enabled)),
     setActiveMuseZoom: (deltaOrZero) => invoke("setActiveMuseZoom", Number(deltaOrZero)),
     scanScheduledTasks: () => invoke("scanScheduledTasks"),
-    readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
-
     createAccount: (payload) => invoke("createAccount", payload),
     selectAccount: (accountId) => invoke("selectAccount", accountId),
     setSplitView: (payload) => invoke("setSplitView", payload),
@@ -262,18 +206,11 @@ export function createNativeMuseApi(): MuseDesktopApi {
     copyActiveMuseUrl: () => invoke("copyActiveMuseUrl"),
     switchToBestQuotaAccount: () => invoke("switchToBestQuotaAccount"),
     continueConversationOnBestAccount: () => invoke("continueConversationOnBestAccount"),
-    upsertQuickPrompt: (payload) => invoke("upsertQuickPrompt", payload),
-    deleteQuickPrompt: (id) => invoke("deleteQuickPrompt", id),
-    openMetaAccountCenter: (accountId) => invoke("openMetaAccountCenter", accountId),
-    openMuseSpaces: (accountId) => invoke("openMuseSpaces", accountId),
     openChromeProfile: (accountId) => invoke("openChromeProfile", accountId),
     openExternalUrl: (url) => invoke("openExternalUrl", url),
     revealDownload: (path) => invoke("revealDownload", path ?? ""),
     cancelDownload: (id) => invoke("cancelDownload", id),
     clearFinishedDownloads: () => invoke("clearFinishedDownloads"),
-    injectTextToActiveMuse: (text, autoSubmit) => invoke("injectTextToActiveMuse", text, Boolean(autoSubmit)),
-    exportActiveConversation: () => invoke("exportActiveConversation"),
-
     selectGroupChat: (groupId) => invoke("selectGroupChat", groupId),
     createGroupChat: (name, members) => invoke("createGroupChat", name, members),
     updateGroupChat: (groupId, name, members) => invoke("updateGroupChat", groupId, name, members),
@@ -292,27 +229,6 @@ export function createNativeMuseApi(): MuseDesktopApi {
     deleteExternalAgent: (id) => invoke("deleteExternalAgent", id),
     openExternalWeb: (payload) => invoke("openExternalWeb", payload),
     closeExternalWeb: (payload) => invoke("closeExternalWeb", payload),
-
-    upsertSkill: (payload) => invoke("upsertSkill", payload),
-    toggleSkill: (id, enabled) => invoke("toggleSkill", id, enabled),
-    deleteSkill: (id) => invoke("deleteSkill", id),
-    importSkillMarkdownFiles: () => invoke("importSkillMarkdownFiles"),
-    scanLocalSkillsFolder: (dirPath) => invoke("scanLocalSkillsFolder", dirPath ?? ""),
-    exportSkillMarkdown: (id) => invoke("exportSkillMarkdown", id),
-    attachSkillToGroup: (skillId, groupId) => invoke("attachSkillToGroup", skillId, groupId),
-    scanCapabilitySource: (payload) => invoke("scanCapabilitySource", payload),
-    sendCapabilityToAccount: (payload) => invoke("sendCapabilityToAccount", payload),
-    markCapabilitySync: (payload) => invoke("markCapabilitySync", payload),
-
-    togglePlugin: (pluginId, enabled) => invoke("togglePlugin", pluginId, enabled),
-    updatePluginConfig: (pluginId, config, customCss) =>
-      invoke("updatePluginConfig", pluginId, config, customCss),
-    installCustomPlugin: (rawJson) => invoke("installCustomPlugin", rawJson),
-    importPluginJsonFile: () => invoke("importPluginJsonFile"),
-    exportPluginJson: (pluginId) => invoke("exportPluginJson", pluginId),
-    deletePlugin: (pluginId) => invoke("deletePlugin", pluginId),
-    runPluginWebhook: (pluginId, webhookId, input) =>
-      invoke("runPluginWebhook", pluginId, webhookId, input),
 
     saveSiteAdapterOverrides: (rawJson) => invoke("saveSiteAdapterOverrides", rawJson),
     resetSiteAdapterOverrides: () => invoke("resetSiteAdapterOverrides"),

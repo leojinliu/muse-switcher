@@ -930,21 +930,6 @@ html, body, #app {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
 }
 
-.acc-status-ring {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 2px solid var(--card-bg);
-}
-
-.acc-status-ring.ok { background: var(--online); }
-.acc-status-ring.warn { background: var(--warn); }
-.acc-status-ring.err { background: var(--danger); }
-.acc-status-ring.working { background: var(--primary); }
-
 @keyframes statusPulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0.55); }
   50% { box-shadow: 0 0 0 4px rgba(0, 0, 0, 0); }
@@ -953,14 +938,6 @@ html, body, #app {
 @keyframes warnPulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.65); }
   50% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); }
-}
-
-.acc-status-ring.pulse {
-  animation: statusPulse 1.5s ease-in-out infinite;
-}
-
-.acc-status-ring.warn.pulse {
-  animation: warnPulse 1.4s ease-in-out infinite;
 }
 
 .acc-card.needs-auth {
@@ -1122,19 +1099,6 @@ html, body, #app {
   border-right: 1px solid var(--border);
 }
 
-.btn.warn-soft {
-  background: var(--warn-soft);
-  border-color: rgba(217, 119, 6, 0.35);
-  color: var(--warn);
-  font-weight: 600;
-}
-
-.btn.warn-soft:hover:not(:disabled) {
-  background: rgba(217, 119, 6, 0.2);
-  border-color: rgba(217, 119, 6, 0.5);
-  color: var(--warn);
-}
-
 .tag-filter-row {
   padding: 0 11px 7px;
   display: flex;
@@ -1259,33 +1223,7 @@ html, body, #app {
   color: var(--danger);
 }
 
-.compact-hover-ops {
-  /* v1.8.38: overlay on hover, never takes layout space (no card jump) */
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  position: absolute;
-  top: 50%;
-  right: 6px;
-  transform: translateY(-50%);
-  opacity: 0;
-  pointer-events: none;
-  background: var(--card-hover);
-  border-radius: 8px;
-  padding: 2px;
-}
-
 .acc-card.compact { position: relative; }
-.acc-card.compact:hover .compact-hover-ops {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* v1.8.38: hover keeps kbd/pill in place */
-
-.compact-hover-ops .icon-op {
-  flex-shrink: 0;
-}
 
 .acc-main {
   flex: 1;
@@ -1391,13 +1329,6 @@ html, body, #app {
 }
 .quota-fill.warn { background: linear-gradient(90deg, #f59e0b, #ea580c); }
 .quota-fill.danger { background: linear-gradient(90deg, #f43f5e, #e11d48); }
-
-.acc-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  align-items: center;
-}
 
 .acc-ops {
   display: flex;
@@ -1764,13 +1695,6 @@ button {
   outline: none;
 }
 
-/* ==================== Bento Cards, Settings & Update Card ==================== */
-.section-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
-  gap: 14px;
-}
-
 .panel-card {
   background: var(--card-bg);
   border: 1px solid var(--border);
@@ -1780,10 +1704,6 @@ button {
   display: flex;
   flex-direction: column;
   gap: 11px;
-}
-
-.panel-card.disabled-card {
-  opacity: 0.62;
 }
 
 .panel-card-head {
@@ -1808,67 +1728,6 @@ button {
   font-size: 12.5px;
   line-height: 1.55;
   margin-top: 3px;
-}
-
-.skill-preview {
-  background: var(--panel-subtle);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 9px 11px;
-  font-size: 12px;
-  color: var(--text-sub);
-  line-height: 1.55;
-  max-height: 92px;
-  overflow: hidden;
-  white-space: pre-wrap;
-}
-
-.card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin-top: auto;
-  padding-top: 4px;
-}
-
-.sidebar-nav-item {
-  width: 100%;
-  padding: 9px 11px;
-  border-radius: 10px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-sub);
-  font-size: 12.5px;
-  font-weight: 550;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 140ms var(--ease-out);
-}
-
-.sidebar-nav-item:active {
-  transform: scale(0.98);
-}
-
-.sidebar-nav-item:hover {
-  background: var(--sidebar-hover);
-  color: var(--text-main);
-}
-
-.sidebar-nav-item.active {
-  background: var(--card-bg);
-  border-color: var(--border);
-  color: var(--primary);
-  font-weight: 650;
-  box-shadow: var(--card-shadow);
-}
-
-.sidebar-nav-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .field {
@@ -2231,55 +2090,6 @@ code {
   place-items: center;
 }
 
-/* ==================== Split View / External Web / Local Capabilities ==================== */
-.side-panel {
-  margin: 2px 11px 8px;
-  padding: 9px 10px;
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--card-shadow);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  flex-shrink: 0;
-}
-
-.side-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.side-panel-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--text-main);
-}
-
-.side-panel-title svg {
-  color: var(--primary);
-}
-
-.side-panel-head-ops {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.acc-color-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  display: inline-block;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
-}
-
 .acc-card.split-second {
   border-color: var(--primary-soft-border);
   box-shadow: none;
@@ -2294,41 +2104,6 @@ code {
 .badge.split-second-badge svg {
   width: 11px;
   height: 11px;
-}
-
-.local-cap-panel {
-  gap: 11px;
-}
-
-.local-cap-grid {
-  margin-top: 2px;
-}
-
-.local-cap-account-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.local-cap-account-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--panel-subtle);
-}
-
-.local-cap-account-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-main);
-  min-width: 72px;
 }
 
 .account-stage {
@@ -2388,8 +2163,7 @@ code {
 
 @container (max-width: 1150px) {
   .split-controls label span,
-  .account-stage .proxy-badge,
-  .account-stage .quota-warning {
+  .account-stage .proxy-badge {
     display: none;
   }
   .account-stage .btn.sm {
@@ -2469,9 +2243,6 @@ code {
 .universal-results section { border-top: 1px solid var(--border); padding: 10px 0; }
 .universal-results strong { display: block; margin-bottom: 6px; }
 .universal-results p { color: var(--text-sub); font-size: 12px; margin: 6px 0; }
-.page-hit { display: block; width: 100%; padding: 6px; color: var(--text-main); font: inherit;
-  background: transparent; text-align: left; border: none; border-radius: 6px; cursor: pointer; }
-.page-hit:hover { background: var(--border); }
 
 .account-stage .subbar { overflow-x:auto; overflow-y:hidden; scrollbar-width:none; min-width:0; }
 .account-stage .subbar { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); }
@@ -2496,9 +2267,6 @@ code {
 .unread-count:not(:empty) { position:absolute; z-index:2; top:-5px; right:-5px; padding:1px 4px; border-radius:12px; color:white; background:#cf3946; font-size:11px; }
 #index-errors:not(:empty) { white-space:pre-line; overflow:auto; overflow-wrap:anywhere; max-height:145px; flex:none; padding:6px; font-size:12px; }
 .sidebar.collapsed #index-errors {display:none}
-.index-controls { display: flex; align-items: center; gap: 5px; padding: 0 10px 6px; font-size: 11px; }
-.index-controls span { overflow-wrap: anywhere; }
-.sidebar.collapsed .index-controls { display: none; }
 
 /* Keep native scrolling and keyboard access on both axes. */
 :root, body, * { scrollbar-width: none !important; }
