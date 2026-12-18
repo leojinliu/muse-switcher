@@ -61,6 +61,8 @@ test('formatSchedule maps known schedule tokens and passes unknown formats throu
   assert.equal(formatSchedule('daily@07:30'),'Daily 07:30');
   assert.equal(formatSchedule('weekly@Sun-21:00:00'),'Weekly Sun 21:00');
   assert.equal(formatSchedule('weekly@Sun 21:00'),'Weekly Sun 21:00');
+  assert.equal(formatSchedule('weekly@Mon,Tue,Thu,Fri-08:40:00'),'Weekly Mon/Tue/Thu/Fri 08:40');
+  assert.equal(formatSchedule('weekly@mon, wed 09:05'),'Weekly Mon/Wed 09:05');
   assert.equal(formatSchedule('runonce@2027-01-16T09:00:00'),'Once 2027-01-16 09:00');
   assert.equal(formatSchedule('monthly@15-09:00:00'),'Monthly 15 09:00');
   assert.equal(formatSchedule('0 8 * * 1'),'0 8 * * 1');
