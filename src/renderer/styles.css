@@ -353,8 +353,10 @@ html, body, #app {
   pointer-events: none;
 }
 
+/* 2.0.2: search bar edges align with account cards below
+   (body padding 11px + 8px scrollbar gutter on the right). */
 .sidebar-top {
-  padding: 10px 12px 8px;
+  padding: 10px 19px 8px 11px;
   display: flex;
   align-items: center;
   gap: 6px;
