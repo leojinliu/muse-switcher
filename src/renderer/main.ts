@@ -260,9 +260,9 @@ function spaceDocument(slug:string, html:string, accId?:string) {
   return inject + html;
 }
 
-const SPACE_ZOOM_KEY = 'spaceZoom.v2';
+const SPACE_ZOOM_KEY = 'spaceZoom.v3';
 let spaceZoom = [1,1.25,1.5].includes(Number(localStorage.getItem(SPACE_ZOOM_KEY)))
-  ? Number(localStorage.getItem(SPACE_ZOOM_KEY)) : 1;
+  ? Number(localStorage.getItem(SPACE_ZOOM_KEY)) : 1.25;
 // Action Spaces (Roon) ship a shell whose JS/CSS bundles live under the cvm
 // route; the sandboxed srcdoc frame loads them without the account cookie
 // and stays white. Prefetch those subresources through the gateway proxy
@@ -1638,7 +1638,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "2.0.3")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "2.0.4")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
               </div>

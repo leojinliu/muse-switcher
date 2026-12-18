@@ -2592,9 +2592,11 @@ impl AppManager {
                   seq: view_seq,
                 });
                 st.warm_space = Some(WarmSpace { parked: None, ..entry });
-                Self::apply_layout_locked(app, &mut st);
+                // Zoom first, while still parked off-screen, so the reveal
+                // never shows a 100% -> zoom jump.
                 let _ = wv.eval(&format!("document.documentElement.style.zoom = '{zoom:.2}';"));
                 let _ = wv.eval(muse_scripts::FOREGROUND_RESUME_REFLOW_JS);
+                Self::apply_layout_locked(app, &mut st);
                 if let Some(log) = &log { log.event("spaceView", "warmHit", json!({"slug":slug,"zoom":zoom})); }
                 Self::spawn_space_watchdog(Arc::clone(self), app.clone(), watch_label, slug, view_seq, true, watch_target, log);
                 return Ok(Value::Bool(true));
@@ -2746,28 +2748,44 @@ impl AppManager {
               }
             }
 
+            if !revealed {
+              // Keep the off-screen view at final zoom while it loads.
+              let z = {
+                let st = mgr_probe.inner.lock().await;
+                st.space_view.as_ref()
+                  .filter(|sv| sv.label == label && sv.seq == view_seq)
+                  .map(|sv| sv.zoom)
+              };
+              if let Some(z) = z {
+                let _ = wv.eval(&format!("document.documentElement.style.zoom = '{z:.2}';"));
+              }
+            }
             let ready_to_reveal = problem.is_empty() && frame_ready && rail_hidden && bg_filled && !onboarding;
             let reveal_cap = if onboarding { 60 } else { 10 };
             let reveal_timeout = !revealed && elapsed >= Duration::from_secs(reveal_cap)
               && !missing && status < 400 && (href == target || href.is_empty());
 
             if !revealed && (ready_to_reveal || reveal_timeout) {
+              // Apply zoom while still off-screen, then reveal: the user
+              // must never see the 100% -> zoom magnification step.
               let zoom_to_apply = {
-                let mut st = mgr_probe.inner.lock().await;
-                let z = if let Some(sv) = st.space_view.as_mut().filter(|sv| sv.label == label && sv.seq == view_seq) {
-                  sv.revealed = true;
-                  Some(sv.zoom)
-                } else {
-                  None
-                };
-                if z.is_some() {
-                  Self::apply_layout_locked(&app_probe, &mut st);
-                }
-                z
+                let st = mgr_probe.inner.lock().await;
+                st.space_view.as_ref()
+                  .filter(|sv| sv.label == label && sv.seq == view_seq)
+                  .map(|sv| sv.zoom)
               };
               let Some(z) = zoom_to_apply else { return };
-              revealed = true;
               let _ = wv.eval(&format!("document.documentElement.style.zoom = '{z:.2}';"));
+              {
+                let mut st = mgr_probe.inner.lock().await;
+                if let Some(sv) = st.space_view.as_mut().filter(|sv| sv.label == label && sv.seq == view_seq) {
+                  sv.revealed = true;
+                  Self::apply_layout_locked(&app_probe, &mut st);
+                } else {
+                  return;
+                }
+              }
+              revealed = true;
               if let Some(log) = &log {
                 log.event("spaceView", "reveal", json!({
                   "slug": slug_probe,
