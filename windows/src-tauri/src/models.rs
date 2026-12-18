@@ -38,6 +38,8 @@ pub struct MuseAccountRecord {
   #[serde(default)]
   pub auto_alias: bool,
   pub proxy_url: Option<String>,
+  #[serde(default)]
+  pub chrome_profile: Option<String>,
   pub timezone: Option<String>,
   pub avatar_url: Option<String>,
   pub quota_text: Option<String>,
@@ -1022,6 +1024,7 @@ pub fn default_seeded_muse_accounts(ts: i64) -> Vec<MuseAccountRecord> {
       created_at_ms: ts + (idx as i64),
       auto_alias: false,
       proxy_url: None,
+      chrome_profile: None,
       timezone: None,
       avatar_url: None,
       quota_text: None,
