@@ -35,6 +35,7 @@ export interface MuseDesktopApi {
     color?: string;
     note?: string;
     proxyUrl?: string;
+    chromeProfile?: string | null;
     timezone?: string;
     cookieText?: string;
     tags?: string[];
@@ -54,6 +55,7 @@ export interface MuseDesktopApi {
     email?: string | null;
     note?: string;
     proxyUrl?: string | null;
+    chromeProfile?: string | null;
     timezone?: string | null;
     cookieText?: string;
     tags?: string[];
@@ -78,6 +80,7 @@ export interface MuseDesktopApi {
   deleteQuickPrompt: (id: string) => Promise<ManagerSnapshot>;
   openMetaAccountCenter: (accountId: string) => Promise<ManagerSnapshot>;
   openMuseSpaces: (accountId: string) => Promise<ManagerSnapshot>;
+  openChromeProfile: (accountId: string) => Promise<{ ok: boolean; profile: string }>;
   openExternalUrl: (url: string) => Promise<void>;
   revealDownload: (path?: string) => Promise<boolean>;
   cancelDownload: (id: string) => Promise<ManagerSnapshot>;
@@ -263,6 +266,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     deleteQuickPrompt: (id) => invoke("deleteQuickPrompt", id),
     openMetaAccountCenter: (accountId) => invoke("openMetaAccountCenter", accountId),
     openMuseSpaces: (accountId) => invoke("openMuseSpaces", accountId),
+    openChromeProfile: (accountId) => invoke("openChromeProfile", accountId),
     openExternalUrl: (url) => invoke("openExternalUrl", url),
     revealDownload: (path) => invoke("revealDownload", path ?? ""),
     cancelDownload: (id) => invoke("cancelDownload", id),
