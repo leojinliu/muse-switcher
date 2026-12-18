@@ -600,13 +600,15 @@ impl AppManager {
       }
       if(railVisible)break;
     }
+    const onboarding=/add your full name|what should we call you|enter your (?:full )?name|请填写.*姓名|输入你的姓名/i.test(text)
+      && !frames.some(f=>f.marked);
     const bg=document.body?(getComputedStyle(document.body).backgroundColor||''):'';
     const bgFilled=!!bg&&bg!=='transparent'&&bg!=='rgba(0, 0, 0, 0)'&&bg!=='rgb(255, 255, 255)';
     return {href:location.origin+location.pathname,
       status:performance.getEntriesByType('navigation')[0]?.responseStatus||0,
       missing:missing.test(text)||/^page not found\b/i.test(document.title),
       blank:text.length<2&&!frames.length&&!document.querySelector('iframe,canvas,video'),
-      frameReady,hasCandidate,railHidden:!railVisible,bgFilled,
+      frameReady,hasCandidate,onboarding,railHidden:!railVisible,bgFilled,
       switchInfo:window.__museSpaceLastSwitch||null,
       frames:frames.slice(0,8),shadow,textLen:text.length};
   })()"#;
@@ -678,7 +680,9 @@ impl AppManager {
         let rail_hidden = probe["railHidden"].as_bool().unwrap_or(false);
         let text_len = probe["textLen"].as_u64().unwrap_or(0);
 
-        if frame_ready {
+        if probe["onboarding"].as_bool().unwrap_or(false) && !frame_ready {
+          consecutive_unready = 0;
+        } else if frame_ready {
           consecutive_unready = 0;
           warm_hit_ready_seen = true;
         } else {
@@ -2529,7 +2533,7 @@ impl AppManager {
           let st = self.inner.lock().await;
           st.warm_space.as_ref().and_then(|entry| {
             let wv = app.get_webview(&entry.label)?;
-            if entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
+            if entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(600))
               && st.modal_open && old_view.is_none()
               && wv.url().is_ok_and(|url| url.as_str().trim_end_matches('/') == entry.resolved) {
               Some((wv, entry.label.clone(), entry.parked))
@@ -2571,7 +2575,7 @@ impl AppManager {
               if warm_probe_ready
                 && entry.label == warm_candidate.as_ref().map(|c| c.1.as_str()).unwrap_or("")
                 && entry.parked == warm_candidate.as_ref().and_then(|c| c.2)
-                && entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
+                && entry.key == cache_key && entry.parked.is_some_and(|at| at.elapsed() < Duration::from_secs(600))
                 && st.modal_open && old_view.is_none() && st.space_view.is_none()
                 && wv.url().is_ok_and(|url| url.as_str().trim_end_matches('/') == entry.resolved) {
                 st.space_view_seq = st.space_view_seq.wrapping_add(1);
@@ -2718,6 +2722,7 @@ impl AppManager {
             let frame_ready = probe["frameReady"].as_bool().unwrap_or(false);
             let rail_hidden = probe["railHidden"].as_bool().unwrap_or(false);
             let bg_filled = probe["bgFilled"].as_bool().unwrap_or(false);
+            let onboarding = probe["onboarding"].as_bool().unwrap_or(false);
             let problem = if missing { "Page not found" }
               else if status >= 400 { "页面请求失败" }
               else if href.is_empty() { "无法读取页面状态" }
@@ -2732,6 +2737,7 @@ impl AppManager {
                 log.event("spaceView", "probe", json!({
                   "target": target, "actual": actual, "status": status, "error": problem,
                   "frameReady": frame_ready, "railHidden": rail_hidden, "bgFilled": bg_filled,
+                  "onboarding": onboarding,
                   "revealed": revealed, "elapsedMs": elapsed.as_millis() as u64,
                   "frames": probe["frames"], "shadow": probe["shadow"], "textLen": probe["textLen"]
                 }));
@@ -2740,8 +2746,9 @@ impl AppManager {
               }
             }
 
-            let ready_to_reveal = problem.is_empty() && frame_ready && rail_hidden && bg_filled;
-            let reveal_timeout = !revealed && elapsed >= Duration::from_secs(10)
+            let ready_to_reveal = problem.is_empty() && frame_ready && rail_hidden && bg_filled && !onboarding;
+            let reveal_cap = if onboarding { 60 } else { 10 };
+            let reveal_timeout = !revealed && elapsed >= Duration::from_secs(reveal_cap)
               && !missing && status < 400 && (href == target || href.is_empty());
 
             if !revealed && (ready_to_reveal || reveal_timeout) {
@@ -2767,7 +2774,8 @@ impl AppManager {
                   "reason": if ready_to_reveal { "ready" } else { "timeout" },
                   "elapsedMs": elapsed.as_millis() as u64,
                   "zoom": z,
-                  "frameReady": frame_ready, "railHidden": rail_hidden, "bgFilled": bg_filled
+                  "frameReady": frame_ready, "railHidden": rail_hidden, "bgFilled": bg_filled,
+                  "onboarding": onboarding
                 }));
               }
               Self::spawn_space_watchdog(
@@ -2808,6 +2816,9 @@ impl AppManager {
 
             let hard_error = (missing || status >= 400) && (href == target || elapsed >= Duration::from_secs(2));
             if !hard_error && elapsed < Duration::from_secs(18) {
+              continue;
+            }
+            if !revealed && onboarding && problem.is_empty() && elapsed < Duration::from_secs(65) {
               continue;
             }
             if problem.is_empty() {
@@ -2880,7 +2891,7 @@ impl AppManager {
               let parked_dir = sv.dir;
               let parked_slug = sv.slug;
               tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(120)).await;
+                tokio::time::sleep(Duration::from_secs(600)).await;
                 let should_close = {
                   let mut st = mgr.inner.lock().await;
                   if st.warm_space.as_ref().is_some_and(|e| e.label == parked_label && e.parked == Some(at)) {
