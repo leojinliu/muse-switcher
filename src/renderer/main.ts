@@ -37,6 +37,11 @@ import {
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
+import {
+  chromeProfilePlaceholder,
+  suggestChromeProfile,
+  validateChromeProfileName,
+} from "../shared/chrome-profile";
 
 function notify(title:string) {
   if (snapshot?.settings.desktopNotifications !== false)
@@ -780,6 +785,7 @@ type ModalState =
       note: string;
       tags: string;
       proxyUrl: string;
+      chromeProfile: string;
       timezone: string;
       cookieText: string;
       proxyTestMsg: string;
@@ -1408,6 +1414,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="复制 Cookie (Netscape)">${ICO.cookie}</button>
         <button class="icon-op" data-muse-mail="${esc(acc.id)}" title="打开此账号的 Muse 个人邮箱 (@muse.ai)">${ICO.mail}</button>
+        <button class="icon-op" data-open-chrome="${esc(acc.id)}" title="打开 Chrome（Muse for Chrome）">${ICO.globe}</button>
         <button class="icon-op" data-clear-account="${esc(acc.id)}" title="清理容器并重新登录">${ICO.logout}</button>
         <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
       </div>
@@ -1675,7 +1682,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.6.8")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "2.0.0")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
               </div>
@@ -2665,6 +2672,10 @@ function renderModal(): string {
   }
 
   if (modal.kind === "account") {
+    const suggestedChrome = suggestChromeProfile(modal.alias);
+    const modalToastHtml = localToast
+      ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
+      : "";
     return `
       <div class="modal-backdrop" id="modal-backdrop">
         <div class="modal-box">
@@ -2673,6 +2684,7 @@ function renderModal(): string {
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
+            ${modalToastHtml}
             ${modal.editingId && isWinPlatform() ? `<button class="btn sm" id="refresh-avatar" data-id="${esc(modal.editingId)}">重新获取头像</button>` : ""}
             <div class="field">
               <label>账号名称 / 备注名（留空则自动识别邮箱）</label>
@@ -2703,6 +2715,15 @@ function renderModal(): string {
                 <button class="btn sm" id="btn-test-proxy">测试连接</button>
               </div>
               ${modal.proxyTestMsg ? `<div class="hint-text">${esc(modal.proxyTestMsg)}</div>` : ""}
+            </div>
+            <div class="field">
+              <label for="m-acc-chrome-profile">Chrome Profile（Muse for Chrome）</label>
+              <div class="field-row">
+                <input id="m-acc-chrome-profile" class="input" placeholder="${esc(chromeProfilePlaceholder(modal.alias))}" value="${esc(modal.chromeProfile)}" />
+                ${suggestedChrome && !modal.chromeProfile.trim() ? `<button type="button" class="btn sm" id="btn-fill-chrome-profile">填入 ${esc(suggestedChrome)}</button>` : ""}
+                ${modal.editingId ? `<button type="button" class="btn sm" id="btn-open-chrome-profile">${ICO.globe} 打开 Chrome（Muse for Chrome）</button>` : ""}
+              </div>
+              ${suggestedChrome && !modal.chromeProfile.trim() ? `<div class="hint-text">按名称建议：${esc(suggestedChrome)}（留空不自动覆盖，可点右侧填入）</div>` : ""}
             </div>
             <div class="field">
               <label>自定义时区（选填，如 America/Los_Angeles、Asia/Shanghai）</label>
@@ -3427,6 +3448,7 @@ function openMuseAccountModal(): Promise<void> {
     note: "",
     tags: "",
     proxyUrl: "",
+    chromeProfile: "",
     timezone: "",
     cookieText: "",
     proxyTestMsg: "",
@@ -3898,6 +3920,7 @@ function bindEvents(): void {
         note: acc.note,
         tags: (acc.tags || []).join(", "),
         proxyUrl: acc.proxyUrl || "",
+        chromeProfile: acc.chromeProfile || "",
         timezone: acc.timezone || "",
         cookieText: "",
         proxyTestMsg: "",
@@ -3908,6 +3931,13 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-copy-cookie]").forEach((el) => {
     el.onclick = () => {
       void runAction(() => api.copyAccountCookies(el.dataset.copyCookie!, "netscape"));
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-open-chrome]").forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openChrome!;
+      void runAction(() => api.openChromeProfile(id), "已启动 Chrome（Muse for Chrome）");
     };
   });
 
@@ -4658,18 +4688,38 @@ function bindEvents(): void {
     const m = modal;
     const picker = document.getElementById("m-acc-color") as HTMLInputElement;
     picker.oninput = () => { m.color = picker.value; };
-    document.getElementById("m-acc-alias")?.addEventListener("input", e => {
-      if (!m.color) picker.value = sanitizeAccountColor(ACCOUNT_COLORS[(e.target as HTMLInputElement).value.trim()]) || "#c96f4a";
-    });
-    document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
-      const proxy = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
+    const syncAccountDraft = () => {
       m.alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
       m.email = (document.getElementById("m-acc-email") as HTMLInputElement)?.value || m.email || "";
       m.note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
       m.tags = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
-      m.proxyUrl = proxy;
+      m.proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
+      m.chromeProfile = (document.getElementById("m-acc-chrome-profile") as HTMLInputElement)?.value || "";
       m.timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       m.cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
+    };
+    document.getElementById("m-acc-alias")?.addEventListener("input", e => {
+      const aliasVal = (e.target as HTMLInputElement).value;
+      if (!m.color) picker.value = sanitizeAccountColor(ACCOUNT_COLORS[aliasVal.trim()]) || "#c96f4a";
+      const cpInput = document.getElementById("m-acc-chrome-profile") as HTMLInputElement | null;
+      if (cpInput) cpInput.placeholder = chromeProfilePlaceholder(aliasVal);
+    });
+    document.getElementById("btn-fill-chrome-profile")?.addEventListener("click", () => {
+      syncAccountDraft();
+      const suggested = suggestChromeProfile(m.alias);
+      if (suggested) {
+        m.chromeProfile = suggested;
+        render();
+      }
+    });
+    document.getElementById("btn-open-chrome-profile")?.addEventListener("click", () => {
+      if (!m.editingId) return;
+      syncAccountDraft();
+      void runAction(() => api.openChromeProfile(m.editingId!), "已启动 Chrome（Muse for Chrome）");
+    });
+    document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
+      syncAccountDraft();
+      const proxy = m.proxyUrl;
       m.proxyTestMsg = "正在测速…";
       render();
       void runAction(async () => {
@@ -4690,6 +4740,12 @@ function bindEvents(): void {
         .map((t) => t.trim())
         .filter(Boolean);
       const proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
+      const chromeProfileRaw = (document.getElementById("m-acc-chrome-profile") as HTMLInputElement)?.value || "";
+      const cpCheck = validateChromeProfileName(chromeProfileRaw);
+      if (!cpCheck.ok) {
+        showToast(cpCheck.error, true);
+        return;
+      }
       const timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
       void runAction(async () => {
@@ -4702,11 +4758,12 @@ function bindEvents(): void {
             note,
             tags,
             proxyUrl: proxyUrl || null,
+            chromeProfile: cpCheck.value,
             timezone: timezone || null,
             cookieText: cookieText || undefined,
           });
         } else {
-          await api.createAccount({ alias, color: picker.value, note, tags, proxyUrl, timezone, cookieText });
+          await api.createAccount({ alias, color: picker.value, note, tags, proxyUrl, chromeProfile: cpCheck.value, timezone, cookieText });
         }
         await openModal(null);
       });
