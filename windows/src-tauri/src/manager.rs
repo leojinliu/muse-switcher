@@ -3039,6 +3039,7 @@ impl AppManager {
         let raw_alias = arg0.get("alias").and_then(|v| v.as_str()).unwrap_or("").trim();
         let note = arg0.get("note").and_then(|v| v.as_str()).unwrap_or("").chars().take(120).collect::<String>();
         let proxy_url = normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?;
+        let chrome_profile = normalize_chrome_profile(arg0.get("chromeProfile").and_then(|v| v.as_str()))?;
         let timezone = arg0
           .get("timezone")
           .and_then(|v| v.as_str())
@@ -3078,6 +3079,7 @@ impl AppManager {
             created_at_ms: now_ms(),
             auto_alias: raw_alias.is_empty(),
             proxy_url,
+            chrome_profile,
             timezone,
             avatar_url: None,
             quota_text: None,
@@ -3508,6 +3510,10 @@ impl AppManager {
               needs_recreate = true;
             }
           }
+          if arg0.get("chromeProfile").is_some() {
+            let ncp = normalize_chrome_profile(arg0.get("chromeProfile").and_then(|v| v.as_str()))?;
+            st.store.accounts[idx].chrome_profile = ncp;
+          }
           if arg0.get("timezone").is_some() {
             let ntz = arg0
               .get("timezone")
@@ -3887,6 +3893,32 @@ impl AppManager {
           let _ = wv.eval("location.href = 'https://muse.ai/spaces';");
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "openChromeProfile" => {
+        let id = arg0
+          .as_str()
+          .or_else(|| arg0.get("accountId").and_then(|v| v.as_str()))
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .ok_or("缺少账号 ID")?
+          .to_string();
+        let raw_profile = {
+          let st = self.inner.lock().await;
+          let acc = st.store.accounts.iter().find(|a| a.id == id).ok_or("账号不存在")?;
+          acc.chrome_profile.clone()
+        };
+        let Some(raw) = raw_profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+          return Err("该账号尚未设置 Chrome Profile，请先在账号设置里填写（如 Default 或 Profile 1）".into());
+        };
+        let profile = validate_chrome_profile(raw)?;
+        let chrome_exe = find_chrome_executable()?;
+        std::process::Command::new(&chrome_exe)
+          .arg(format!("--profile-directory={profile}"))
+          .arg("https://muse.ai")
+          .spawn()
+          .map_err(|e| format!("启动 Chrome 失败：{e}"))?;
+        Ok(json!({ "ok": true, "profile": profile }))
       }
 
       "openExternalUrl" => {
@@ -4729,6 +4761,7 @@ impl AppManager {
                 created_at_ms: item.saved_at,
                 auto_alias: false,
                 proxy_url: None,
+                chrome_profile: None,
                 timezone: None,
                 avatar_url: None,
                 quota_text: None,
@@ -4884,6 +4917,7 @@ impl AppManager {
         if let Some(ex) = st.store.accounts.iter_mut().find(|a| a.id == acc.id) {
           if ex.email.is_none() { ex.email = acc.email; }
           if ex.proxy_url.is_none() { ex.proxy_url = acc.proxy_url; }
+          if ex.chrome_profile.is_none() { ex.chrome_profile = acc.chrome_profile; }
           if ex.timezone.is_none() { ex.timezone = acc.timezone; }
           s.updated_accounts += 1;
         } else {
@@ -5521,4 +5555,103 @@ impl AppManager {
     None
   }
 
+}
+
+fn validate_chrome_profile(raw: &str) -> Result<String, String> {
+  let val = raw.trim();
+  let err = "Chrome Profile 名称无效：仅支持 Default、Profile <数字> 或不含路径分隔符与引号的简单名称";
+  if val.is_empty()
+    || val.chars().count() > 64
+    || val.starts_with('-')
+    || val == "."
+    || val == ".."
+    || val.contains("..")
+  {
+    return Err(err.into());
+  }
+  if val == "Default"
+    || val
+      .strip_prefix("Profile ")
+      .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+  {
+    return Ok(val.to_string());
+  }
+  if val
+    .chars()
+    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+  {
+    return Ok(val.to_string());
+  }
+  Err(err.into())
+}
+
+fn normalize_chrome_profile(raw: Option<&str>) -> Result<Option<String>, String> {
+  let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+    return Ok(None);
+  };
+  validate_chrome_profile(s).map(Some)
+}
+
+#[cfg(target_os = "windows")]
+fn query_chrome_app_path(reg_key: &str) -> Option<PathBuf> {
+  use std::os::windows::process::CommandExt;
+  const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+  let out = std::process::Command::new("reg")
+    .args(["query", reg_key, "/ve"])
+    .creation_flags(CREATE_NO_WINDOW)
+    .output()
+    .ok()?;
+  if !out.status.success() {
+    return None;
+  }
+  let text = String::from_utf8_lossy(&out.stdout);
+  for line in text.lines() {
+    let idx = line
+      .find("REG_EXPAND_SZ")
+      .map(|i| (i, "REG_EXPAND_SZ".len()))
+      .or_else(|| line.find("REG_SZ").map(|i| (i, "REG_SZ".len())));
+    let Some((pos, kw_len)) = idx else { continue };
+    let val = line[pos + kw_len..].trim().trim_matches('"').trim();
+    if val.is_empty() {
+      continue;
+    }
+    let path = PathBuf::from(val);
+    if path.is_file() {
+      return Some(path);
+    }
+  }
+  None
+}
+
+#[cfg(target_os = "windows")]
+fn find_chrome_executable() -> Result<PathBuf, String> {
+  let reg_keys = [
+    r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+    r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+  ];
+  for key in reg_keys {
+    if let Some(p) = query_chrome_app_path(key) {
+      return Ok(p);
+    }
+  }
+  let mut candidates: Vec<PathBuf> = Vec::new();
+  for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+    if let Some(base) = std::env::var_os(env_key) {
+      candidates.push(PathBuf::from(base).join(r"Google\Chrome\Application\chrome.exe"));
+    }
+  }
+  candidates.push(PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+  candidates.push(PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"));
+  for path in candidates {
+    if path.is_file() {
+      return Ok(path);
+    }
+  }
+  Err("未找到 Google Chrome（chrome.exe），请确认已安装 Chrome".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_chrome_executable() -> Result<PathBuf, String> {
+  Err("当前仅支持在 Windows 上启动 Chrome Profile".into())
 }
