@@ -106,7 +106,9 @@ export function dedupeSpaces<T extends SpaceRow>(rows:T[]):T[] {
 const SCHEDULE_RULES: ReadonlyArray<[RegExp, (...m: string[]) => string]> = [
   [/^interval@(\d+[a-z]+)$/i, (_, v) => `Every ${v}`],
   [/^daily@(\d{1,2}:\d{2})(?::\d{2})?$/i, (_, hm) => `Daily ${hm}`],
-  [/^weekly@([a-z]+)[-\s]+(\d{1,2}:\d{2})(?::\d{2})?$/i, (_, day, hm) => `Weekly ${day} ${hm}`],
+  // weekly@Mon,Tue,Thu,Fri-08:40:00 -> Weekly Mon/Tue/Thu/Fri 08:40
+  [/^weekly@([a-z]+(?:\s*[,/]\s*[a-z]+)*)[-\s]+(\d{1,2}:\d{2})(?::\d{2})?$/i,
+    (_, days, hm) => `Weekly ${days.split(/\s*[,/]\s*/).map((d:string)=>d[0].toUpperCase()+d.slice(1).toLowerCase()).join('/')} ${hm}`],
   [/^runonce@(\d{4}-\d{2}-\d{2})[T\s](\d{1,2}:\d{2})(?::\d{2})?$/i, (_, date, hm) => `Once ${date} ${hm}`],
   [/^monthly@(\d{1,2})[-\s]+(\d{1,2}:\d{2})(?::\d{2})?$/i, (_, day, hm) => `Monthly ${day} ${hm}`],
 ];
