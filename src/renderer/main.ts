@@ -339,12 +339,13 @@ async function inlineSpaceAssets(acc:MuseAccountRecord, slug:string, html:string
     else if (r.fail) fails.push(r.fail);
   }
   // Inline module scripts importing relative chunks get the same rewrite.
-  const inlineMods = [...out.matchAll(/<script\b[^>]*type=["']module["'][^>]*>([\s\S]*?)<\/script>/gi)];
-  for (const [tag,code] of inlineMods) {
-    if (!/from\s*["']\.|import\s*\(\s*["']\./.test(code)) continue;
+  const inlineMods = [...out.matchAll(/<script\b[^>]*type=["']module["'][^>]*>([\s\S]*?)<\/script>/gi)]
+    .filter(([,code]) => /from\s*["']\.|import\s*\(\s*["']\./.test(code));
+  const inlinedMods = await Promise.all(inlineMods.map(async ([tag,code]) => {
     const body = await inlineModule(code, base, 0);
-    out = out.replace(tag, `<script type="module">${body.replace(/<\/script/gi,'<\\/script')}</`+'script>');
-  }
+    return {tag, html:`<script type="module">${body.replace(/<\/script/gi,'<\\/script')}</`+'script>'};
+  }));
+  for (const r of inlinedMods) out = out.replace(r.tag, r.html);
   if (fails.length) out = out.replace(/<head(?:\s[^>]*)?>/i, h =>
     h + `<script>window.__spaceAssetFails=${JSON.stringify(fails)};</`+'script>');
   return out;
@@ -379,6 +380,51 @@ const isKnownDynamicSpace = (accId:string, slug:string) => {
 const markDynamicSpace = (accId:string, slug:string) => {
   try { localStorage.setItem(spaceDynamicKey(accId,slug),'1'); } catch {}
 };
+// Prefetch and click-open share one in-flight export fetch per Space.
+const spaceFetchInFlight = new Map<string,Promise<{html:string;dynamic:boolean}>>();
+function fetchSpaceShared(acc:MuseAccountRecord, slug:string) {
+  const key = acc.id+':'+slug;
+  let p = spaceFetchInFlight.get(key);
+  if (!p) {
+    p = fetchSpaceHtml(acc,slug).finally(()=>spaceFetchInFlight.delete(key));
+    spaceFetchInFlight.set(key,p);
+  }
+  return p;
+}
+const RECENT_SPACES_KEY = 'muse_recent_spaces_v1';
+function rememberRecentSpace(accId:string, slug:string) {
+  try {
+    const rows = JSON.parse(localStorage.getItem(RECENT_SPACES_KEY)||'[]')
+      .filter((r:any)=>r && r.accId && r.slug && !(r.accId===accId && r.slug===slug));
+    rows.unshift({accId,slug});
+    localStorage.setItem(RECENT_SPACES_KEY, JSON.stringify(rows.slice(0,6)));
+  } catch {}
+}
+// Warm the export cache so a first click renders instantly. Dynamic Spaces
+// render natively (no export cache), so they are skipped once known.
+async function prefetchSpaceExport(accId:string, slug:string) {
+  if (!slug || isKnownDynamicSpace(accId,slug)) return;
+  const acc = snapshot?.accounts.find(a=>a.id===accId);
+  if (!acc || acc.authState==='logged_out') return;
+  const key = spaceCacheKey(accId,slug);
+  if (await readSpaceCache(key)) return;
+  try {
+    const fetched = await fetchSpaceShared(acc,slug);
+    if (fetched.dynamic) { markDynamicSpace(accId,slug); return; }
+    await writeSpaceCache(key, await inlineSpaceAssets(acc,slug,fetched.html));
+  } catch { /* prefetch is best-effort; click-open reports real errors */ }
+}
+function prefetchSpaceExports(rows:{accountId:string;slug?:string}[]) {
+  const queue = rows.filter(r=>r.slug).slice(0,12);
+  const worker = async () => { while (queue.length) { const r=queue.shift()!; await prefetchSpaceExport(r.accountId,r.slug!); } };
+  void Promise.all([worker(),worker(),worker()]);
+}
+function prewarmRecentSpaces() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(RECENT_SPACES_KEY)||'[]');
+    if (Array.isArray(rows)) prefetchSpaceExports(rows.map((r:any)=>({accountId:r.accId,slug:r.slug})));
+  } catch {}
+}
 let lastNativeBounds = '';
 function syncSpaceNativeBounds() {
   if (modal?.kind !== 'space_view' || !modal.native) return;
@@ -595,6 +641,25 @@ let snapshot: ManagerSnapshot | null = null;
 let localToast: { text: string; isError: boolean } | null = null;
 let dismissedSnapshotNotice: string | null = null;
 let toastTimer: number | null = null;
+let noticeTimer: number | null = null;
+let noticeArmedFor: string | null = null;
+// Backend notices (e.g. split-view errors) never clear themselves; auto-dismiss
+// after 4.5s so they cannot linger across pages.
+function armSnapshotNoticeDismiss() {
+  const notice = snapshot?.notice || null;
+  if (notice === noticeArmedFor) return;
+  noticeArmedFor = notice;
+  if (noticeTimer) window.clearTimeout(noticeTimer);
+  if (notice && notice !== dismissedSnapshotNotice) {
+    noticeTimer = window.setTimeout(() => { dismissedSnapshotNotice = notice; render(); }, 4500);
+  }
+}
+function clearToastsOnPageSwitch() {
+  localToast = null;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  if (snapshot?.notice) dismissedSnapshotNotice = snapshot.notice;
+  document.getElementById('space-toast')?.remove();
+}
 
 // Local UI state
 let sidebarCollapsed = false;
@@ -869,7 +934,8 @@ function showToast(text: string, isError = false): void {
         'background:#1a1a1a;color:#f5f5f5;border:1px solid #404040;border-radius:8px;padding:10px 14px;font:13px system-ui';
       document.body.appendChild(el); }
     el.textContent = text;
-    setTimeout(()=>el?.remove(), 3500);
+    window.clearTimeout((el as any)._toastTimer);
+    (el as any)._toastTimer = window.setTimeout(()=>el?.remove(), 3500);
   }
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
@@ -891,6 +957,7 @@ function applyTheme(): void {
 }
 
 async function openModal(next: ModalState): Promise<void> {
+  clearToastsOnPageSwitch();
   // Hide before changing modal state; only validated native views can park.
   if (modal?.kind === 'space_view' && modal.native && next !== modal) {
     lastNativeBounds = '';
@@ -1571,7 +1638,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "2.0.2")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "2.0.3")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
               </div>
@@ -2948,7 +3015,9 @@ function bindEvents(): void {
 
 
   const openTasksModal = (spaces=false) => {
-    return openModal({kind:'tasks', spaces, ...cachedBoard(snapshot?.accounts||[], spaces)});
+    const board = cachedBoard(snapshot?.accounts||[], spaces);
+    if (spaces) prefetchSpaceExports(board.items);
+    return openModal({kind:'tasks', spaces, ...board});
   };
   document.getElementById('btn-spaces')?.addEventListener('click',()=>void openTasksModal(true));
   const toggleMiniCompanion = async () => {
@@ -3000,6 +3069,7 @@ function bindEvents(): void {
           path:el.dataset.path||'',spaceId:el.dataset.spaceId,slug,loading:true};
         void (async () => {
           const acc = snapshot?.accounts.find(a=>a.id===accId);
+          rememberRecentSpace(accId,slug);
           if (isKnownDynamicSpace(accId,slug)) {
             await openModal(view);
             try { await openNativeSpace(view); }
@@ -3008,13 +3078,16 @@ function bindEvents(): void {
           }
           const key = spaceCacheKey(accId,slug);
           const owner = modal;
+          // Export fetch and cache read run in parallel; cache paints first.
+          const fetchPromise = acc ? fetchSpaceShared(acc,slug) : null;
+          void fetchPromise?.catch(()=>{});
           const cached = await readSpaceCache(key);
           if (owner !== modal) return;
           if (cached) Object.assign(view,{html:cached,loading:false});
           await openModal(view);
           try {
-            if (!acc) throw new Error('账号不存在');
-            const fetched = await fetchSpaceHtml(acc,slug);
+            if (!acc || !fetchPromise) throw new Error('账号不存在');
+            const fetched = await fetchPromise;
             if (fetched.dynamic) {
               markDynamicSpace(accId,slug);
               if (modal !== view || cached) return;
@@ -3247,6 +3320,7 @@ function bindEvents(): void {
     const accId = el.dataset.selectAccount!;
     el.onpointerdown = e => { if (e.button===0) pressingCard=true; };
     el.onclick = () => {
+      clearToastsOnPageSwitch();
       if (unread.get(accId)) { unread.set(accId,0); paintUnread(accId); }
       void runAction(() => api.selectAccount(accId));
     };
@@ -4167,6 +4241,7 @@ async function init(): Promise<void> {
     }
     const editingBridge = fourWay.editing() && snapshot?.activeSection === next.activeSection;
     snapshot = next;
+    armSnapshotNoticeDismiss();
     if (editingBridge) return;
     if (pressingCard && !appLocked) { pendingCardRender=true; return; }
     render();
@@ -4189,7 +4264,9 @@ async function init(): Promise<void> {
   snapshot.accounts = orderedAccounts(snapshot.accounts);
   render();
   if (isWinPlatform()) { void fourWay.init(); void checkUnread(); void drainNotify(); void checkMail(); }
+  armSnapshotNoticeDismiss();
   void refreshBoards();
+  window.setTimeout(prewarmRecentSpaces, 8000);
   maybeAutoPromptUpdate(snapshot);
 }
 
